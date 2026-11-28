@@ -208,7 +208,7 @@ export class SyncOutboxService implements OnModuleInit {
       `SELECT seq::text AS seq, tenant_id, table_name, record_id, operation, payload, key_data, origin, created_at
        FROM public.sync_outbox
        WHERE synced_at IS NULL
-       ORDER BY seq ASC
+       ORDER BY public.sync_outbox.seq ASC
        LIMIT $1;`,
       limit,
     );
@@ -559,6 +559,44 @@ export class SyncOutboxService implements OnModuleInit {
           ]);
         }
 
+        for (const item of deletes) {
+          const cfg = SYNC_TABLE_MAP.get(item.tableName)!;
+          const keyData =
+            item.keyData && Object.keys(item.keyData).length > 0
+              ? item.keyData
+              : this.buildKeyDataFromRecordId(cfg.pkColumns, item.recordId);
+
+          if (!keyData) {
+            skippedCount++;
+            continue;
+          }
+
+          if (
+            direction === 'PUSH_TO_CLOUD' &&
+            (item.tableName === 'app_users' ||
+              item.tableName === 'user_credentials')
+          ) {
+            // Never delete global app_users/credentials blindly from a tenant push
+            skippedCount++;
+            continue;
+          }
+
+          try {
+            await this.deleteWithJsonb(
+              tx,
+              item.tableName,
+              cfg.pkColumns,
+              keyData,
+              direction === 'PUSH_TO_CLOUD' && cfg.hasTenantId ? tenantId : null,
+            );
+            appliedCount++;
+          } catch (err: any) {
+            const detail = `Sync delete failed on ${item.tableName} (${item.recordId}): ${err?.message || err}`;
+            this.logger.error(detail);
+            throw new BadRequestException(detail);
+          }
+        }
+
         for (const item of upserts) {
           const cfg = SYNC_TABLE_MAP.get(item.tableName)!;
           const rowPayload: Record<string, any> = { ...item.payload };
@@ -583,6 +621,60 @@ export class SyncOutboxService implements OnModuleInit {
               skippedCount++;
               continue;
             }
+
+            if (item.tableName === 'app_users') {
+              const keepRow = await this.prepareTenantIsolatedAppUser(
+                tx,
+                tenantId,
+                rowPayload,
+              );
+              if (!keepRow) {
+                skippedCount++;
+                continue;
+              }
+            }
+
+            if (
+              item.tableName === 'staff_day_shifts' &&
+              rowPayload.staff_membership_id &&
+              rowPayload.day_code &&
+              rowPayload.id
+            ) {
+              await tx.$executeRawUnsafe(
+                `DELETE FROM public.staff_day_shifts
+                 WHERE tenant_id = $1::uuid
+                   AND staff_membership_id = $2::uuid
+                   AND day_code = $3
+                   AND id <> $4::uuid;`,
+                tenantId,
+                String(rowPayload.staff_membership_id),
+                String(rowPayload.day_code),
+                String(rowPayload.id),
+              );
+            }
+
+            if (
+              item.tableName === 'dining_table_shift_coverages' &&
+              rowPayload.dining_table_id &&
+              rowPayload.shift_definition_id &&
+              rowPayload.day_code &&
+              rowPayload.id
+            ) {
+              await tx.$executeRawUnsafe(
+                `DELETE FROM public.dining_table_shift_coverages
+                 WHERE tenant_id = $1::uuid
+                   AND dining_table_id = $2::uuid
+                   AND shift_definition_id = $3::uuid
+                   AND day_code = $4
+                   AND id <> $5::uuid;`,
+                tenantId,
+                String(rowPayload.dining_table_id),
+                String(rowPayload.shift_definition_id),
+                String(rowPayload.day_code),
+                String(rowPayload.id),
+              );
+            }
+
             // Never overwrite an existing Cloudinary HTTPS URL on Cloud with a local /backend/v1/files/ path
             if (
               item.tableName === 'file' &&
@@ -603,51 +695,130 @@ export class SyncOutboxService implements OnModuleInit {
             }
           }
 
-          await this.upsertWithJsonb(
-            tx,
-            item.tableName,
-            cfg.pkColumns,
-            rowPayload,
-          );
-          appliedCount++;
-        }
-
-        for (const item of deletes) {
-          const cfg = SYNC_TABLE_MAP.get(item.tableName)!;
-          const keyData =
-            item.keyData && Object.keys(item.keyData).length > 0
-              ? item.keyData
-              : this.buildKeyDataFromRecordId(cfg.pkColumns, item.recordId);
-
-          if (!keyData) {
-            skippedCount++;
-            continue;
-          }
-
           if (
-            direction === 'PUSH_TO_CLOUD' &&
-            (item.tableName === 'app_users' ||
-              item.tableName === 'user_credentials')
+            item.tableName === 'audit_events' ||
+            item.tableName === 'notifications'
           ) {
-            // Never delete global app_users/credentials blindly from a tenant push
-            skippedCount++;
+            await tx.$executeRawUnsafe(`SAVEPOINT sp_sync_noncrit;`);
+            try {
+              await this.upsertWithJsonb(
+                tx,
+                item.tableName,
+                cfg.pkColumns,
+                rowPayload,
+              );
+              await tx.$executeRawUnsafe(`RELEASE SAVEPOINT sp_sync_noncrit;`);
+              appliedCount++;
+            } catch (nonCritErr: any) {
+              await tx.$executeRawUnsafe(
+                `ROLLBACK TO SAVEPOINT sp_sync_noncrit;`,
+              );
+              this.logger.warn(
+                `Skipped non-critical ${item.tableName} (${item.recordId}) during sync: ${nonCritErr?.message || nonCritErr}`,
+              );
+              skippedCount++;
+            }
             continue;
           }
 
-          await this.deleteWithJsonb(
-            tx,
-            item.tableName,
-            cfg.pkColumns,
-            keyData,
-            direction === 'PUSH_TO_CLOUD' && cfg.hasTenantId ? tenantId : null,
-          );
-          appliedCount++;
+          try {
+            await this.upsertWithJsonb(
+              tx,
+              item.tableName,
+              cfg.pkColumns,
+              rowPayload,
+            );
+            appliedCount++;
+          } catch (err: any) {
+            const detail = `Sync upsert failed on ${item.tableName} (${item.recordId}): ${err?.message || err}`;
+            this.logger.error(detail);
+            throw new BadRequestException(detail);
+          }
         }
       },
       { timeout: 60_000, maxWait: 15_000 },
     );
 
     return { appliedCount, skippedCount };
+  }
+
+  /**
+   * Ensures an offline `app_users` upsert never overwrites another restaurant's user row
+   * and never crashes the sync transaction on global `uq_app_users__email` / `uq_app_users__phone`
+   * collisions. Conflicting email/phone values are isolated strictly to a new user row under `tenantId`
+   * so cross-tenant data (orders, bills, shifts, logins) stays 100% separated.
+   */
+  private async prepareTenantIsolatedAppUser(
+    tx: Prisma.TransactionClient,
+    tenantId: string,
+    rowPayload: Record<string, any>,
+  ): Promise<boolean> {
+    const userId = String(rowPayload.id || '').trim();
+    if (!userId) return false;
+
+    const existingOwnerCheck: { belongs_to_other: boolean }[] =
+      await tx.$queryRawUnsafe(
+        `SELECT (
+           EXISTS (SELECT 1 FROM public.tenant_staff_memberships WHERE user_id = $1::uuid AND tenant_id <> $2::uuid)
+           AND NOT EXISTS (SELECT 1 FROM public.tenant_staff_memberships WHERE user_id = $1::uuid AND tenant_id = $2::uuid)
+         ) AS belongs_to_other;`,
+        userId,
+        tenantId,
+      );
+
+    if (existingOwnerCheck[0]?.belongs_to_other) {
+      this.logger.warn(
+        `Blocked app_users update for ${userId}: belongs to a different tenant.`,
+      );
+      return false;
+    }
+
+    if (typeof rowPayload.email === 'string' && rowPayload.email.trim()) {
+      const cleanEmail = rowPayload.email.trim();
+      const emailDup: { id: string }[] = await tx.$queryRawUnsafe(
+        `SELECT id::text AS id FROM public.app_users
+         WHERE id <> $1::uuid AND LOWER(email) = LOWER($2)
+         LIMIT 1;`,
+        userId,
+        cleanEmail,
+      );
+
+      if (emailDup.length > 0) {
+        const atIdx = cleanEmail.indexOf('@');
+        const suffix = `+sync.${userId.slice(0, 6)}`;
+        const aliased =
+          atIdx > 0
+            ? `${cleanEmail.slice(0, atIdx)}${suffix}${cleanEmail.slice(atIdx)}`.slice(
+                0,
+                255,
+              )
+            : `${cleanEmail}${suffix}`.slice(0, 255);
+        this.logger.warn(
+          `Isolated offline app_users email conflict for tenant ${tenantId}: "${cleanEmail}" already belongs to another Cloud user (${emailDup[0].id}); stored under isolated alias "${aliased}" for user ${userId}.`,
+        );
+        rowPayload.email = aliased;
+      }
+    }
+
+    if (typeof rowPayload.phone === 'string' && rowPayload.phone.trim()) {
+      const cleanPhone = rowPayload.phone.trim();
+      const phoneDup: { id: string }[] = await tx.$queryRawUnsafe(
+        `SELECT id::text AS id FROM public.app_users
+         WHERE id <> $1::uuid AND phone = $2
+         LIMIT 1;`,
+        userId,
+        cleanPhone,
+      );
+
+      if (phoneDup.length > 0) {
+        this.logger.warn(
+          `Isolated offline app_users phone conflict for tenant ${tenantId}: "${cleanPhone}" already belongs to another Cloud user (${phoneDup[0].id}); cleared phone on Cloud user ${userId} to preserve tenant isolation.`,
+        );
+        rowPayload.phone = null;
+      }
+    }
+
+    return true;
   }
 
   private buildKeyDataFromRecordId(
