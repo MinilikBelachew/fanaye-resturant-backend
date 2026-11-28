@@ -5,6 +5,7 @@ import * as os from 'os';
 import * as path from 'path';
 
 export const DESKTOP_DEVICE_LICENSE_KEY = 'DESKTOP_DEVICE_LICENSE';
+export const DEFAULT_OFFLINE_LEASE_DAYS = 30;
 
 export const EMBEDDED_DESKTOP_PUBLIC_KEY = [
   '-----BEGIN PUBLIC KEY-----',
@@ -18,6 +19,9 @@ export interface DesktopLicensePayload {
   hardwareHash: string;
   deviceLabel: string;
   issuedAt: string;
+  suspended?: boolean;
+  suspendedReason?: string | null;
+  expiresAt?: string | null;
 }
 
 export interface SignedDesktopLicense extends DesktopLicensePayload {
@@ -78,14 +82,31 @@ export function getLocalHardwareFingerprint(): {
 }
 
 function canonicalLicenseMessage(payload: DesktopLicensePayload): Buffer {
+  if (payload.version === 1) {
+    const canonical = JSON.stringify({
+      version: payload.version,
+      tenantId: payload.tenantId,
+      hardwareHash: payload.hardwareHash,
+      deviceLabel: payload.deviceLabel,
+      issuedAt: payload.issuedAt,
+    });
+    return Buffer.from(canonical, 'utf8');
+  }
   const canonical = JSON.stringify({
     version: payload.version,
     tenantId: payload.tenantId,
     hardwareHash: payload.hardwareHash,
     deviceLabel: payload.deviceLabel,
     issuedAt: payload.issuedAt,
+    suspended: Boolean(payload.suspended),
+    suspendedReason: payload.suspendedReason || null,
+    expiresAt: payload.expiresAt || null,
   });
   return Buffer.from(canonical, 'utf8');
+}
+
+export function buildDesktopLeaseExpiry(days = DEFAULT_OFFLINE_LEASE_DAYS): string {
+  return new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString();
 }
 
 export function signDesktopLicense(
@@ -107,7 +128,7 @@ export function signDesktopLicense(
   return { ...payload, signature };
 }
 
-export function verifyDesktopLicense(
+export function verifyDesktopLicenseSignature(
   license: Partial<SignedDesktopLicense> | null | undefined,
   expectedHardwareHash: string,
   expectedTenantId?: string,
@@ -141,6 +162,9 @@ export function verifyDesktopLicense(
         hardwareHash: license.hardwareHash,
         deviceLabel: license.deviceLabel || 'POS-PC',
         issuedAt: license.issuedAt,
+        suspended: license.suspended,
+        suspendedReason: license.suspendedReason,
+        expiresAt: license.expiresAt,
       }),
       keyObj,
       sigBuf,
@@ -165,6 +189,45 @@ export function verifyDesktopLicense(
       valid: false,
       reason: 'Desktop license belongs to a different restaurant tenant.',
     };
+  }
+
+  return { valid: true };
+}
+
+export function verifyDesktopLicense(
+  license: Partial<SignedDesktopLicense> | null | undefined,
+  expectedHardwareHash: string,
+  expectedTenantId?: string,
+  publicKeyRaw?: string,
+): { valid: boolean; reason?: string } {
+  const sigCheck = verifyDesktopLicenseSignature(
+    license,
+    expectedHardwareHash,
+    expectedTenantId,
+    publicKeyRaw,
+  );
+  if (!sigCheck.valid) {
+    return sigCheck;
+  }
+
+  if (license?.suspended) {
+    return {
+      valid: false,
+      reason:
+        license.suspendedReason ||
+        'Offline POS access for this restaurant has been suspended by the platform administrator.',
+    };
+  }
+
+  if (license?.expiresAt) {
+    const exp = Date.parse(license.expiresAt);
+    if (!Number.isNaN(exp) && exp < Date.now()) {
+      return {
+        valid: false,
+        reason:
+          'Offline desktop license lease expired after 30 days offline. Connect to the internet to renew.',
+      };
+    }
   }
 
   return { valid: true };

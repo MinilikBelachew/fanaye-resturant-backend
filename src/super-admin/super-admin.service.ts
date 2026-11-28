@@ -28,9 +28,12 @@ import {
   GetTenantActivityQueryDto,
   ImpersonateResponseDto,
   ImpersonateSessionDto,
+  ListOfflineAccessQueryDto,
   ListPlatformAuditQueryDto,
   ListPlatformStaffQueryDto,
   LiveOpsResponseDto,
+  OfflineAccessListResponseDto,
+  OfflineAccessTenantItemDto,
   PlatformAuditEventDto,
   PlatformAuditListResponseDto,
   PlatformStaffListResponseDto,
@@ -48,6 +51,7 @@ import {
   RestaurantRoleListResponseDto,
   RolePermissionsResponseDto,
   SetRolePermissionsDto,
+  SetTenantOfflineAccessDto,
   SuperAdminDashboardDataDto,
   SuperAdminDashboardResponseDto,
   SuperAdminKpisDto,
@@ -4227,6 +4231,232 @@ export class SuperAdminService {
     };
   }
 
+  private formatDesktopLicenseStatus(
+    rows: Array<{
+      effectiveTo: Date | null;
+      effectiveFrom: Date;
+      valueJson: any;
+    }>,
+  ) {
+    const active = rows.find((r) => r.effectiveTo === null);
+    const val = (active?.valueJson ?? {}) as {
+      hardwareHash?: string;
+      deviceLabel?: string;
+      activatedAt?: string;
+      lastSeenAt?: string;
+      suspended?: boolean;
+      suspendedAt?: string;
+      suspendedReason?: string;
+    };
+
+    const hash = val.hardwareHash || '';
+    const hardwareHashPreview =
+      hash.length > 12 ? `${hash.slice(0, 6)}...${hash.slice(-6)}` : hash;
+
+    const bound = Boolean(active && hash);
+    const suspended = Boolean(active && val.suspended);
+    const accessStatus: 'ALLOWED' | 'SUSPENDED' | 'UNBOUND' = suspended
+      ? 'SUSPENDED'
+      : bound
+        ? 'ALLOWED'
+        : 'UNBOUND';
+
+    return {
+      bound,
+      suspended,
+      accessStatus,
+      suspendedAt: val.suspendedAt || undefined,
+      suspendedReason: val.suspendedReason || undefined,
+      lastSeenAt: val.lastSeenAt || undefined,
+      hardwareHashPreview: hardwareHashPreview || undefined,
+      deviceLabel: val.deviceLabel || undefined,
+      activatedAt:
+        bound
+          ? val.activatedAt || active?.effectiveFrom?.toISOString() || undefined
+          : undefined,
+      historyCount: rows.length,
+    };
+  }
+
+  async listOfflineAccessTenants(
+    userId: string,
+    query: ListOfflineAccessQueryDto,
+  ): Promise<OfflineAccessListResponseDto> {
+    await this.verifySuperAdminAccess(userId);
+
+    const [tenants, entitlements] = await Promise.all([
+      this.prisma.tenant.findMany({
+        orderBy: { createdAt: 'desc' },
+        select: {
+          id: true,
+          displayName: true,
+          legalName: true,
+          createdAt: true,
+          sites: { take: 1, select: { slug: true } },
+          branches: { where: { status: 'ACTIVE' }, select: { id: true } },
+          subscriptions: {
+            where: { subscriptionStatus: 'ACTIVE' },
+            take: 1,
+            include: { plan: { select: { name: true, code: true } } },
+          },
+          entitlements: {
+            where: {
+              entitlementKey: TENANT_PROFILE_KEY,
+              effectiveTo: null,
+            },
+            take: 1,
+            select: { valueJson: true },
+          },
+        },
+      }),
+      this.prisma.tenantEntitlement.findMany({
+        where: { entitlementKey: DESKTOP_DEVICE_LICENSE_KEY },
+        orderBy: { createdAt: 'desc' },
+      }),
+    ]);
+
+    const entByTenant = new Map<string, typeof entitlements>();
+    for (const row of entitlements) {
+      const list = entByTenant.get(row.tenantId) ?? [];
+      list.push(row);
+      entByTenant.set(row.tenantId, list);
+    }
+
+    const mapped: OfflineAccessTenantItemDto[] = tenants.map((t) => {
+      const rows = entByTenant.get(t.id) ?? [];
+      const lic = this.formatDesktopLicenseStatus(rows);
+      const profile = (t.entitlements[0]?.valueJson ?? {}) as { city?: string };
+      return {
+        tenantId: t.id,
+        tenantName: t.displayName || t.legalName || 'Restaurant',
+        slug: t.sites[0]?.slug || t.id.slice(0, 8),
+        city: profile.city || undefined,
+        plan:
+          t.subscriptions[0]?.plan?.name ||
+          t.subscriptions[0]?.plan?.code ||
+          'Standard',
+        branchCount: t.branches.length,
+        bound: lic.bound,
+        suspended: lic.suspended,
+        accessStatus: lic.accessStatus,
+        deviceLabel: lic.deviceLabel,
+        hardwareHashPreview: lic.hardwareHashPreview,
+        activatedAt: lic.activatedAt,
+        lastSeenAt: lic.lastSeenAt,
+        suspendedAt: lic.suspendedAt,
+        suspendedReason: lic.suspendedReason,
+        historyCount: lic.historyCount,
+      };
+    });
+
+    const offlineTenants = mapped.filter((m) => entByTenant.has(m.tenantId));
+    const summary = {
+      totalOfflineTenants: offlineTenants.length,
+      allowedCount: offlineTenants.filter(
+        (m) => m.accessStatus === 'ALLOWED',
+      ).length,
+      suspendedCount: mapped.filter((m) => m.suspended).length,
+      boundDevicesCount: offlineTenants.filter((m) => m.bound).length,
+    };
+
+    const scope = query.scope ?? 'offline';
+    const statusFilter = query.status ?? 'ALL';
+    const q = query.search?.trim().toLowerCase() || '';
+
+    const data = mapped
+      .filter((item) => (scope === 'all' ? true : entByTenant.has(item.tenantId)))
+      .filter((item) =>
+        statusFilter === 'ALL' ? true : item.accessStatus === statusFilter,
+      )
+      .filter((item) => {
+        if (!q) return true;
+        return (
+          item.tenantName.toLowerCase().includes(q) ||
+          (item.city || '').toLowerCase().includes(q) ||
+          (item.deviceLabel || '').toLowerCase().includes(q) ||
+          item.slug.toLowerCase().includes(q)
+        );
+      });
+
+    return { summary, data };
+  }
+
+  async setTenantOfflineAccess(
+    userId: string,
+    tenantId: string,
+    dto: SetTenantOfflineAccessDto,
+  ): Promise<DesktopLicenseStatusResponseDto> {
+    await this.verifySuperAdminAccess(userId);
+
+    const tenant = await this.prisma.tenant.findUnique({
+      where: { id: tenantId },
+      select: { id: true, displayName: true },
+    });
+    if (!tenant) {
+      throw new NotFoundException(`Tenant ${tenantId} not found`);
+    }
+
+    const active = await this.prisma.tenantEntitlement.findFirst({
+      where: {
+        tenantId,
+        entitlementKey: DESKTOP_DEVICE_LICENSE_KEY,
+        effectiveTo: null,
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+
+    const nowIso = new Date().toISOString();
+    const prevVal = (active?.valueJson ?? {}) as Record<string, any>;
+    const nextVal = {
+      ...prevVal,
+      hardwareHash: prevVal.hardwareHash || '',
+      deviceLabel: prevVal.deviceLabel || '',
+      suspended: Boolean(dto.suspended),
+      suspendedAt: dto.suspended ? nowIso : null,
+      suspendedReason: dto.suspended
+        ? dto.reason?.trim() ||
+          'Offline POS access suspended by platform administrator.'
+        : null,
+    };
+
+    if (active) {
+      await this.prisma.tenantEntitlement.update({
+        where: { id: active.id },
+        data: {
+          valueJson: nextVal,
+          changedByUserId: userId,
+        },
+      });
+    } else {
+      await this.prisma.tenantEntitlement.create({
+        data: {
+          tenantId,
+          entitlementKey: DESKTOP_DEVICE_LICENSE_KEY,
+          valueJson: nextVal,
+          effectiveFrom: new Date(),
+          changedByUserId: userId,
+        },
+      });
+    }
+
+    await this.prisma.auditEvent.create({
+      data: {
+        tenantId,
+        actorUserId: userId,
+        action: dto.suspended
+          ? 'OFFLINE_ACCESS_SUSPENDED'
+          : 'OFFLINE_ACCESS_ALLOWED',
+        entityType: 'TENANT',
+        entityId: tenantId,
+        reason: dto.suspended
+          ? `Suspended offline POS access for ${tenant.displayName}${dto.reason?.trim() ? `: ${dto.reason.trim()}` : ''}`
+          : `Allowed offline POS access for ${tenant.displayName}`,
+      },
+    });
+
+    return this.getTenantDesktopLicense(userId, tenantId);
+  }
+
   async getTenantDesktopLicense(
     userId: string,
     tenantId: string,
@@ -4241,25 +4471,19 @@ export class SuperAdminService {
       orderBy: { createdAt: 'desc' },
     });
 
-    const active = rows.find((r) => r.effectiveTo === null);
-    const val = (active?.valueJson ?? {}) as {
-      hardwareHash?: string;
-      deviceLabel?: string;
-      activatedAt?: string;
-    };
-
-    const hash = val.hardwareHash || '';
-    const hardwareHashPreview =
-      hash.length > 12 ? `${hash.slice(0, 6)}...${hash.slice(-6)}` : hash;
+    const formatted = this.formatDesktopLicenseStatus(rows);
 
     return {
       data: {
-        bound: Boolean(active && hash),
-        hardwareHashPreview: hardwareHashPreview || undefined,
-        deviceLabel: val.deviceLabel || undefined,
-        activatedAt:
-          val.activatedAt || active?.effectiveFrom?.toISOString() || undefined,
-        historyCount: rows.length,
+        bound: formatted.bound,
+        suspended: formatted.suspended,
+        suspendedAt: formatted.suspendedAt,
+        suspendedReason: formatted.suspendedReason,
+        lastSeenAt: formatted.lastSeenAt,
+        hardwareHashPreview: formatted.hardwareHashPreview,
+        deviceLabel: formatted.deviceLabel,
+        activatedAt: formatted.activatedAt,
+        historyCount: formatted.historyCount,
       },
     };
   }

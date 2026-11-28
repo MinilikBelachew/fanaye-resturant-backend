@@ -143,6 +143,24 @@ export class SyncController {
 
   /**
    * CLOUD SERVER ENDPOINT:
+   * Returns a signed desktop license payload (Allowed / Suspended / Renewed lease) for offline nodes.
+   */
+  @Get('license-check')
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary: 'Verify and refresh desktop offline license status from Cloud',
+  })
+  async checkLicense(
+    @Request() req: ExpressRequest,
+    @Headers('x-tenant-id') headerTenantId: string,
+    @Query('tenantId') queryTenantId?: string,
+  ) {
+    const tenantId = queryTenantId || headerTenantId;
+    return this.syncService.checkDesktopLicenseStatus(req, tenantId);
+  }
+
+  /**
+   * CLOUD SERVER ENDPOINT:
    * Returns incremental Cloud changes after `afterSeq` for two-way sync to offline nodes.
    */
   @Get('pull-changes')

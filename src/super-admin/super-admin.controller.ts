@@ -32,9 +32,11 @@ import {
   GetTenantActivityQueryDto,
   ImpersonateResponseDto,
   ImpersonateSessionDto,
+  ListOfflineAccessQueryDto,
   ListPlatformAuditQueryDto,
   ListPlatformStaffQueryDto,
   LiveOpsResponseDto,
+  OfflineAccessListResponseDto,
   PermissionListResponseDto,
   PlatformAuditListResponseDto,
   PlatformStaffListResponseDto,
@@ -45,6 +47,7 @@ import {
   RestaurantRoleListResponseDto,
   RolePermissionsResponseDto,
   SetRolePermissionsDto,
+  SetTenantOfflineAccessDto,
   SubscriptionPlanDto,
   SubscriptionPlanListResponseDto,
   SuspendPlatformStaffDto,
@@ -337,6 +340,32 @@ export class SuperAdminController {
     return this.superAdminService.getTenantActivity(
       this.requireUserId(request),
       query,
+    );
+  }
+
+  @Get('offline-access')
+  @ApiOkResponse({ type: OfflineAccessListResponseDto })
+  listOfflineAccess(
+    @Request() request,
+    @Query() query: ListOfflineAccessQueryDto,
+  ): Promise<OfflineAccessListResponseDto> {
+    return this.superAdminService.listOfflineAccessTenants(
+      this.requireUserId(request),
+      query,
+    );
+  }
+
+  @Patch('tenants/:id/offline-access')
+  @ApiOkResponse({ type: DesktopLicenseStatusResponseDto })
+  setTenantOfflineAccess(
+    @Request() request,
+    @Param('id') id: string,
+    @Body() dto: SetTenantOfflineAccessDto,
+  ): Promise<DesktopLicenseStatusResponseDto> {
+    return this.superAdminService.setTenantOfflineAccess(
+      this.requireUserId(request),
+      id,
+      dto,
     );
   }
 

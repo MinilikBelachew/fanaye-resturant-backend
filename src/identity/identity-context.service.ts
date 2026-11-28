@@ -6,12 +6,17 @@ import {
   NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
+import * as fs from 'fs';
+import * as path from 'path';
 import bcrypt from 'bcryptjs';
 import { PrismaService } from '../database/prisma.service';
 import {
   getLocalHardwareFingerprint,
   readLocalDesktopLicense,
+  SignedDesktopLicense,
   verifyDesktopLicense,
+  verifyDesktopLicenseSignature,
+  writeLocalDesktopLicense,
 } from '../sync/desktop-license.util';
 import { AuthContextDto, AuthWorkspaceDto } from './dto/auth-context.dto';
 import {
@@ -606,6 +611,41 @@ export class IdentityContextService {
     };
   }
 
+  private readEnvSyncConfig(): {
+    cloudUrl: string;
+    token: string;
+    tenantId: string;
+  } {
+    let cloudUrl = (process.env.CLOUD_SYNC_URL || '').trim();
+    let token = (process.env.CLOUD_SYNC_TOKEN || '').trim();
+    let tenantId = (process.env.TENANT_ID || '').trim();
+    if (cloudUrl && token && tenantId) {
+      return { cloudUrl: cloudUrl.replace(/\/+$/, ''), token, tenantId };
+    }
+    try {
+      const envPath = path.resolve(process.cwd(), '.env');
+      if (fs.existsSync(envPath)) {
+        const lines = fs.readFileSync(envPath, 'utf8').split(/\r?\n/);
+        for (const line of lines) {
+          const idx = line.indexOf('=');
+          if (idx <= 0) continue;
+          const k = line.slice(0, idx).trim();
+          const v = line.slice(idx + 1).trim();
+          if (k === 'CLOUD_SYNC_URL' && !cloudUrl) cloudUrl = v;
+          if (k === 'CLOUD_SYNC_TOKEN' && !token) token = v;
+          if (k === 'TENANT_ID' && !tenantId) tenantId = v;
+        }
+      }
+    } catch {
+      // ignore fallback read failure
+    }
+    return {
+      cloudUrl: cloudUrl.replace(/\/+$/, ''),
+      token,
+      tenantId,
+    };
+  }
+
   async assertLocalDesktopLicense(expectedTenantId?: string): Promise<void> {
     if (process.env.OFFLINE_DESKTOP !== 'true') {
       return;
@@ -619,9 +659,55 @@ export class IdentityContextService {
     }
 
     const tenantId = expectedTenantId || existingTenant?.id;
-    const license = readLocalDesktopLicense();
-    const { hardwareHash } = getLocalHardwareFingerprint();
-    const check = verifyDesktopLicense(license, hardwareHash, tenantId);
+    let license = readLocalDesktopLicense();
+    const { hardwareHash, deviceLabel } = getLocalHardwareFingerprint();
+    let check = verifyDesktopLicense(license, hardwareHash, tenantId);
+
+    // If locally suspended or lease expired, attempt a fast online check so Allow unlocks immediately
+    if (!check.valid) {
+      const envCfg = this.readEnvSyncConfig();
+      const targetTenant = tenantId || envCfg.tenantId;
+      if (envCfg.cloudUrl && envCfg.token && targetTenant) {
+        try {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 2500);
+          const res = await fetch(
+            `${envCfg.cloudUrl}/backend/v1/sync/license-check?tenantId=${encodeURIComponent(targetTenant)}`,
+            {
+              method: 'GET',
+              headers: {
+                Authorization: `Bearer ${envCfg.token}`,
+                'x-sync-token': envCfg.token,
+                'x-tenant-id': targetTenant,
+                'x-hardware-hash': hardwareHash,
+                'x-device-label': deviceLabel,
+              },
+              signal: controller.signal,
+            },
+          );
+          clearTimeout(timer);
+          if (res.ok) {
+            const payload = (await res.json().catch(() => null)) as {
+              signedLicense?: SignedDesktopLicense | null;
+            } | null;
+            if (payload?.signedLicense) {
+              const sigCheck = verifyDesktopLicenseSignature(
+                payload.signedLicense,
+                hardwareHash,
+                targetTenant,
+              );
+              if (sigCheck.valid) {
+                writeLocalDesktopLicense(payload.signedLicense);
+                license = payload.signedLicense;
+                check = verifyDesktopLicense(license, hardwareHash, tenantId);
+              }
+            }
+          }
+        } catch {
+          // Offline or unreachable — fall back to local check result
+        }
+      }
+    }
 
     if (!check.valid) {
       throw new ForbiddenException(

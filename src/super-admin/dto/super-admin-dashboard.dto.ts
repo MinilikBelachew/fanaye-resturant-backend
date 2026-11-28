@@ -1339,6 +1339,18 @@ export class DesktopLicenseStatusDto {
   @ApiProperty()
   bound: boolean;
 
+  @ApiProperty()
+  suspended: boolean;
+
+  @ApiPropertyOptional()
+  suspendedAt?: string;
+
+  @ApiPropertyOptional()
+  suspendedReason?: string;
+
+  @ApiPropertyOptional()
+  lastSeenAt?: string;
+
   @ApiPropertyOptional()
   hardwareHashPreview?: string;
 
@@ -1363,6 +1375,108 @@ export class ResetDesktopLicenseResponseDto {
 
   @ApiProperty()
   revokedCount: number;
+}
+
+export class SetTenantOfflineAccessDto {
+  @ApiProperty()
+  @IsBoolean()
+  suspended: boolean;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(300)
+  reason?: string;
+}
+
+export class ListOfflineAccessQueryDto {
+  @ApiPropertyOptional({ enum: ['offline', 'all'] })
+  @IsOptional()
+  @IsIn(['offline', 'all'])
+  scope?: 'offline' | 'all';
+
+  @ApiPropertyOptional({ enum: ['ALL', 'ALLOWED', 'SUSPENDED', 'UNBOUND'] })
+  @IsOptional()
+  @IsIn(['ALL', 'ALLOWED', 'SUSPENDED', 'UNBOUND'])
+  status?: 'ALL' | 'ALLOWED' | 'SUSPENDED' | 'UNBOUND';
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @Transform(emptyToUndefined)
+  search?: string;
+}
+
+export class OfflineAccessTenantItemDto {
+  @ApiProperty()
+  tenantId: string;
+
+  @ApiProperty()
+  tenantName: string;
+
+  @ApiProperty()
+  slug: string;
+
+  @ApiPropertyOptional()
+  city?: string;
+
+  @ApiProperty()
+  plan: string;
+
+  @ApiProperty()
+  branchCount: number;
+
+  @ApiProperty()
+  bound: boolean;
+
+  @ApiProperty()
+  suspended: boolean;
+
+  @ApiProperty({ enum: ['ALLOWED', 'SUSPENDED', 'UNBOUND'] })
+  accessStatus: 'ALLOWED' | 'SUSPENDED' | 'UNBOUND';
+
+  @ApiPropertyOptional()
+  deviceLabel?: string;
+
+  @ApiPropertyOptional()
+  hardwareHashPreview?: string;
+
+  @ApiPropertyOptional()
+  activatedAt?: string;
+
+  @ApiPropertyOptional()
+  lastSeenAt?: string;
+
+  @ApiPropertyOptional()
+  suspendedAt?: string;
+
+  @ApiPropertyOptional()
+  suspendedReason?: string;
+
+  @ApiProperty()
+  historyCount: number;
+}
+
+export class OfflineAccessSummaryDto {
+  @ApiProperty()
+  totalOfflineTenants: number;
+
+  @ApiProperty()
+  allowedCount: number;
+
+  @ApiProperty()
+  suspendedCount: number;
+
+  @ApiProperty()
+  boundDevicesCount: number;
+}
+
+export class OfflineAccessListResponseDto {
+  @ApiProperty({ type: () => OfflineAccessSummaryDto })
+  summary: OfflineAccessSummaryDto;
+
+  @ApiProperty({ type: () => [OfflineAccessTenantItemDto] })
+  data: OfflineAccessTenantItemDto[];
 }
 
 
