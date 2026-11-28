@@ -149,8 +149,13 @@ export class TenantExporterService {
       sqlChunks.push('');
     };
 
-    // 0. Export System Roles & Permissions (required by staff_role_assignments)
-    for (const sysTable of ['restaurant_roles', 'permissions', 'role_permissions']) {
+    // 0. Export System Roles, Permissions & Subscription Plans (required by memberships & subscriptions)
+    for (const sysTable of [
+      'restaurant_roles',
+      'permissions',
+      'role_permissions',
+      'subscription_plans',
+    ]) {
       try {
         const rows: any[] = await this.prisma.$queryRawUnsafe(
           `SELECT * FROM public."${sysTable}";`,
@@ -214,7 +219,7 @@ export class TenantExporterService {
       FROM information_schema.columns 
       WHERE table_schema = 'public' 
         AND column_name = 'tenant_id'
-        AND table_name NOT IN ('tenants', 'branches')
+        AND table_name NOT IN ('tenants', 'branches', 'sync_outbox')
       ORDER BY 
         CASE 
           WHEN table_name = 'tenant_settings' THEN 1

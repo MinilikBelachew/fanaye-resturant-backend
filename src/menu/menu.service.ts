@@ -42,20 +42,38 @@ export class MenuService {
   async meta(userId: string): Promise<AdminMenuMetaResponseDto> {
     const context = await this.requireAdmin(userId);
     const menu = await this.resolveMenu(context);
-    const [stations, categories, periods] = await Promise.all([
+    const [stations, rawCategories, periods] = await Promise.all([
       this.prisma.preparationStation.findMany({
         where: { branchId: context.branchId!, status: 'ACTIVE' },
         orderBy: { sortOrder: 'asc' },
       }),
       this.prisma.menuCategory.findMany({
-        where: { menuId: menu.id, status: 'ACTIVE' },
-        orderBy: { sortOrder: 'asc' },
+        where: {
+          tenantId: context.tenantId!,
+          menu: {
+            tenantId: context.tenantId!,
+            status: 'ACTIVE',
+            OR: [{ branchId: context.branchId! }, { branchId: null }],
+          },
+          status: 'ACTIVE',
+        },
+        orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
       }),
       this.prisma.menuPeriod.findMany({
         where: { menuId: menu.id, status: 'ACTIVE' },
         orderBy: { sortOrder: 'asc' },
       }),
     ]);
+
+    const seenCategoryNames = new Set<string>();
+    const categories = rawCategories
+      .sort((a, b) => (a.menuId === menu.id ? -1 : b.menuId === menu.id ? 1 : 0))
+      .filter((c) => {
+        const key = c.name.trim().toLowerCase();
+        if (seenCategoryNames.has(key)) return false;
+        seenCategoryNames.add(key);
+        return true;
+      });
 
     return {
       data: {
@@ -81,12 +99,17 @@ export class MenuService {
     opts?: { q?: string; stationId?: string },
   ): Promise<AdminMenuItemListResponseDto> {
     const context = await this.requireAdmin(userId);
-    const menu = await this.resolveMenu(context);
+    await this.resolveMenu(context);
     const q = opts?.q?.trim();
     const stationId = opts?.stationId?.trim();
     const items = await this.prisma.menuItem.findMany({
       where: {
-        menuId: menu.id,
+        tenantId: context.tenantId!,
+        menu: {
+          tenantId: context.tenantId!,
+          status: 'ACTIVE',
+          OR: [{ branchId: context.branchId! }, { branchId: null }],
+        },
         status: { in: ['ACTIVE', 'DRAFT'] },
         ...(stationId && stationId !== 'all'
           ? { preparationStationId: stationId }
@@ -120,11 +143,15 @@ export class MenuService {
     userId: string,
   ): Promise<AdminModifierGroupListResponseDto> {
     const context = await this.requireAdmin(userId);
-    const menu = await this.resolveMenu(context);
+    await this.resolveMenu(context);
     const groups = await this.prisma.modifierGroup.findMany({
       where: {
-        menuId: menu.id,
         tenantId: context.tenantId!,
+        menu: {
+          tenantId: context.tenantId!,
+          status: 'ACTIVE',
+          OR: [{ branchId: context.branchId! }, { branchId: null }],
+        },
         status: 'ACTIVE',
       },
       include: {
@@ -810,57 +837,73 @@ export class MenuService {
         status: 'ACTIVE',
         OR: [{ branchId: context.branchId! }, { branchId: null }],
       },
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ items: { _count: 'desc' } }, { createdAt: 'asc' }],
     });
     if (!menu) {
-      menu = await this.prisma.menu.create({
-        data: {
-          tenantId: context.tenantId!,
-          branchId: context.branchId ?? null,
-          name: 'Main Menu',
-          status: 'ACTIVE',
-          periods: {
-            create: [
-              {
-                tenantId: context.tenantId!,
-                name: 'All day',
-                startLocalTime: new Date('1970-01-01T07:00:00.000Z'),
-                endLocalTime: new Date('1970-01-01T23:00:00.000Z'),
-                daysOfWeek: [1, 2, 3, 4, 5, 6, 7],
-                status: 'ACTIVE',
-                sortOrder: 0,
-              },
-            ],
+      menu = await this.prisma.$transaction(async (tx) => {
+        await tx.$executeRawUnsafe(
+          `SELECT pg_advisory_xact_lock(hashtext($1));`,
+          `menu:${context.tenantId!}`,
+        );
+        const existing = await tx.menu.findFirst({
+          where: {
+            tenantId: context.tenantId!,
+            status: 'ACTIVE',
+            OR: [{ branchId: context.branchId! }, { branchId: null }],
           },
-          categories: {
-            create: [
-              {
-                tenantId: context.tenantId!,
-                name: 'Kitchen',
-                sortOrder: 0,
-                status: 'ACTIVE',
-              },
-              {
-                tenantId: context.tenantId!,
-                name: 'Barista',
-                sortOrder: 1,
-                status: 'ACTIVE',
-              },
-              {
-                tenantId: context.tenantId!,
-                name: 'Cakes',
-                sortOrder: 2,
-                status: 'ACTIVE',
-              },
-              {
-                tenantId: context.tenantId!,
-                name: 'Soft Drinks',
-                sortOrder: 3,
-                status: 'ACTIVE',
-              },
-            ],
+          orderBy: [{ items: { _count: 'desc' } }, { createdAt: 'asc' }],
+        });
+        if (existing) return existing;
+
+        return tx.menu.create({
+          data: {
+            tenantId: context.tenantId!,
+            branchId: context.branchId ?? null,
+            name: 'Main Menu',
+            status: 'ACTIVE',
+            periods: {
+              create: [
+                {
+                  tenantId: context.tenantId!,
+                  name: 'All day',
+                  startLocalTime: new Date('1970-01-01T07:00:00.000Z'),
+                  endLocalTime: new Date('1970-01-01T23:00:00.000Z'),
+                  daysOfWeek: [1, 2, 3, 4, 5, 6, 7],
+                  status: 'ACTIVE',
+                  sortOrder: 0,
+                },
+              ],
+            },
+            categories: {
+              create: [
+                {
+                  tenantId: context.tenantId!,
+                  name: 'Kitchen',
+                  sortOrder: 0,
+                  status: 'ACTIVE',
+                },
+                {
+                  tenantId: context.tenantId!,
+                  name: 'Barista',
+                  sortOrder: 1,
+                  status: 'ACTIVE',
+                },
+                {
+                  tenantId: context.tenantId!,
+                  name: 'Cakes',
+                  sortOrder: 2,
+                  status: 'ACTIVE',
+                },
+                {
+                  tenantId: context.tenantId!,
+                  name: 'Soft Drinks',
+                  sortOrder: 3,
+                  status: 'ACTIVE',
+                },
+              ],
+            },
           },
-        },
+        });
       });
     }
     return menu;

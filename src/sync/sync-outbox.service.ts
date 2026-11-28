@@ -587,7 +587,7 @@ export class SyncOutboxService implements OnModuleInit {
             if (
               item.tableName === 'file' &&
               typeof rowPayload.path === 'string' &&
-              rowPayload.path.startsWith('/backend/v1/files/')
+              rowPayload.path.replace(/\\/g, '/').startsWith('/backend/v1/files/')
             ) {
               const existingFile: { path: string }[] = await tx.$queryRawUnsafe(
                 `SELECT path FROM public.file WHERE id = $1::uuid LIMIT 1;`,

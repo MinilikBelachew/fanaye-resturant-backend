@@ -1542,6 +1542,7 @@ export class SuperAdminService {
                 where: { id: ownerUser.id },
                 data: {
                   displayName: dto.ownerName.trim(),
+                  accountStatus: 'ACTIVE',
                   ...(ownerEmail ? { email: ownerEmail } : {}),
                   ...(ownerPhone ? { phone: ownerPhone } : {}),
                   preferredBranchId: ownerUser.preferredBranchId ?? branch.id,
@@ -1613,6 +1614,7 @@ export class SuperAdminService {
                 where: { id: managerUser.id },
                 data: {
                   displayName: dto.managerName || managerUser.displayName,
+                  accountStatus: 'ACTIVE',
                   ...(explicitManagerEmail
                     ? { email: explicitManagerEmail }
                     : {}),
@@ -1687,6 +1689,57 @@ export class SuperAdminService {
 
           // 9. Auto-provision default returnable materials (bulk)
           await provisionDefaultMaterials(tx, tenant.id, branch.id);
+
+          // 10. Provision single default Main Menu so Cloud and Offline never split items
+          await tx.menu.create({
+            data: {
+              tenantId: tenant.id,
+              branchId: branch.id,
+              name: 'Main Menu',
+              status: 'ACTIVE',
+              periods: {
+                create: [
+                  {
+                    tenantId: tenant.id,
+                    name: 'All day',
+                    startLocalTime: new Date('1970-01-01T07:00:00.000Z'),
+                    endLocalTime: new Date('1970-01-01T23:00:00.000Z'),
+                    daysOfWeek: [1, 2, 3, 4, 5, 6, 7],
+                    status: 'ACTIVE',
+                    sortOrder: 0,
+                  },
+                ],
+              },
+              categories: {
+                create: [
+                  {
+                    tenantId: tenant.id,
+                    name: 'Kitchen',
+                    sortOrder: 0,
+                    status: 'ACTIVE',
+                  },
+                  {
+                    tenantId: tenant.id,
+                    name: 'Barista',
+                    sortOrder: 1,
+                    status: 'ACTIVE',
+                  },
+                  {
+                    tenantId: tenant.id,
+                    name: 'Cakes',
+                    sortOrder: 2,
+                    status: 'ACTIVE',
+                  },
+                  {
+                    tenantId: tenant.id,
+                    name: 'Soft Drinks',
+                    sortOrder: 3,
+                    status: 'ACTIVE',
+                  },
+                ],
+              },
+            },
+          });
 
           return tenant;
         },

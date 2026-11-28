@@ -26,11 +26,13 @@ export class FilesLocalService {
       });
     }
 
+    const normalizedFilePath = String(file.path || '').replace(/\\/g, '/');
+
     return {
       file: await this.fileRepository.create({
         path: `/${this.configService.get('app.apiPrefix', {
           infer: true,
-        })}/v1/${file.path}`,
+        })}/v1/${normalizedFilePath}`,
       }),
     };
   }

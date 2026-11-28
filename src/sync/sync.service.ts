@@ -7,6 +7,7 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { JwtService } from '@nestjs/jwt';
 import { PrismaService } from '../database/prisma.service';
 import { TenantExporterService } from '../backup/tenant-exporter.service';
@@ -107,6 +108,7 @@ export class SyncService {
     private readonly identityContext: IdentityContextService,
     private readonly jwtService: JwtService,
     private readonly syncOutboxService: SyncOutboxService,
+    private readonly eventEmitter: EventEmitter2,
   ) {
     const persisted = this.loadPersistedSyncState();
     this.lastSyncedAt = persisted.lastSyncedAt;
@@ -416,6 +418,10 @@ export class SyncService {
     await this.syncOutboxService.ensureOutboxTriggers(
       this.isOfflineSyncEnabled() ? 'DESKTOP' : 'CLOUD',
     );
+
+    if (this.isOfflineSyncEnabled()) {
+      this.eventEmitter.emit('sync.enabled');
+    }
 
     return this.getSyncStatus();
   }
@@ -1104,10 +1110,11 @@ export class SyncService {
     }
 
     for (const [fileId, row] of fileMap.entries()) {
-      const filePath = String(row.payload?.path || '');
-      if (!filePath.startsWith('/backend/v1/files/')) continue;
+      const cleanPath = String(row.payload?.path || '').replace(/\\/g, '/');
+      if (!cleanPath.startsWith('/backend/v1/files/')) continue;
 
-      const fileName = path.basename(filePath);
+      const fileName = cleanPath.split('/').pop() || '';
+      if (!fileName) continue;
       const diskPath = path.join(filesDir, fileName);
       if (!fs.existsSync(diskPath)) {
         this.logger.warn(

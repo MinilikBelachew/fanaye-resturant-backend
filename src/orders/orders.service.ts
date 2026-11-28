@@ -97,67 +97,93 @@ export class OrdersService {
           orderBy: { sortOrder: 'asc' },
         },
       },
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ items: { _count: 'desc' } }, { createdAt: 'asc' }],
     });
     if (!menu) {
-      menu = await this.prisma.menu.create({
-        data: {
-          tenantId: context.tenantId!,
-          branchId: context.branchId ?? null,
-          name: 'Main Menu',
-          status: 'ACTIVE',
-          periods: {
-            create: [
-              {
-                tenantId: context.tenantId!,
-                name: 'All day',
-                startLocalTime: new Date('1970-01-01T07:00:00.000Z'),
-                endLocalTime: new Date('1970-01-01T23:00:00.000Z'),
-                daysOfWeek: [1, 2, 3, 4, 5, 6, 7],
-                status: 'ACTIVE',
-                sortOrder: 0,
-              },
-            ],
+      menu = await this.prisma.$transaction(async (tx) => {
+        await tx.$executeRawUnsafe(
+          `SELECT pg_advisory_xact_lock(hashtext($1));`,
+          `menu:${context.tenantId!}`,
+        );
+        const existing = await tx.menu.findFirst({
+          where: {
+            tenantId: context.tenantId!,
+            status: 'ACTIVE',
+            OR: [{ branchId: context.branchId! }, { branchId: null }],
           },
-          categories: {
-            create: [
-              {
-                tenantId: context.tenantId!,
-                name: 'Kitchen',
-                sortOrder: 0,
-                status: 'ACTIVE',
-              },
-              {
-                tenantId: context.tenantId!,
-                name: 'Barista',
-                sortOrder: 1,
-                status: 'ACTIVE',
-              },
-              {
-                tenantId: context.tenantId!,
-                name: 'Cakes',
-                sortOrder: 2,
-                status: 'ACTIVE',
-              },
-              {
-                tenantId: context.tenantId!,
-                name: 'Soft Drinks',
-                sortOrder: 3,
-                status: 'ACTIVE',
-              },
-            ],
+          include: {
+            periods: {
+              where: { status: 'ACTIVE' },
+              orderBy: { sortOrder: 'asc' },
+            },
+            categories: {
+              where: { status: 'ACTIVE' },
+              orderBy: { sortOrder: 'asc' },
+            },
           },
-        },
-        include: {
-          periods: {
-            where: { status: 'ACTIVE' },
-            orderBy: { sortOrder: 'asc' },
+          orderBy: [{ items: { _count: 'desc' } }, { createdAt: 'asc' }],
+        });
+        if (existing) return existing;
+
+        return tx.menu.create({
+          data: {
+            tenantId: context.tenantId!,
+            branchId: context.branchId ?? null,
+            name: 'Main Menu',
+            status: 'ACTIVE',
+            periods: {
+              create: [
+                {
+                  tenantId: context.tenantId!,
+                  name: 'All day',
+                  startLocalTime: new Date('1970-01-01T07:00:00.000Z'),
+                  endLocalTime: new Date('1970-01-01T23:00:00.000Z'),
+                  daysOfWeek: [1, 2, 3, 4, 5, 6, 7],
+                  status: 'ACTIVE',
+                  sortOrder: 0,
+                },
+              ],
+            },
+            categories: {
+              create: [
+                {
+                  tenantId: context.tenantId!,
+                  name: 'Kitchen',
+                  sortOrder: 0,
+                  status: 'ACTIVE',
+                },
+                {
+                  tenantId: context.tenantId!,
+                  name: 'Barista',
+                  sortOrder: 1,
+                  status: 'ACTIVE',
+                },
+                {
+                  tenantId: context.tenantId!,
+                  name: 'Cakes',
+                  sortOrder: 2,
+                  status: 'ACTIVE',
+                },
+                {
+                  tenantId: context.tenantId!,
+                  name: 'Soft Drinks',
+                  sortOrder: 3,
+                  status: 'ACTIVE',
+                },
+              ],
+            },
           },
-          categories: {
-            where: { status: 'ACTIVE' },
-            orderBy: { sortOrder: 'asc' },
+          include: {
+            periods: {
+              where: { status: 'ACTIVE' },
+              orderBy: { sortOrder: 'asc' },
+            },
+            categories: {
+              where: { status: 'ACTIVE' },
+              orderBy: { sortOrder: 'asc' },
+            },
           },
-        },
+        });
       });
     }
 
@@ -168,7 +194,12 @@ export class OrdersService {
 
     const items = await this.prisma.menuItem.findMany({
       where: {
-        menuId: menu.id,
+        tenantId: context.tenantId!,
+        menu: {
+          tenantId: context.tenantId!,
+          status: 'ACTIVE',
+          OR: [{ branchId: context.branchId! }, { branchId: null }],
+        },
         status: 'ACTIVE',
         station: { status: 'ACTIVE' },
         ...(query.categoryId ? { menuCategoryId: query.categoryId } : {}),

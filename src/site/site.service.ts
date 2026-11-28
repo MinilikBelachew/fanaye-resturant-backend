@@ -667,16 +667,14 @@ export class SiteService {
   }
 
   private async publicMenu(tenantId: string, branchId: string) {
-    const menu = await this.prisma.menu.findFirst({
-      where: { tenantId, branchId, status: 'ACTIVE' },
-      orderBy: { createdAt: 'asc' },
-    });
-    if (!menu) return [];
-
     const items = await this.prisma.menuItem.findMany({
       where: {
         tenantId,
-        menuId: menu.id,
+        menu: {
+          tenantId,
+          status: 'ACTIVE',
+          OR: [{ branchId }, { branchId: null }],
+        },
         status: 'ACTIVE',
       },
       include: { category: true, imageFile: true },

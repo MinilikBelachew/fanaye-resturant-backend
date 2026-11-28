@@ -55,18 +55,30 @@ export class CatalogService {
         tenantId,
         status: 'ACTIVE',
       },
+      orderBy: [{ items: { _count: 'desc' } }, { createdAt: 'asc' }],
     });
 
     if (!menu) {
       if (!options?.mutate) {
         throw new NotFoundException('No active menu found for this tenant.');
       }
-      menu = await this.prisma.menu.create({
-        data: {
-          tenantId,
-          name: 'Main House Menu',
-          status: 'ACTIVE',
-        },
+      menu = await this.prisma.$transaction(async (tx) => {
+        await tx.$executeRawUnsafe(
+          `SELECT pg_advisory_xact_lock(hashtext($1));`,
+          `menu:${tenantId}`,
+        );
+        const existing = await tx.menu.findFirst({
+          where: { tenantId, status: 'ACTIVE' },
+          orderBy: [{ items: { _count: 'desc' } }, { createdAt: 'asc' }],
+        });
+        if (existing) return existing;
+        return tx.menu.create({
+          data: {
+            tenantId,
+            name: 'Main House Menu',
+            status: 'ACTIVE',
+          },
+        });
       });
     }
 
@@ -134,13 +146,16 @@ export class CatalogService {
   }
 
   async list(userId: string): Promise<MenuListResponseDto> {
-    const { tenantId, menu } = await this.getContextAndMenu(userId);
+    const { tenantId } = await this.getContextAndMenu(userId);
 
     const [items, categories] = await Promise.all([
       this.prisma.menuItem.findMany({
         where: {
           tenantId,
-          menuId: menu.id,
+          menu: {
+            tenantId,
+            status: 'ACTIVE',
+          },
           status: 'ACTIVE',
         },
         include: {
@@ -163,7 +178,10 @@ export class CatalogService {
       this.prisma.menuCategory.findMany({
         where: {
           tenantId,
-          menuId: menu.id,
+          menu: {
+            tenantId,
+            status: 'ACTIVE',
+          },
           status: 'ACTIVE',
         },
         orderBy: { sortOrder: 'asc' },

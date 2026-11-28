@@ -1,4 +1,5 @@
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { OnEvent } from '@nestjs/event-emitter';
 import { SyncService } from './sync.service';
 
 @Injectable()
@@ -9,18 +10,28 @@ export class SyncCronService implements OnModuleInit, OnModuleDestroy {
   constructor(private readonly syncService: SyncService) {}
 
   onModuleInit() {
-    if (!this.syncService.isOfflineSyncEnabled()) {
-      return;
+    if (this.syncService.isOfflineSyncEnabled()) {
+      this.startSyncLoop();
     }
+  }
 
-    this.logger.log('Offline Automatic Sync worker initialized (every 45 seconds).');
+  @OnEvent('sync.enabled')
+  handleSyncEnabled() {
+    this.startSyncLoop();
+  }
 
-    // Initial check after 5 seconds
+  private startSyncLoop() {
+    if (this.timer) return;
+    if (!this.syncService.isOfflineSyncEnabled()) return;
+
+    this.logger.log(
+      'Offline Automatic Sync worker initialized (every 45 seconds).',
+    );
+
     setTimeout(() => {
       this.syncService.runOfflineSyncCycle().catch(() => {});
     }, 5000);
 
-    // Periodic check every 45 seconds
     this.timer = setInterval(async () => {
       try {
         await this.syncService.runOfflineSyncCycle();
