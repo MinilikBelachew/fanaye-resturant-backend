@@ -1391,7 +1391,7 @@ export class SyncService {
     try {
       // 1. Internet Check
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 4000);
+      const timeoutId = setTimeout(() => controller.abort(), 6000);
 
       const healthRes = await fetch(`${cloudUrl}/backend/v1/health`, {
         signal: controller.signal,
@@ -1606,7 +1606,7 @@ export class SyncService {
     if (cloudUrl) {
       try {
         const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 2500);
+        const timeoutId = setTimeout(() => controller.abort(), 5000);
         const res = await fetch(`${cloudUrl}/backend/v1/health`, {
           signal: controller.signal,
         }).catch(() => null);
