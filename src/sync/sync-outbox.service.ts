@@ -635,6 +635,19 @@ export class SyncOutboxService implements OnModuleInit {
             }
 
             if (
+              item.tableName === 'tenant_entitlements' &&
+              rowPayload.changed_by_user_id
+            ) {
+              const actorExists: { id: string }[] = await tx.$queryRawUnsafe(
+                `SELECT id::text FROM public.app_users WHERE id = $1::uuid LIMIT 1;`,
+                String(rowPayload.changed_by_user_id),
+              );
+              if (!actorExists[0]?.id) {
+                rowPayload.changed_by_user_id = null;
+              }
+            }
+
+            if (
               item.tableName === 'staff_day_shifts' &&
               rowPayload.staff_membership_id &&
               rowPayload.day_code &&
