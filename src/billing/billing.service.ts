@@ -1,4 +1,4 @@
-import {
+﻿import {
   ConflictException,
   ForbiddenException,
   Injectable,
@@ -18,9 +18,10 @@ import { AuthContextDto } from '../identity/dto/auth-context.dto';
 import { businessDateUtc } from '../common/business-date';
 import { OpsEventType } from '../realtime/ops-events';
 import { OpsNotifyService } from '../realtime/ops-notify.service';
-import { VerifyEtService } from '../verify-et/verify-et.service';
+import { BankVerifyService } from '../bank-verify/bank-verify.service';
 import { VerifyEtBank } from '../verify-et/verify-et.types';
 import {
+  ExpectedOutsideOrderVersionDto,
   ExpectedRoomSessionVersionDto,
   ExpectedSessionVersionDto,
   ExpectedTableSessionVersionDto,
@@ -58,7 +59,7 @@ export class BillingService {
     private readonly identity: IdentityContextService,
     private readonly opsNotify: OpsNotifyService,
     private readonly dailyClose: DailyCloseService,
-    private readonly verifyEt: VerifyEtService,
+    private readonly verifyEt: BankVerifyService,
     private readonly casl: CaslService,
   ) {}
 
@@ -333,6 +334,136 @@ export class BillingService {
     return payload;
   }
 
+  async requestBillForOutsideOrder(
+    userId: string,
+    outsideOrderId: string,
+    dto: ExpectedOutsideOrderVersionDto,
+    idempotencyKey?: string,
+  ): Promise<BillRequestCreatedDto> {
+    const context = await this.requireWaiterOnShift(userId);
+    const key = this.requireIdempotencyKey(idempotencyKey);
+    const existing = await this.findIdempotent(context, REQUEST_COMMAND, key, {
+      outsideOrderId,
+      ...dto,
+    });
+    if (existing) return existing as unknown as BillRequestCreatedDto;
+
+    const order = await this.prisma.outsideOrder.findFirst({
+      where: { id: outsideOrderId, branchId: context.branchId! },
+      include: {
+        orders: {
+          include: {
+            items: { include: { modifiers: true } },
+          },
+        },
+        bills: { take: 1 },
+        billRequests: {
+          where: { status: 'PENDING' },
+          orderBy: { requestedAt: 'desc' },
+          take: 1,
+        },
+      },
+    });
+    if (!order) throw new NotFoundException('Outside order not found.');
+
+    this.assertPrimaryWaiter(context, {
+      primaryWaiterMembershipId: order.createdByMembershipId,
+    });
+    if (order.version !== dto.expectedOutsideOrderVersion) {
+      this.staleVersion(order.version);
+    }
+    if (!REQUESTABLE.includes(order.status)) {
+      throw new UnprocessableEntityException({
+        status: 422,
+        code: 'SESSION_NOT_BILLABLE',
+        errors: { status: order.status },
+      });
+    }
+    if (order.bills.length > 0) {
+      throw new ConflictException({
+        status: 409,
+        code: 'BILL_ALREADY_EXISTS',
+        errors: { bill: 'BILL_ALREADY_EXISTS' },
+      });
+    }
+    if (order.billRequests.length > 0) {
+      throw new ConflictException({
+        status: 409,
+        code: 'BILL_REQUEST_PENDING',
+        errors: { billRequest: 'BILL_REQUEST_PENDING' },
+      });
+    }
+
+    const chargeable = order.orders.flatMap((o) =>
+      o.items.filter((item) => CHARGEABLE_ITEM(item.state, item.cancelledAt)),
+    );
+    if (chargeable.length === 0) {
+      throw new UnprocessableEntityException({
+        status: 422,
+        code: 'BILL_REQUEST_EMPTY',
+        errors: { items: 'BILL_REQUEST_EMPTY' },
+      });
+    }
+
+    const now = new Date();
+    const payload = await this.prisma.$transaction(async (tx) => {
+      const request = await tx.billRequest.create({
+        data: {
+          tenantId: context.tenantId!,
+          branchId: context.branchId!,
+          businessDate: order.businessDate,
+          outsideOrderId: order.id,
+          requestedByMembershipId: context.staffMembershipId!,
+          requestedAt: now,
+          status: 'PENDING',
+        },
+      });
+      const updated = await tx.outsideOrder.update({
+        where: { id: order.id },
+        data: {
+          status: 'BILL_REQUESTED',
+          version: { increment: 1 },
+        },
+      });
+      const created: BillRequestCreatedDto = {
+        billRequestId: request.id,
+        status: request.status,
+        requestedAt: request.requestedAt,
+        outsideOrder: {
+          status: updated.status,
+          version: updated.version,
+        },
+      };
+      await this.storeIdempotent(
+        tx,
+        context,
+        REQUEST_COMMAND,
+        key,
+        { outsideOrderId, ...dto },
+        created,
+        request.id,
+      );
+      return created;
+    });
+
+    await this.opsNotify.notifyCashiers({
+      type: OpsEventType.BILL_REQUEST_CREATED,
+      tenantId: context.tenantId!,
+      branchId: context.branchId!,
+      severity: 'URGENT',
+      title: `Bill request · Outside (${order.destinationName})`,
+      body: 'Waiter requested an outside-order bill at cashier.',
+      relatedEntityType: 'BillRequest',
+      relatedEntityId: payload.billRequestId,
+      payload: {
+        billRequestId: payload.billRequestId,
+        outsideOrderId: order.id,
+      },
+    });
+
+    return payload;
+  }
+
   async cancelBillRequest(
     userId: string,
     billRequestId: string,
@@ -340,10 +471,18 @@ export class BillingService {
     const context = await this.requireWaiterOnShift(userId);
     const request = await this.prisma.billRequest.findFirst({
       where: { id: billRequestId, branchId: context.branchId! },
-      include: { tableSession: true, roomSession: true },
+      include: { tableSession: true, roomSession: true, outsideOrder: true },
     });
     if (!request) throw new NotFoundException('Bill request not found.');
-    const seating = request.tableSession ?? request.roomSession;
+    const seating =
+      request.tableSession ??
+      request.roomSession ??
+      (request.outsideOrder
+        ? {
+            primaryWaiterMembershipId:
+              request.outsideOrder.createdByMembershipId,
+          }
+        : null);
     if (!seating) throw new NotFoundException('Bill request seating missing.');
     this.assertPrimaryWaiter(context, seating);
     if (request.status !== 'PENDING') {
@@ -382,14 +521,35 @@ export class BillingService {
           },
         };
       }
+      if (request.roomSessionId) {
+        const hasOrders = await tx.order.count({
+          where: { roomSessionId: request.roomSessionId },
+        });
+        const updated = await tx.roomSession.update({
+          where: { id: request.roomSessionId },
+          data: {
+            status: hasOrders > 0 ? 'ACTIVE_ORDER' : 'OPEN',
+            billRequestedAt: null,
+            version: { increment: 1 },
+          },
+        });
+        return {
+          billRequestId: cancelled.id,
+          status: cancelled.status,
+          requestedAt: cancelled.requestedAt,
+          roomSession: {
+            status: updated.status,
+            version: updated.version,
+          },
+        };
+      }
       const hasOrders = await tx.order.count({
-        where: { roomSessionId: request.roomSessionId! },
+        where: { outsideOrderId: request.outsideOrderId! },
       });
-      const updated = await tx.roomSession.update({
-        where: { id: request.roomSessionId! },
+      const updated = await tx.outsideOrder.update({
+        where: { id: request.outsideOrderId! },
         data: {
           status: hasOrders > 0 ? 'ACTIVE_ORDER' : 'OPEN',
-          billRequestedAt: null,
           version: { increment: 1 },
         },
       });
@@ -397,7 +557,7 @@ export class BillingService {
         billRequestId: cancelled.id,
         status: cancelled.status,
         requestedAt: cancelled.requestedAt,
-        roomSession: {
+        outsideOrder: {
           status: updated.status,
           version: updated.version,
         },
@@ -444,13 +604,23 @@ export class BillingService {
             },
           },
         },
+        outsideOrder: {
+          include: {
+            orders: {
+              include: {
+                items: { include: { modifiers: true } },
+              },
+            },
+          },
+        },
       },
       orderBy: { requestedAt: 'asc' },
     });
 
     const now = Date.now();
     const data: CashierBillRequestDto[] = requests.map((request) => {
-      const seating = request.tableSession ?? request.roomSession;
+      const seating =
+        request.tableSession ?? request.roomSession ?? request.outsideOrder;
       const orders = seating?.orders ?? [];
       const items = orders.flatMap((order) =>
         order.items.filter((item) =>
@@ -476,15 +646,19 @@ export class BillingService {
       }
       const table = request.tableSession?.table;
       const room = request.roomSession?.hotelRoom;
+      const outside = request.outsideOrder;
       return {
         billRequestId: request.id,
         tableSessionId: request.tableSessionId,
         roomSessionId: request.roomSessionId,
+        outsideOrderId: request.outsideOrderId,
         tableDisplayName: table
           ? (table.displayNumber ?? table.displayName.replace(/^Table\s+/i, ''))
           : room
             ? `Room ${room.roomNumber}`
-            : 'Seating',
+            : outside
+              ? `Outside · ${outside.destinationName}`
+              : 'Seating',
         waiter: {
           membershipId: request.requestedByMembershipId,
           displayName: request.requestedBy.employeeDisplayName,
@@ -498,6 +672,7 @@ export class BillingService {
         currencyCode: 'ETB',
         expectedTableSessionVersion: request.tableSession?.version,
         expectedRoomSessionVersion: request.roomSession?.version,
+        expectedOutsideOrderVersion: request.outsideOrder?.version,
         warnings,
       };
     });
@@ -543,6 +718,11 @@ export class BillingService {
             primaryWaiter: { include: { user: true } },
           },
         },
+        outsideOrder: {
+          include: {
+            createdBy: { include: { user: true } },
+          },
+        },
         lines: {
           where: { chargeStatus: { not: 'CANCELLED_NO_CHARGE' } },
           orderBy: { sortOrder: 'asc' },
@@ -556,25 +736,33 @@ export class BillingService {
       data: bills.map((bill) => {
         const table = bill.tableSession?.table;
         const room = bill.roomSession?.hotelRoom;
+        const outside = bill.outsideOrder;
         const waiter =
           bill.tableSession?.primaryWaiter?.employeeDisplayName ??
           bill.tableSession?.primaryWaiter?.user?.displayName ??
           bill.roomSession?.primaryWaiter?.employeeDisplayName ??
           bill.roomSession?.primaryWaiter?.user?.displayName ??
+          outside?.createdBy?.employeeDisplayName ??
+          outside?.createdBy?.user?.displayName ??
           'Server';
 
         const tableDisplayName = table
           ? (table.displayNumber ?? table.displayName.replace(/^Table\s+/i, ''))
           : room
             ? ('Room ' + room.roomNumber)
-            : 'Counter';
+            : outside
+              ? ('Outside · ' + outside.destinationName)
+              : 'Counter';
 
         return {
           ...toBillDto(bill),
           tableDisplayName,
           waiterName: waiter,
           tableSessionVersion:
-            bill.tableSession?.version ?? bill.roomSession?.version ?? 1,
+            bill.tableSession?.version ??
+            bill.roomSession?.version ??
+            outside?.version ??
+            1,
         };
       }),
     };
@@ -840,12 +1028,27 @@ export class BillingService {
             },
           },
         },
+        outsideOrder: {
+          include: {
+            bills: { take: 1 },
+            orders: {
+              include: {
+                items: {
+                  include: { modifiers: { orderBy: { sortOrder: 'asc' } } },
+                  orderBy: { confirmedAt: 'asc' },
+                },
+              },
+              orderBy: { confirmedAt: 'asc' },
+            },
+          },
+        },
       },
     });
     if (!request) throw new NotFoundException('Bill request not found.');
     const tableSession = request.tableSession;
     const roomSession = request.roomSession;
-    if (!tableSession && !roomSession) {
+    const outsideOrder = request.outsideOrder;
+    if (!tableSession && !roomSession && !outsideOrder) {
       throw new NotFoundException('Bill request seating missing.');
     }
     if (context.roleCode === 'DISPATCHER') {
@@ -866,7 +1069,11 @@ export class BillingService {
         errors: { status: request.status },
       });
     }
-    if (tableSession?.bill || roomSession?.bill) {
+    if (
+      tableSession?.bill ||
+      roomSession?.bill ||
+      (outsideOrder?.bills?.length ?? 0) > 0
+    ) {
       throw new ConflictException({
         status: 409,
         code: 'BILL_ALREADY_EXISTS',
@@ -881,10 +1088,14 @@ export class BillingService {
       if (roomSession.version !== dto.expectedRoomSessionVersion) {
         this.staleVersion(roomSession.version);
       }
+    } else if (outsideOrder) {
+      if (outsideOrder.version !== dto.expectedOutsideOrderVersion) {
+        this.staleVersion(outsideOrder.version);
+      }
     }
 
-    const seatingOrders = (tableSession ?? roomSession)!.orders;
-    const businessDate = (tableSession ?? roomSession)!.businessDate;
+    const seatingOrders = (tableSession ?? roomSession ?? outsideOrder)!.orders;
+    const businessDate = (tableSession ?? roomSession ?? outsideOrder)!.businessDate;
     const items = seatingOrders.flatMap((order) =>
       order.items.filter((item) =>
         CHARGEABLE_ITEM(item.state, item.cancelledAt),
@@ -945,6 +1156,7 @@ export class BillingService {
           businessDate,
           tableSessionId: request.tableSessionId,
           roomSessionId: request.roomSessionId,
+          outsideOrderId: request.outsideOrderId,
           billNumber,
           status: 'GENERATED',
           currencyCode: 'ETB',
@@ -983,6 +1195,14 @@ export class BillingService {
       } else if (request.roomSessionId) {
         await tx.roomSession.update({
           where: { id: request.roomSessionId },
+          data: {
+            status: 'BILL_READY',
+            version: { increment: 1 },
+          },
+        });
+      } else if (request.outsideOrderId) {
+        await tx.outsideOrder.update({
+          where: { id: request.outsideOrderId },
           data: {
             status: 'BILL_READY',
             version: { increment: 1 },
@@ -1109,6 +1329,53 @@ export class BillingService {
     };
   }
 
+  async getOutsideOrderBill(
+    userId: string,
+    outsideOrderId: string,
+  ): Promise<SessionBillResponseDto> {
+    const context = await this.requireBranch(userId);
+    const order = await this.prisma.outsideOrder.findFirst({
+      where: { id: outsideOrderId, branchId: context.branchId! },
+      include: {
+        bills: {
+          take: 1,
+          include: { lines: { orderBy: { sortOrder: 'asc' } } },
+        },
+        billRequests: {
+          orderBy: { requestedAt: 'desc' },
+          take: 1,
+        },
+      },
+    });
+    if (!order) throw new NotFoundException('Outside order not found.');
+
+    const bill = order.bills[0] ?? null;
+    const payments = bill
+      ? await this.prisma.payment.findMany({
+          where: { billId: bill.id },
+          orderBy: { initiatedAt: 'asc' },
+        })
+      : [];
+
+    const latestRequest = order.billRequests[0] ?? null;
+    return {
+      bill: bill ? toBillDto(bill) : null,
+      billRequest: latestRequest
+        ? {
+            billRequestId: latestRequest.id,
+            status: latestRequest.status,
+            requestedAt: latestRequest.requestedAt,
+          }
+        : null,
+      outsideOrder: {
+        outsideOrderId: order.id,
+        status: order.status,
+        version: order.version,
+      },
+      payments: payments.map(toPaymentDto),
+    };
+  }
+
   async getBill(userId: string, billId: string): Promise<BillDto> {
     const context = await this.requireBranch(userId);
     const bill = await this.prisma.bill.findFirst({
@@ -1221,6 +1488,11 @@ export class BillingService {
             primaryWaiter: true,
           },
         },
+        outsideOrder: {
+          include: {
+            createdBy: true,
+          },
+        },
       },
     });
 
@@ -1231,6 +1503,7 @@ export class BillingService {
     const waiterId =
       bill.tableSession?.primaryWaiterMembershipId ??
       bill.roomSession?.primaryWaiterMembershipId ??
+      bill.outsideOrder?.createdByMembershipId ??
       null;
     if (!waiterId) {
       throw new UnprocessableEntityException(
@@ -1242,7 +1515,9 @@ export class BillingService {
       bill.tableSession?.table.displayName ??
       (bill.roomSession
         ? `Room ${bill.roomSession.hotelRoom.roomNumber}`
-        : 'Seating');
+        : bill.outsideOrder
+          ? `Outside · ${bill.outsideOrder.destinationName}`
+          : 'Seating');
     const created = await this.prisma.notification.create({
       data: {
         tenantId: context.tenantId!,
@@ -1257,6 +1532,7 @@ export class BillingService {
           billNumber: bill.billNumber,
           tableSessionId: bill.tableSessionId,
           roomSessionId: bill.roomSessionId,
+          outsideOrderId: bill.outsideOrderId,
           total: money(bill.totalAmount),
         },
       },
@@ -1278,6 +1554,7 @@ export class BillingService {
         billNumber: bill.billNumber,
         tableSessionId: bill.tableSessionId,
         roomSessionId: bill.roomSessionId,
+        outsideOrderId: bill.outsideOrderId,
         total: money(bill.totalAmount),
       },
     });
@@ -1285,6 +1562,7 @@ export class BillingService {
     const waiterName =
       bill.tableSession?.primaryWaiter?.employeeDisplayName ??
       bill.roomSession?.primaryWaiter?.employeeDisplayName ??
+      bill.outsideOrder?.createdBy?.employeeDisplayName ??
       'waiter';
     return {
       success: true,
@@ -1382,12 +1660,19 @@ export class BillingService {
                 version: seating.version,
               },
             }
-          : {
-              tableSession: {
-                status: seating.status,
-                version: seating.version,
-              },
-            }),
+          : bill.outsideOrderId
+            ? {
+                outsideOrder: {
+                  status: seating.status,
+                  version: seating.version,
+                },
+              }
+            : {
+                tableSession: {
+                  status: seating.status,
+                  version: seating.version,
+                },
+              }),
       };
       await this.storeIdempotent(
         tx,
@@ -1466,7 +1751,9 @@ export class BillingService {
     let resolvedRef = (dto.reference?.trim() || '').toUpperCase();
 
     const reference = dto.reference?.trim();
-    if (this.verifyEt.isEnabled()) {
+    // Verification is ALWAYS required for transfer payments.
+    // If verify.et is not configured, the error tells the waiter to collect cash instead.
+    {
       const bank = resolveVerifyBank(dto);
       if (!reference && bank === 'cbebirr' && !dto.phoneNumber?.trim()) {
         throw new UnprocessableEntityException({
@@ -1485,6 +1772,7 @@ export class BillingService {
 
       const verified = await this.verifyEt.verifyPayment({
         bank,
+        hintChannel: dto.transferChannel === 'TELEBIRR' ? 'TELEBIRR' : 'BANK',
         reference,
         accountSuffix: dto.accountSuffix,
         phoneNumber: dto.phoneNumber,
@@ -1552,7 +1840,10 @@ export class BillingService {
 
           // Check against seating openedAt if available:
           const openedAt =
-            bill.tableSession?.openedAt ?? bill.roomSession?.openedAt ?? null;
+            bill.tableSession?.openedAt ??
+            bill.roomSession?.openedAt ??
+            bill.outsideOrder?.openedAt ??
+            null;
           if (openedAt) {
             const sessionOpenedMs = new Date(openedAt).getTime();
             if (transferTime < sessionOpenedMs - 30 * 60 * 1000) {
@@ -1691,12 +1982,19 @@ export class BillingService {
                 version: seating.version,
               },
             }
-          : {
-              tableSession: {
-                status: seating.status,
-                version: seating.version,
-              },
-            }),
+          : bill.outsideOrderId
+            ? {
+                outsideOrder: {
+                  status: seating.status,
+                  version: seating.version,
+                },
+              }
+            : {
+                tableSession: {
+                  status: seating.status,
+                  version: seating.version,
+                },
+              }),
       };
       await this.storeIdempotent(
         tx,
@@ -1929,7 +2227,7 @@ export class BillingService {
   private async loadPayableBill(context: AuthContextDto, billId: string) {
     const bill = await this.prisma.bill.findFirst({
       where: { id: billId, branchId: context.branchId! },
-      include: { tableSession: true, roomSession: true },
+      include: { tableSession: true, roomSession: true, outsideOrder: true },
     });
     if (!bill) throw new NotFoundException('Bill not found.');
     if (!['GENERATED', 'PAYMENT_PENDING'].includes(bill.status)) {
@@ -2010,6 +2308,7 @@ export class BillingService {
     bill: {
       tableSessionId: string | null;
       roomSessionId: string | null;
+      outsideOrderId?: string | null;
     },
   ): Promise<{ status: string; version: number }> {
     if (bill.tableSessionId) {
@@ -2026,6 +2325,13 @@ export class BillingService {
       });
       return session;
     }
+    if (bill.outsideOrderId) {
+      const order = await tx.outsideOrder.findUniqueOrThrow({
+        where: { id: bill.outsideOrderId },
+        select: { status: true, version: true },
+      });
+      return order;
+    }
     throw new UnprocessableEntityException({
       status: 422,
       code: 'BILL_SESSION_MISSING',
@@ -2038,6 +2344,7 @@ export class BillingService {
     bill: {
       tableSessionId: string | null;
       roomSessionId: string | null;
+      outsideOrderId?: string | null;
       tableSession?: { sessionKind: string } | null;
     },
     context: AuthContextDto,
@@ -2069,6 +2376,15 @@ export class BillingService {
         },
       });
     }
+    if (bill.outsideOrderId) {
+      return tx.outsideOrder.update({
+        where: { id: bill.outsideOrderId },
+        data: {
+          status: 'PAID',
+          version: { increment: 1 },
+        },
+      });
+    }
     throw new UnprocessableEntityException({
       status: 422,
       code: 'BILL_SESSION_MISSING',
@@ -2086,6 +2402,9 @@ export class BillingService {
       roomSession: {
         primaryWaiterMembershipId: string;
       } | null;
+      outsideOrder?: {
+        createdByMembershipId: string;
+      } | null;
     },
   ) {
     if (context.roleCode === 'CASHIER') {
@@ -2095,6 +2414,7 @@ export class BillingService {
       const ownerId =
         bill.tableSession?.primaryWaiterMembershipId ??
         bill.roomSession?.primaryWaiterMembershipId ??
+        bill.outsideOrder?.createdByMembershipId ??
         null;
       if (ownerId !== context.staffMembershipId) {
         throw new ForbiddenException('This is not your seating.');
@@ -2343,6 +2663,7 @@ function toBillDto(
     id: string;
     tableSessionId: string | null;
     roomSessionId?: string | null;
+    outsideOrderId?: string | null;
     billNumber: string;
     status: string;
     currencyCode: string;
@@ -2382,6 +2703,7 @@ function toBillDto(
     billId: bill.id,
     tableSessionId: bill.tableSessionId,
     roomSessionId: bill.roomSessionId ?? null,
+    outsideOrderId: bill.outsideOrderId ?? null,
     billNumber: bill.billNumber,
     isVip,
     status: bill.status,

@@ -44,6 +44,10 @@ export class BillDto {
   @Expose()
   roomSessionId: string | null;
 
+  @ApiPropertyOptional({ nullable: true })
+  @Expose()
+  outsideOrderId?: string | null;
+
   @ApiProperty()
   @Expose()
   billNumber: string;
@@ -132,6 +136,10 @@ export class BillRequestCreatedDto {
   @ApiPropertyOptional()
   @Expose()
   roomSession?: { status: string; version: number };
+
+  @ApiPropertyOptional()
+  @Expose()
+  outsideOrder?: { status: string; version: number };
 }
 
 export class CashierBillRequestDto {
@@ -146,6 +154,10 @@ export class CashierBillRequestDto {
   @ApiPropertyOptional({ nullable: true })
   @Expose()
   roomSessionId: string | null;
+
+  @ApiPropertyOptional({ nullable: true })
+  @Expose()
+  outsideOrderId?: string | null;
 
   @ApiProperty()
   @Expose()
@@ -178,6 +190,10 @@ export class CashierBillRequestDto {
   @ApiPropertyOptional()
   @Expose()
   expectedRoomSessionVersion?: number;
+
+  @ApiPropertyOptional()
+  @Expose()
+  expectedOutsideOrderVersion?: number;
 
   @ApiProperty({ type: [String] })
   @Expose()
@@ -287,6 +303,10 @@ export class CashPaymentResponseDto {
   @ApiPropertyOptional()
   @Expose()
   roomSession?: { status: string; version: number };
+
+  @ApiPropertyOptional()
+  @Expose()
+  outsideOrder?: { status: string; version: number };
 }
 
 export class TransferPaymentResponseDto {
@@ -332,6 +352,10 @@ export class TransferPaymentResponseDto {
   @ApiPropertyOptional()
   @Expose()
   roomSession?: { status: string; version: number };
+
+  @ApiPropertyOptional()
+  @Expose()
+  outsideOrder?: { status: string; version: number };
 }
 
 export class VerifyTransferResponseDto {
@@ -386,6 +410,14 @@ export class SessionBillResponseDto {
   @Expose()
   roomSession?: {
     roomSessionId: string;
+    status: string;
+    version: number;
+  };
+
+  @ApiPropertyOptional()
+  @Expose()
+  outsideOrder?: {
+    outsideOrderId: string;
     status: string;
     version: number;
   };
