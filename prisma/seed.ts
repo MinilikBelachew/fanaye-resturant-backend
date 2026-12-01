@@ -35,6 +35,7 @@ async function seedRolesAndPlans() {
     { id: 6, code: 'DISPATCHER', name: 'Dispatcher' },
     { id: 7, code: 'STORE_MANAGER', name: 'Store manager' },
     { id: 8, code: 'RECEPTIONIST', name: 'Receptionist' },
+    { id: 11, code: 'BUTCHER', name: 'Butcher' },
   ];
 
   for (const role of roles) {

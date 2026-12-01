@@ -8,6 +8,7 @@ export const RESTAURANT_ROLE_CODES = [
   'STORE_MANAGER',
   'DRIVER',
   'CHEF',
+  'BUTCHER',
 ] as const;
 
 export type RestaurantRoleCode = (typeof RESTAURANT_ROLE_CODES)[number];

@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { DailyCloseModule } from '../daily-close/daily-close.module';
 import { IdentityModule } from '../identity/identity.module';
 import { RealtimeModule } from '../realtime/realtime.module';
+import { BankVerifyModule } from '../bank-verify/bank-verify.module';
 import { VerifyEtModule } from '../verify-et/verify-et.module';
 import { BillingService } from './billing.service';
 import {
@@ -19,7 +20,7 @@ import { TableSessionBillController } from './table-session-bill.controller';
 import { TableSessionBillingController } from './table-session-billing.controller';
 
 @Module({
-  imports: [IdentityModule, RealtimeModule, DailyCloseModule, VerifyEtModule],
+  imports: [IdentityModule, RealtimeModule, DailyCloseModule, VerifyEtModule, BankVerifyModule],
   controllers: [
     TableSessionBillingController,
     TableSessionBillController,

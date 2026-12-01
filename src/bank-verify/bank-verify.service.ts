@@ -10,6 +10,7 @@ import {
   VerifyEtCompleted,
 } from '../verify-et/verify-et.types';
 import { BankVerifyInput, BankReceiptResult } from './bank-verify.types';
+import { ChekiService } from './cheki.service';
 import {
   verifyTelebirr,
   extractTelebirrRef,
@@ -27,7 +28,14 @@ import { verifyBoa } from './scrapers/boa.scraper';
 export class BankVerifyService {
   private readonly logger = new Logger(BankVerifyService.name);
 
-  constructor(private readonly verifyEt: VerifyEtService) {}
+  constructor(
+    private readonly verifyEt: VerifyEtService,
+    private readonly cheki: ChekiService,
+  ) {}
+
+  isEnabled(): boolean {
+    return true;
+  }
 
   /**
    * Primary entry point — called from billing.service.ts instead of VerifyEtService.
@@ -69,48 +77,147 @@ export class BankVerifyService {
     const bank = this.detectBank(resolvedRef, input.bank, hint);
     this.logger.log(`Bank detected: ${bank} for ref: ${resolvedRef}`);
 
-    // ── 3. Scrape bank public receipt URL ─────────────────────────────────
+    // ── 3. Route by bank: Telebirr -> verify.et; others -> cheki.et -> scrapers
     if (bank === 'telebirr') {
-      const result = await verifyTelebirr(resolvedRef);
-      return this.toCompleted(result);
+      if (this.verifyEt.isEnabled()) {
+        try {
+          return await this.verifyEt.verifyPayment({
+            bank: 'telebirr',
+            reference: resolvedRef,
+            accountSuffix: input.accountSuffix,
+            phoneNumber: input.phoneNumber,
+            idempotencyKey: input.idempotencyKey,
+            image: input.image,
+          });
+        } catch (err: any) {
+          if (err instanceof UnprocessableEntityException) {
+            throw err;
+          }
+          this.logger.warn(
+            `verify.et Telebirr failed (${err?.message}); trying local scraper fallback`,
+          );
+        }
+      }
+
+      try {
+        const result = await verifyTelebirr(resolvedRef);
+        return this.toCompleted(result);
+      } catch (err: any) {
+        if (err instanceof UnprocessableEntityException) throw err;
+        throw new ServiceUnavailableException({
+          status: 503,
+          code: 'VERIFIER_UNREACHABLE',
+          message:
+            err?.message ||
+            'Telebirr verification service is currently unreachable.',
+        });
+      }
     }
 
-    if (bank === 'cbe') {
-      // Try to get v2 token or FT + receipt number from OCR text if available
-      const { ftRef, receiptNo, v2Token } = ocrText
-        ? extractCbeRef(ocrText)
-        : { ftRef: resolvedRef, receiptNo: null, v2Token: null };
-      const result = await verifyCbe(
-        v2Token ?? (resolvedRef.includes('v2-') ? resolvedRef : ftRef ?? resolvedRef),
-        receiptNo,
-      );
-      return this.toCompleted(result);
+    // Non-Telebirr (CBE, BOA, CBE Birr, Dashen, Awash, M-Pesa, etc.) -> cheki.et primary
+    const chekiTargetRef =
+      bank === 'cbe' && ocrText
+        ? (() => {
+            const { ftRef, v2Token } = extractCbeRef(ocrText);
+            return (
+              v2Token ??
+              (resolvedRef.includes('v2-') ? resolvedRef : ftRef ?? resolvedRef)
+            );
+          })()
+        : resolvedRef;
+
+    let chekiRes = await this.cheki.verify(bank, chekiTargetRef);
+    if (
+      chekiRes.kind === 'not_found' &&
+      bank === 'cbe' &&
+      chekiTargetRef.startsWith('v2-')
+    ) {
+      const body = chekiTargetRef.slice(3);
+      const candidates = new Set<string>();
+      // Underlined SMS links commonly confuse q<->g, I<->l, and O<->0 in Tesseract
+      if (body.includes('g')) candidates.add(`v2-${body.replace(/g/g, 'q')}`);
+      if (body.includes('q')) candidates.add(`v2-${body.replace(/q/g, 'g')}`);
+      if (body.includes('l')) candidates.add(`v2-${body.replace(/l/g, 'I')}`);
+      if (body.includes('I')) candidates.add(`v2-${body.replace(/I/g, 'l')}`);
+      if (body.includes('0')) candidates.add(`v2-${body.replace(/0/g, 'O')}`);
+      for (const candidate of [...candidates].slice(0, 4)) {
+        const retry = await this.cheki.verify(bank, candidate);
+        if (retry.kind === 'ok') {
+          chekiRes = retry;
+          break;
+        }
+      }
+    }
+    if (chekiRes.kind === 'ok') {
+      return chekiRes.result;
+    }
+    if (chekiRes.kind === 'not_found') {
+      throw new UnprocessableEntityException({
+        status: 422,
+        code: 'TRANSFER_NOT_VERIFIED',
+        message: chekiRes.message,
+        errors: { reference: 'TRANSFER_NOT_VERIFIED' },
+      });
     }
 
-    if (bank === 'boa') {
-      const result = await verifyBoa(resolvedRef);
-      return this.toCompleted(result);
+    // cheki.et was unreachable / 429 / 502 -> fallback to local scrapers
+    this.logger.warn(
+      `cheki.et unavailable for ${bank} (${chekiRes.message}); trying scraper fallback`,
+    );
+
+    try {
+      if (bank === 'cbe') {
+        const { ftRef, receiptNo, v2Token } = ocrText
+          ? extractCbeRef(ocrText)
+          : { ftRef: resolvedRef, receiptNo: null, v2Token: null };
+        const result = await verifyCbe(
+          v2Token ??
+            (resolvedRef.includes('v2-') ? resolvedRef : ftRef ?? resolvedRef),
+          receiptNo,
+        );
+        return this.toCompleted(result);
+      }
+
+      if (bank === 'boa') {
+        const result = await verifyBoa(resolvedRef);
+        return this.toCompleted(result);
+      }
+
+      if (bank === 'cbebirr') {
+        const ocrPhone =
+          ocrText?.match(/\b((?:251|0)?9\d{8})\b/)?.[1] ?? null;
+        const result = await verifyCbeBirr(
+          resolvedRef,
+          input.phoneNumber || ocrPhone,
+        );
+        return this.toCompleted(result);
+      }
+    } catch (err: any) {
+      if (err instanceof UnprocessableEntityException) throw err;
+      this.logger.warn(`Local scraper fallback failed for ${bank}: ${err?.message}`);
     }
 
-    if (bank === 'cbebirr') {
-      const ocrPhone = ocrText?.match(/\b((?:251|0)?9\d{8})\b/)?.[1] ?? null;
-      const result = await verifyCbeBirr(
-        resolvedRef,
-        input.phoneNumber || ocrPhone,
-      );
-      return this.toCompleted(result);
+    // Final fallback to verify.et if configured
+    if (this.verifyEt.isEnabled()) {
+      try {
+        return await this.verifyEt.verifyPayment({
+          bank: bank as VerifyEtBank,
+          reference: resolvedRef,
+          accountSuffix: input.accountSuffix,
+          phoneNumber: input.phoneNumber,
+          idempotencyKey: input.idempotencyKey,
+          image: input.image,
+        });
+      } catch (err: any) {
+        if (err instanceof UnprocessableEntityException) throw err;
+      }
     }
 
-    // ── 4. Fallback to verify.et for unsupported banks ────────────────────
-    this.logger.log(`Bank ${bank} not covered by scrapers — using verify.et fallback`);
-
-    return this.verifyEt.verifyPayment({
-      bank: bank as VerifyEtBank,
-      reference: resolvedRef,
-      accountSuffix: input.accountSuffix,
-      phoneNumber: input.phoneNumber,
-      idempotencyKey: input.idempotencyKey,
-      image: input.image,
+    throw new ServiceUnavailableException({
+      status: 503,
+      code: 'VERIFIER_UNREACHABLE',
+      message:
+        'Bank verification services are temporarily unreachable. You can submit with the receipt photo for manual review.',
     });
   }
 

@@ -65,7 +65,12 @@ export class StationsController {
   @Patch('chef-settings')
   updateChefSettings(
     @Request() request,
-    @Body() body: { branchId?: string; chefAssignmentEnabled: boolean },
+    @Body()
+    body: {
+      branchId?: string;
+      chefAssignmentEnabled?: boolean;
+      kitchenOrderSoundEnabled?: boolean;
+    },
   ) {
     return this.stationsService.updateChefSettings(
       String(request.user.id),

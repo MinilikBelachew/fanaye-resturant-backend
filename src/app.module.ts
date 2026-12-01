@@ -64,6 +64,7 @@ import { SyncModule } from './sync/sync.module';
 import { MarketingModule } from './marketing/marketing.module';
 import { TalentModule } from './talent/talent.module';
 import { MarketPricesModule } from './market-prices/market-prices.module';
+import { ButcheryModule } from './butchery/butchery.module';
 import { isRedisQueueEnabled } from './orders/queues/order-sla.constants';
 
 const redisQueueImports = isRedisQueueEnabled()
@@ -186,6 +187,7 @@ const redisQueueImports = isRedisQueueEnabled()
     MarketingModule,
     TalentModule,
     MarketPricesModule,
+    ButcheryModule,
   ],
   providers: [
     {

@@ -1,0 +1,132 @@
+import {
+  Body,
+  Controller,
+  Get,
+  Param,
+  ParseUUIDPipe,
+  Patch,
+  Post,
+  Query,
+  Request,
+  UseGuards,
+} from '@nestjs/common';
+import { AuthGuard } from '@nestjs/passport';
+import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
+import { ButcheryService } from './butchery.service';
+
+@ApiTags('Butchery')
+@ApiBearerAuth()
+@UseGuards(AuthGuard('jwt'))
+@Controller({
+  path: 'butchery',
+  version: '1',
+})
+export class ButcheryController {
+  constructor(private readonly service: ButcheryService) {}
+
+  @Get('settings')
+  getSettings(@Request() req, @Query('branchId') branchId?: string) {
+    return this.service.getSettings(String(req.user.id), branchId);
+  }
+
+  @Patch('settings')
+  updateSettings(
+    @Request() req,
+    @Body()
+    body: {
+      branchId?: string;
+      butcheryEnabled?: boolean;
+      butcheryCategoryId?: string | null;
+      prepStyles?: string[];
+    },
+  ) {
+    return this.service.updateSettings(String(req.user.id), body);
+  }
+
+  @Get('menu-items')
+  listMenuItems(@Request() req) {
+    return this.service.listMenuItems(String(req.user.id));
+  }
+
+  @Get('takeaway-sales')
+  listTakeawaySales(@Request() req) {
+    return this.service.listTakeawaySales(String(req.user.id));
+  }
+
+  @Post('takeaway-sales')
+  createTakeawaySale(
+    @Request() req,
+    @Body()
+    body: {
+      menuItemId: string;
+      weightKg: number;
+      paymentMethod: 'CASH' | 'TRANSFER';
+      transferChannel?: string;
+      transferReference?: string;
+      note?: string;
+    },
+  ) {
+    return this.service.createTakeawaySale(String(req.user.id), body);
+  }
+
+  @Post('takeaway-sales/:id/approve')
+  approveTakeawaySale(@Request() req, @Param('id', ParseUUIDPipe) id: string) {
+    return this.service.approveTakeawaySale(String(req.user.id), id);
+  }
+
+  @Post('takeaway-sales/:id/reject')
+  rejectTakeawaySale(
+    @Request() req,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() body?: { reason?: string },
+  ) {
+    return this.service.rejectTakeawaySale(
+      String(req.user.id),
+      id,
+      body?.reason,
+    );
+  }
+
+  @Get('kitchen-orders')
+  listKitchenOrders(@Request() req) {
+    return this.service.listKitchenOrders(String(req.user.id));
+  }
+
+  @Post('kitchen-orders')
+  createKitchenOrder(
+    @Request() req,
+    @Body()
+    body: {
+      menuItemId?: string;
+      weightKg?: number;
+      prepStyle?: string;
+      note?: string;
+      items?: Array<{
+        menuItemId: string;
+        weightKg: number;
+        prepStyle?: string;
+        note?: string;
+      }>;
+    },
+  ) {
+    return this.service.createKitchenOrder(String(req.user.id), body);
+  }
+
+  @Get('unclaimed-orders')
+  listUnclaimedOrders(@Request() req) {
+    return this.service.listUnclaimedOrders(String(req.user.id));
+  }
+
+  @Post('unclaimed-orders/:orderId/claim')
+  claimOrderToTable(
+    @Request() req,
+    @Param('orderId', ParseUUIDPipe) orderId: string,
+    @Body() body: { tableSessionId: string },
+  ) {
+    return this.service.claimOrderToTable(
+      String(req.user.id),
+      orderId,
+      body.tableSessionId,
+    );
+  }
+}

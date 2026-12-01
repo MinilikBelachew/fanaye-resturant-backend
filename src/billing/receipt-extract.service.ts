@@ -111,15 +111,38 @@ export class ReceiptExtractService {
     };
   }
 
+  private async preprocessForOcr(buffer: Buffer): Promise<Buffer> {
+    try {
+      const sharpModule = await import('sharp');
+      const sharp = sharpModule.default ?? (sharpModule as any);
+      const base = sharp(buffer);
+      const [meta, stats] = await Promise.all([base.metadata(), base.stats()]);
+      const meanLuma = stats.channels?.[0]?.mean ?? 128;
+      const targetWidth = Math.min(Math.max((meta.width || 600) * 2, 1200), 2400);
+
+      let pipeline = sharp(buffer)
+        .grayscale()
+        .resize({ width: targetWidth });
+      // Invert dark-mode screenshots (light text on dark background) for Tesseract
+      if (meanLuma < 110) {
+        pipeline = pipeline.negate({ alpha: false });
+      }
+      return await pipeline.normalize().sharpen().png().toBuffer();
+    } catch {
+      return buffer;
+    }
+  }
+
   private async extractWithTesseract(
     file: Express.Multer.File,
     hintChannel?: 'TELEBIRR' | 'BANK',
     hintBank?: string,
   ): Promise<ReceiptExtractResponseDto | null> {
     try {
+      const preparedBuffer = await this.preprocessForOcr(file.buffer);
       const { createWorker } = await import('tesseract.js');
       const worker = await createWorker('eng');
-      const ret = await worker.recognize(file.buffer);
+      const ret = await worker.recognize(preparedBuffer);
       await worker.terminate();
 
       const text = ret.data.text;
@@ -141,21 +164,35 @@ export class ReceiptExtractService {
           bank = 'cbe';
       }
 
-      // 1. Check for CBE mbreciept v2-... link (preserve exact case + join line-wrapped tokens)
+      // 1. Check for CBE mbreciept v2-... link (preserve exact case + join line-wrapped tokens;
+      // pick the LAST match so multi-SMS screenshots use the newest message at the bottom)
       const joinedUrlText = text.replace(/v2\s*\r?\n\s*-/gi, 'v2-');
-      const cbeV2Match = joinedUrlText.match(
-        /mbreciept\.cbe\.com\.et\/(v2-[A-Za-z0-9_-]{12,48})/i,
-      ) ?? joinedUrlText.match(/\b(v2-[A-Za-z0-9_-]{12,48})\b/);
+      const cbeUrlMatches = [
+        ...joinedUrlText.matchAll(
+          /mbreciept\.cbe\.com\.et\/(v2-[A-Za-z0-9_-]{12,48})/gi,
+        ),
+      ];
+      const cbeBareMatches = [
+        ...joinedUrlText.matchAll(/\b(v2-[A-Za-z0-9_-]{12,48})\b/g),
+      ];
+      const cbeV2Match =
+        cbeUrlMatches[cbeUrlMatches.length - 1] ??
+        cbeBareMatches[cbeBareMatches.length - 1] ??
+        null;
 
       const telebirrLabeled = text.match(
         /(?:Transaction\s*No\.?|Txn\s*No\.?)\s*[:.\s]?\s*([A-Z0-9]{8,14})/i,
       );
-      const cbeFtMatch = text.match(/\b(FT[0-9A-Z]{6,16})\b/i);
+      const cbeFtMatches = [...text.matchAll(/\b(FT[0-9A-Z]{6,16})\b/gi)];
+      const cbeFtMatch = cbeFtMatches[cbeFtMatches.length - 1] ?? null;
       const generalRef = text.match(
         /(?:Receipt\s*ID|Txn\s*ID|Ref(?:erence)?)\s*[:.\s]?\s*([A-Z0-9]{8,18})/i,
       );
+      const telebirrCodeMatches = [
+        ...text.matchAll(/\b([D][A-Z0-9]{9})\b/g),
+      ];
       const telebirrCode =
-        text.match(/\b([D][A-Z0-9]{9})\b/) ??
+        telebirrCodeMatches[telebirrCodeMatches.length - 1] ??
         (bank === 'telebirr'
           ? text.match(/\b(?=[A-Z0-9]{10}\b)(?=.*[A-Z])(?=.*\d)[A-Z0-9]{10}\b/)
           : null);

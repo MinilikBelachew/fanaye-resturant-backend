@@ -1,6 +1,7 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
+  IsBoolean,
   IsIn,
   IsInt,
   IsNumberString,
@@ -111,6 +112,14 @@ export class TransferPaymentDto {
   @IsOptional()
   @Matches(/^(0|251)\d{9}$/)
   phoneNumber?: string;
+
+  @ApiPropertyOptional({
+    description:
+      'Allow settling with uploaded receipt photo when bank verifiers are unreachable (503).',
+  })
+  @IsOptional()
+  @IsBoolean()
+  allowUnverifiedFallback?: boolean;
 }
 
 export class VerifyTransferDto {

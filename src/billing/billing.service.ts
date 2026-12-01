@@ -3,6 +3,7 @@
   ForbiddenException,
   Injectable,
   NotFoundException,
+  ServiceUnavailableException,
   UnprocessableEntityException,
 } from '@nestjs/common';
 import { createHash } from 'crypto';
@@ -18,7 +19,7 @@ import { AuthContextDto } from '../identity/dto/auth-context.dto';
 import { businessDateUtc } from '../common/business-date';
 import { OpsEventType } from '../realtime/ops-events';
 import { OpsNotifyService } from '../realtime/ops-notify.service';
-import { VerifyEtService } from '../verify-et/verify-et.service';
+import { BankVerifyService } from '../bank-verify/bank-verify.service';
 import { VerifyEtBank } from '../verify-et/verify-et.types';
 import {
   ExpectedOutsideOrderVersionDto,
@@ -59,7 +60,7 @@ export class BillingService {
     private readonly identity: IdentityContextService,
     private readonly opsNotify: OpsNotifyService,
     private readonly dailyClose: DailyCloseService,
-    private readonly verifyEt: VerifyEtService,
+    private readonly verifyEt: BankVerifyService,
     private readonly casl: CaslService,
   ) {}
 
@@ -1768,16 +1769,34 @@ export class BillingService {
         });
       }
 
-      const verified = await this.verifyEt.verifyPayment({
-        bank,
-        reference,
-        accountSuffix: dto.accountSuffix,
-        phoneNumber: dto.phoneNumber,
-        idempotencyKey: `transfer:${bill.id}:${key}`,
-        image: await loadReceiptImage(file.path),
-      });
+      let verified: Awaited<
+        ReturnType<BankVerifyService['verifyPayment']>
+      > | null = null;
+      if (dto.allowUnverifiedFallback && dto.fileId) {
+        verified = null;
+      } else try {
+        verified = await this.verifyEt.verifyPayment({
+          bank,
+          hintChannel: dto.transferChannel,
+          reference,
+          accountSuffix: dto.accountSuffix,
+          phoneNumber: dto.phoneNumber,
+          idempotencyKey: `transfer:${bill.id}:${key}`,
+          image: await loadReceiptImage(file.path),
+        });
+      } catch (err: any) {
+        const isUnreachable =
+          err instanceof ServiceUnavailableException ||
+          err?.getStatus?.() === 503 ||
+          err?.response?.code === 'VERIFIER_UNREACHABLE';
+        if (isUnreachable && dto.allowUnverifiedFallback && dto.fileId) {
+          verified = null;
+        } else {
+          throw err;
+        }
+      }
 
-      if (!verified.verified) {
+      if (verified && !verified.verified) {
         throw new UnprocessableEntityException({
           status: 422,
           code: 'TRANSFER_NOT_VERIFIED',
@@ -1788,6 +1807,7 @@ export class BillingService {
         });
       }
 
+      if (verified) {
       // 1. Guard against Replayed / Previously Confirmed Receipts
       if (
         verified.confirmationHistory?.confirmedBefore === true ||
@@ -1899,10 +1919,11 @@ export class BillingService {
       if (verifiedAmount.gt(claimed)) {
         tipAmount = verifiedAmount.minus(claimed);
       }
+      }
     }
 
     // Cross-Bill Uniqueness Check: Ensure reference was not already consumed by another bill
-    if (resolvedRef) {
+    if (resolvedRef && resolvedRef !== 'PHOTO_ONLY') {
       const existingRef = await this.prisma.idempotencyCommand.findFirst({
         where: {
           tenantId: context.tenantId!,
@@ -2003,7 +2024,7 @@ export class BillingService {
         payment.id,
       );
 
-      if (resolvedRef) {
+      if (resolvedRef && resolvedRef !== 'PHOTO_ONLY') {
         await tx.idempotencyCommand.upsert({
           where: {
             tenantId_actorUserId_commandType_idempotencyKey: {

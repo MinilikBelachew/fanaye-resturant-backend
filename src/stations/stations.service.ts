@@ -796,43 +796,113 @@ export class StationsService {
     };
   }
 
+  private async getKitchenSoundEnabled(
+    tenantId: string,
+    branchId: string,
+  ): Promise<boolean> {
+    const row = await this.prisma.tenantEntitlement.findFirst({
+      where: { tenantId, entitlementKey: 'KITCHEN_SOUND_BY_BRANCH' },
+      orderBy: { createdAt: 'desc' },
+    });
+    const map = (row?.valueJson as Record<string, boolean> | null) ?? {};
+    return Boolean(map[branchId]);
+  }
+
   async getChefSettings(userId: string, branchId?: string) {
     const context = await this.requireBranch(userId);
     const targetBranchId = branchId || context.branchId!;
-    const settings = await this.prisma.branchSettings.findUnique({
-      where: { branchId: targetBranchId },
-      select: { chefAssignmentEnabled: true },
-    });
+    const [settings, kitchenOrderSoundEnabled] = await Promise.all([
+      this.prisma.branchSettings.findUnique({
+        where: { branchId: targetBranchId },
+        select: { chefAssignmentEnabled: true },
+      }),
+      this.getKitchenSoundEnabled(context.tenantId!, targetBranchId),
+    ]);
     return {
       branchId: targetBranchId,
       chefAssignmentEnabled: settings?.chefAssignmentEnabled ?? false,
+      kitchenOrderSoundEnabled,
     };
   }
 
   async updateChefSettings(
     userId: string,
-    dto: { branchId?: string; chefAssignmentEnabled: boolean },
+    dto: {
+      branchId?: string;
+      chefAssignmentEnabled?: boolean;
+      kitchenOrderSoundEnabled?: boolean;
+    },
   ) {
     const context = await this.requireBranch(userId);
     if (context.roleCode !== 'OWNER_ADMIN' && context.roleCode !== 'MANAGER') {
       throw new ForbiddenException('Manager or Owner access required.');
     }
     const targetBranchId = dto.branchId || context.branchId!;
-    const updated = await this.prisma.branchSettings.upsert({
-      where: { branchId: targetBranchId },
-      create: {
-        branchId: targetBranchId,
-        tenantId: context.tenantId!,
-        chefAssignmentEnabled: Boolean(dto.chefAssignmentEnabled),
-      },
-      update: {
-        chefAssignmentEnabled: Boolean(dto.chefAssignmentEnabled),
-      },
-      select: { chefAssignmentEnabled: true },
-    });
+
+    let chefAssignmentEnabled = false;
+    if (dto.chefAssignmentEnabled !== undefined) {
+      const updated = await this.prisma.branchSettings.upsert({
+        where: { branchId: targetBranchId },
+        create: {
+          branchId: targetBranchId,
+          tenantId: context.tenantId!,
+          chefAssignmentEnabled: Boolean(dto.chefAssignmentEnabled),
+        },
+        update: {
+          chefAssignmentEnabled: Boolean(dto.chefAssignmentEnabled),
+        },
+        select: { chefAssignmentEnabled: true },
+      });
+      chefAssignmentEnabled = updated.chefAssignmentEnabled;
+    } else {
+      const existing = await this.prisma.branchSettings.findUnique({
+        where: { branchId: targetBranchId },
+        select: { chefAssignmentEnabled: true },
+      });
+      chefAssignmentEnabled = existing?.chefAssignmentEnabled ?? false;
+    }
+
+    if (dto.kitchenOrderSoundEnabled !== undefined) {
+      const existingRow = await this.prisma.tenantEntitlement.findFirst({
+        where: {
+          tenantId: context.tenantId!,
+          entitlementKey: 'KITCHEN_SOUND_BY_BRANCH',
+        },
+        orderBy: { createdAt: 'desc' },
+      });
+      const prevMap =
+        (existingRow?.valueJson as Record<string, boolean> | null) ?? {};
+      const nextMap = {
+        ...prevMap,
+        [targetBranchId]: Boolean(dto.kitchenOrderSoundEnabled),
+      };
+      if (existingRow) {
+        await this.prisma.tenantEntitlement.update({
+          where: { id: existingRow.id },
+          data: { valueJson: nextMap, changedByUserId: userId },
+        });
+      } else {
+        await this.prisma.tenantEntitlement.create({
+          data: {
+            tenantId: context.tenantId!,
+            entitlementKey: 'KITCHEN_SOUND_BY_BRANCH',
+            valueJson: nextMap,
+            effectiveFrom: new Date(),
+            changedByUserId: userId,
+          },
+        });
+      }
+    }
+
+    const kitchenOrderSoundEnabled = await this.getKitchenSoundEnabled(
+      context.tenantId!,
+      targetBranchId,
+    );
+
     return {
       branchId: targetBranchId,
-      chefAssignmentEnabled: updated.chefAssignmentEnabled,
+      chefAssignmentEnabled,
+      kitchenOrderSoundEnabled,
     };
   }
 
@@ -2159,7 +2229,7 @@ function callPickupLabel(
   if (roomSession?.hotelRoom) {
     return `Room ${roomSession.hotelRoom.roomNumber}`;
   }
-  if (!session) return 'Seating';
+  if (!session) return 'Butchery · Unclaimed';
   if (session.sessionKind === 'CALL_PICKUP') {
     const name = session.customerName?.trim();
     return name ? `Call · ${name}` : 'Call pickup';

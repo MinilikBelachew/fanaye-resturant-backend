@@ -57,6 +57,7 @@ const ROLE_LABELS: Record<string, string> = {
   DISPATCHER: 'Dispatcher',
   STORE_MANAGER: 'Store manager',
   CHEF: 'Chef',
+  BUTCHER: 'Butcher',
 };
 
 const UI_ROLE_TO_CODE: Record<string, string> = {
@@ -84,6 +85,8 @@ const UI_ROLE_TO_CODE: Record<string, string> = {
   RECEPTIONIST: 'RECEPTIONIST',
   chef: 'CHEF',
   CHEF: 'CHEF',
+  butcher: 'BUTCHER',
+  BUTCHER: 'BUTCHER',
 };
 
 const UI_ROLE_TO_STATION_CODE: Record<string, string> = {

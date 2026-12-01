@@ -456,6 +456,7 @@ model BranchSettings {
   floorKioskPin                            String?  @map("floor_kiosk_pin") @db.VarChar(12)
   floorKioskViewMode                       String   @default("TABLE_GRID") @map("floor_kiosk_view_mode") @db.VarChar(24)
   chefAssignmentEnabled                    Boolean  @default(false) @map("chef_assignment_enabled")
+  butcheryEnabled                          Boolean  @default(false) @map("butchery_enabled")
   readyOverdueMinutes                      Int      @default(3) @map("ready_overdue_minutes")
   billUnresolvedProductionPolicyOverride   String?  @map("bill_unresolved_production_policy_override") @db.VarChar(40)
   settingsVersion                          Int      @default(1) @map("settings_version")
@@ -3323,4 +3324,36 @@ model SyncOutbox {
   @@index([tenantId, seq], map: "ix_sync_outbox__tenant_seq")
   @@index([tableName, recordId], map: "ix_sync_outbox__target")
   @@map("sync_outbox")
+}
+
+model ButcherySale {
+  id                     String    @id @default(uuid()) @db.Uuid
+  tenantId               String    @map("tenant_id") @db.Uuid
+  branchId               String    @map("branch_id") @db.Uuid
+  businessDate           DateTime  @map("business_date") @db.Date
+  saleNumber             String    @map("sale_number") @db.VarChar(40)
+  menuItemId             String?   @map("menu_item_id") @db.Uuid
+  itemNameSnapshot       String    @map("item_name_snapshot") @db.VarChar(180)
+  weightKg               Decimal   @map("weight_kg") @db.Decimal(12, 3)
+  unitPricePerKg         Decimal   @map("unit_price_per_kg") @db.Decimal(19, 2)
+  totalAmount            Decimal   @map("total_amount") @db.Decimal(19, 2)
+  currencyCode           String    @default("ETB") @map("currency_code") @db.Char(3)
+  /// CASH | TRANSFER
+  paymentMethod          String    @map("payment_method") @db.VarChar(20)
+  transferChannel        String?   @map("transfer_channel") @db.VarChar(40)
+  transferReference      String?   @map("transfer_reference") @db.VarChar(120)
+  note                   String?   @db.Text
+  /// PENDING_APPROVAL | APPROVED | REJECTED
+  status                 String    @default("PENDING_APPROVAL") @db.VarChar(32)
+  createdByMembershipId  String    @map("created_by_membership_id") @db.Uuid
+  createdByNameSnapshot  String    @map("created_by_name_snapshot") @db.VarChar(120)
+  approvedByMembershipId String?   @map("approved_by_membership_id") @db.Uuid
+  approvedByNameSnapshot String?   @map("approved_by_name_snapshot") @db.VarChar(120)
+  approvedAt             DateTime? @map("approved_at") @db.Timestamptz(6)
+  rejectionReason        String?   @map("rejection_reason") @db.Text
+  createdAt              DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt              DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@index([tenantId, branchId, businessDate, status], map: "ix_butchery_sales__branch_date_status")
+  @@map("butchery_sales")
 }
