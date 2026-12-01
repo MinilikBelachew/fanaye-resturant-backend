@@ -253,9 +253,21 @@ jobs:
               echo "DOCKER_IMAGE=$IMAGE_NAME" >> "$SERVICE_DIR/.env"
             fi
 
-            # 4. Pull pre-built image from GHCR and start containers
+            # 4. Free unused Docker space BEFORE pulling, and never remove the live container until pull succeeds
+            echo "Pruning unused Docker images & build cache before pull..."
+            docker image prune -af || true
+            docker builder prune -af || true
+
             echo "Pulling pre-built image from GHCR: $IMAGE_NAME..."
             echo "$GHCR_PAT" | docker login ghcr.io -u "$GHCR_USER" --password-stdin 2>/dev/null || true
+
+            if ! DOCKER_IMAGE="$IMAGE_NAME" docker compose -p "${PROJECT_NAME}-backend" -f docker-compose.prod.yml pull api; then
+              echo "Pull failed; clearing stale containerd ingest cache and retrying..."
+              sudo rm -rf /var/lib/containerd/io.containerd.content.v1.content/ingest/* 2>/dev/null || true
+              sudo systemctl restart containerd docker 2>/dev/null || true
+              sleep 3
+              DOCKER_IMAGE="$IMAGE_NAME" docker compose -p "${PROJECT_NAME}-backend" -f docker-compose.prod.yml pull api
+            fi
 
             PREFIX="restaurant"
             if [ "$TARGET_ENV" != "production" ]; then
@@ -263,11 +275,6 @@ jobs:
             fi
             docker rm -f "${PREFIX}-api" 2>/dev/null || true
 
-            DOCKER_IMAGE="$IMAGE_NAME" docker compose -p "${PROJECT_NAME}-backend" -f docker-compose.prod.yml pull api
             DOCKER_IMAGE="$IMAGE_NAME" docker compose -p "${PROJECT_NAME}-backend" -f docker-compose.prod.yml up -d
-
-            # 5. Clean up unused Docker images to save space
-            echo "Pruning unused Docker images..."
-            docker image prune -f
 
             echo "Backend deployment to $TARGET_ENV (image: $IMAGE_NAME) successfully completed in seconds!"
