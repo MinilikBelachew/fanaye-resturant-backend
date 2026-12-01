@@ -143,7 +143,7 @@ export class SuperAdminService {
     private readonly identity: IdentityContextService,
     private readonly jwtService: JwtService,
     private readonly configService: ConfigService<AllConfigType>,
-  ) {}
+  ) { }
 
   private async verifySuperAdminAccess(userId: string): Promise<void> {
     if (!userId) {
@@ -605,20 +605,20 @@ export class SuperAdminService {
     const stationAvailabilityPct =
       totalStations > 0
         ? Number(
-            (((totalStations - offlineStations) / totalStations) * 100).toFixed(
-              1,
-            ),
-          )
+          (((totalStations - offlineStations) / totalStations) * 100).toFixed(
+            1,
+          ),
+        )
         : 100;
     const cashHealthPct =
       dailyCloses.length === 0
         ? 100
         : Number(
-            (
-              ((dailyCloses.length - varianceBranches) / dailyCloses.length) *
-              100
-            ).toFixed(1),
-          );
+          (
+            ((dailyCloses.length - varianceBranches) / dailyCloses.length) *
+            100
+          ).toFixed(1),
+        );
 
     const opsHealth = {
       dailyCloseCompliancePct,
@@ -1196,10 +1196,10 @@ export class SuperAdminService {
         active: t.status === 'ACTIVE',
         provisionedAt: t.createdAt
           ? t.createdAt.toLocaleDateString('en-GB', {
-              day: 'numeric',
-              month: 'short',
-              year: 'numeric',
-            })
+            day: 'numeric',
+            month: 'short',
+            year: 'numeric',
+          })
           : '—',
         branchesList,
       };
@@ -1585,8 +1585,8 @@ export class SuperAdminService {
 
             const managerByEmail = explicitManagerEmail
               ? await tx.appUser.findFirst({
-                  where: { email: explicitManagerEmail },
-                })
+                where: { email: explicitManagerEmail },
+              })
               : null;
             const managerByPhone = phone
               ? await tx.appUser.findFirst({ where: { phone } })
@@ -2503,14 +2503,14 @@ export class SuperAdminService {
     const data: PlatformAuditEventDto[] = events.map((event) => {
       const severity =
         event.action.includes('SUSPEND') ||
-        event.action.includes('CANCEL') ||
-        event.action.includes('DISPUTE')
+          event.action.includes('CANCEL') ||
+          event.action.includes('DISPUTE')
           ? 'warning'
           : event.action.includes('DELETE') || event.action.includes('FAIL')
             ? 'error'
             : event.action.includes('PROVISION') ||
-                event.action.includes('PAID') ||
-                event.action.includes('CLOSE')
+              event.action.includes('PAID') ||
+              event.action.includes('CLOSE')
               ? 'success'
               : 'info';
 
@@ -2567,10 +2567,9 @@ export class SuperAdminService {
         actorRole,
         description:
           event.reason ||
-          `${event.action} on ${event.entityType}${
-            event.actorUser?.displayName
-              ? ` by ${event.actorUser.displayName}`
-              : ''
+          `${event.action} on ${event.entityType}${event.actorUser?.displayName
+            ? ` by ${event.actorUser.displayName}`
+            : ''
           }`,
         occurredAt: event.occurredAt.toISOString(),
         severity,
@@ -3235,9 +3234,8 @@ export class SuperAdminService {
           action: dto.suspended ? 'STAFF_SUSPENDED' : 'STAFF_REACTIVATED',
           entityType: 'STAFF_MEMBERSHIP',
           entityId: membershipId,
-          reason: `${dto.suspended ? 'Suspended' : 'Reactivated'} ${
-            membership.employeeDisplayName
-          } at ${membership.tenant.displayName}`,
+          reason: `${dto.suspended ? 'Suspended' : 'Reactivated'} ${membership.employeeDisplayName
+            } at ${membership.tenant.displayName}`,
         },
       });
     });
@@ -3388,8 +3386,8 @@ export class SuperAdminService {
       const chosen =
         (branchId
           ? matchingMemberships.find((m) =>
-              m.branchAssignments.some((b) => b.branchId === branchId),
-            )
+            m.branchAssignments.some((b) => b.branchId === branchId),
+          )
           : undefined) || matchingMemberships[0];
 
       if (!chosen) {
@@ -4159,13 +4157,13 @@ export class SuperAdminService {
     const search = query.movementSearch?.trim().toLowerCase();
     const filteredMovements = search
       ? allMovements.filter(
-          (m) =>
-            m.title.toLowerCase().includes(search) ||
-            m.subtitle.toLowerCase().includes(search) ||
-            m.actorName.toLowerCase().includes(search) ||
-            m.branchName.toLowerCase().includes(search) ||
-            m.tenantName.toLowerCase().includes(search),
-        )
+        (m) =>
+          m.title.toLowerCase().includes(search) ||
+          m.subtitle.toLowerCase().includes(search) ||
+          m.actorName.toLowerCase().includes(search) ||
+          m.branchName.toLowerCase().includes(search) ||
+          m.tenantName.toLowerCase().includes(search),
+      )
       : allMovements;
 
     const totalMovements = filteredMovements.length;
@@ -4415,7 +4413,7 @@ export class SuperAdminService {
       suspendedAt: dto.suspended ? nowIso : null,
       suspendedReason: dto.suspended
         ? dto.reason?.trim() ||
-          'Offline POS access suspended by platform administrator.'
+        'Offline POS access suspended by platform administrator.'
         : null,
     };
 

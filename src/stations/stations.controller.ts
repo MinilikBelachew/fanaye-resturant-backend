@@ -51,6 +51,52 @@ export class StationsController {
     return this.stationsService.listStations(String(request.user.id));
   }
 
+  @Get('chef-settings')
+  getChefSettings(
+    @Request() request,
+    @Query('branchId') branchId?: string,
+  ) {
+    return this.stationsService.getChefSettings(
+      String(request.user.id),
+      branchId,
+    );
+  }
+
+  @Patch('chef-settings')
+  updateChefSettings(
+    @Request() request,
+    @Body() body: { branchId?: string; chefAssignmentEnabled: boolean },
+  ) {
+    return this.stationsService.updateChefSettings(
+      String(request.user.id),
+      body,
+    );
+  }
+
+  @Get('chefs')
+  listChefs(@Request() request, @Query('branchId') branchId?: string) {
+    return this.stationsService.listBranchChefs(
+      String(request.user.id),
+      branchId,
+    );
+  }
+
+  @Get('chef-report')
+  getChefReport(
+    @Request() request,
+    @Query('fromDate') fromDate?: string,
+    @Query('toDate') toDate?: string,
+    @Query('chefId') chefId?: string,
+    @Query('stationId') stationId?: string,
+  ) {
+    return this.stationsService.getChefReport(String(request.user.id), {
+      fromDate,
+      toDate,
+      chefId,
+      stationId,
+    });
+  }
+
   @Post()
   @ApiOkResponse({ type: StationManagementResponseDto })
   createStation(

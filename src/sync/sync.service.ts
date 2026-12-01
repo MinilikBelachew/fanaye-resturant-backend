@@ -325,7 +325,7 @@ export class SyncService {
           },
         },
       })
-      .catch(() => {});
+      .catch(() => { });
   }
 
   /**
@@ -378,7 +378,7 @@ export class SyncService {
     if (boundData?.suspended) {
       throw new ForbiddenException(
         boundData.suspendedReason ||
-          'Offline POS access for this restaurant has been suspended by Super Admin.',
+        'Offline POS access for this restaurant has been suspended by Super Admin.',
       );
     }
 
@@ -465,13 +465,13 @@ export class SyncService {
     const nodeSyncToken =
       bindDesktopLicense && actorUserId
         ? await this.jwtService.signAsync(
-            {
-              id: actorUserId,
-              tenantId: String(targetTenantId),
-              scope: 'sync-node',
-            },
-            { secret: jwtSecret, expiresIn: '365d' },
-          )
+          {
+            id: actorUserId,
+            tenantId: String(targetTenantId),
+            scope: 'sync-node',
+          },
+          { secret: jwtSecret, expiresIn: '365d' },
+        )
         : null;
 
     return { nodeSyncToken, signedLicenseHeader };
@@ -815,7 +815,7 @@ export class SyncService {
       const errBody = await response.json().catch(() => null);
       throw new BadRequestException(
         errBody?.message ||
-          `Cloud server returned error (${response.status}): ${response.statusText}`,
+        `Cloud server returned error (${response.status}): ${response.statusText}`,
       );
     }
 
@@ -1113,11 +1113,11 @@ export class SyncService {
 
     const hasLegacyPayload = Boolean(
       payload.shiftSessions?.length ||
-        payload.tableSessions?.length ||
-        payload.roomSessions?.length ||
-        payload.outsideOrders?.length ||
-        payload.orders?.length ||
-        payload.bills?.length,
+      payload.tableSessions?.length ||
+      payload.roomSessions?.length ||
+      payload.outsideOrders?.length ||
+      payload.orders?.length ||
+      payload.bills?.length,
     );
 
     if (hasLegacyPayload) {
@@ -1125,157 +1125,157 @@ export class SyncService {
         async (tx) => {
           await tx.$executeRawUnsafe(`SET LOCAL app.sync_applying = 'true';`);
           for (const shift of payload.shiftSessions ?? []) {
-          const data = { ...shift, tenantId };
-          await tx.shiftSession.upsert({
-            where: { id: shift.id },
-            create: data,
-            update: {
-              state: data.state,
-              clockOutAt: data.clockOutAt,
-              lateByMinutes: data.lateByMinutes,
-              version: data.version,
-            },
-          });
-        }
-
-        for (const session of payload.tableSessions ?? []) {
-          const data = { ...session, tenantId };
-          await tx.tableSession.upsert({
-            where: { id: session.id },
-            create: data,
-            update: {
-              status: data.status,
-              guestCount: data.guestCount,
-              billRequestedAt: data.billRequestedAt,
-              closedAt: data.closedAt,
-              closedByMembershipId: data.closedByMembershipId,
-              closeReason: data.closeReason,
-              version: data.version,
-            },
-          });
-        }
-
-        for (const roomSession of payload.roomSessions ?? []) {
-          const data = { ...roomSession, tenantId };
-          await tx.roomSession.upsert({
-            where: { id: roomSession.id },
-            create: data,
-            update: {
-              status: data.status,
-              billRequestedAt: data.billRequestedAt,
-              closedAt: data.closedAt,
-              closedByMembershipId: data.closedByMembershipId,
-              version: data.version,
-            },
-          });
-        }
-
-        for (const outsideOrder of payload.outsideOrders ?? []) {
-          const data = { ...outsideOrder, tenantId };
-          await tx.outsideOrder.upsert({
-            where: { id: outsideOrder.id },
-            create: data,
-            update: {
-              status: data.status,
-              closedAt: data.closedAt,
-              closedByMembershipId: data.closedByMembershipId,
-              version: data.version,
-            },
-          });
-        }
-
-        for (const order of payload.orders ?? []) {
-          const { items = [], ...orderFields } = order;
-          const orderData = { ...orderFields, tenantId };
-          await tx.order.upsert({
-            where: { id: order.id },
-            create: orderData,
-            update: {
-              status: orderData.status,
-              version: orderData.version,
-            },
-          });
-
-          for (const item of items) {
-            const { modifiers = [], ...itemFields } = item;
-            const itemData = { ...itemFields, tenantId };
-            await tx.orderItem.upsert({
-              where: { id: item.id },
-              create: itemData,
+            const data = { ...shift, tenantId };
+            await tx.shiftSession.upsert({
+              where: { id: shift.id },
+              create: data,
               update: {
-                state: itemData.state,
-                quantity: itemData.quantity,
-                acknowledgedAt: itemData.acknowledgedAt,
-                preparationStartedAt: itemData.preparationStartedAt,
-                readyAt: itemData.readyAt,
-                servedAt: itemData.servedAt,
-                cancelledAt: itemData.cancelledAt,
-                cancelledByMembershipId: itemData.cancelledByMembershipId,
-                cancellationReason: itemData.cancellationReason,
-                version: itemData.version,
+                state: data.state,
+                clockOutAt: data.clockOutAt,
+                lateByMinutes: data.lateByMinutes,
+                version: data.version,
+              },
+            });
+          }
+
+          for (const session of payload.tableSessions ?? []) {
+            const data = { ...session, tenantId };
+            await tx.tableSession.upsert({
+              where: { id: session.id },
+              create: data,
+              update: {
+                status: data.status,
+                guestCount: data.guestCount,
+                billRequestedAt: data.billRequestedAt,
+                closedAt: data.closedAt,
+                closedByMembershipId: data.closedByMembershipId,
+                closeReason: data.closeReason,
+                version: data.version,
+              },
+            });
+          }
+
+          for (const roomSession of payload.roomSessions ?? []) {
+            const data = { ...roomSession, tenantId };
+            await tx.roomSession.upsert({
+              where: { id: roomSession.id },
+              create: data,
+              update: {
+                status: data.status,
+                billRequestedAt: data.billRequestedAt,
+                closedAt: data.closedAt,
+                closedByMembershipId: data.closedByMembershipId,
+                version: data.version,
+              },
+            });
+          }
+
+          for (const outsideOrder of payload.outsideOrders ?? []) {
+            const data = { ...outsideOrder, tenantId };
+            await tx.outsideOrder.upsert({
+              where: { id: outsideOrder.id },
+              create: data,
+              update: {
+                status: data.status,
+                closedAt: data.closedAt,
+                closedByMembershipId: data.closedByMembershipId,
+                version: data.version,
+              },
+            });
+          }
+
+          for (const order of payload.orders ?? []) {
+            const { items = [], ...orderFields } = order;
+            const orderData = { ...orderFields, tenantId };
+            await tx.order.upsert({
+              where: { id: order.id },
+              create: orderData,
+              update: {
+                status: orderData.status,
+                version: orderData.version,
               },
             });
 
-            for (const mod of modifiers) {
-              await tx.orderItemModifier.upsert({
-                where: { id: mod.id },
-                create: { ...mod, tenantId },
-                update: {},
+            for (const item of items) {
+              const { modifiers = [], ...itemFields } = item;
+              const itemData = { ...itemFields, tenantId };
+              await tx.orderItem.upsert({
+                where: { id: item.id },
+                create: itemData,
+                update: {
+                  state: itemData.state,
+                  quantity: itemData.quantity,
+                  acknowledgedAt: itemData.acknowledgedAt,
+                  preparationStartedAt: itemData.preparationStartedAt,
+                  readyAt: itemData.readyAt,
+                  servedAt: itemData.servedAt,
+                  cancelledAt: itemData.cancelledAt,
+                  cancelledByMembershipId: itemData.cancelledByMembershipId,
+                  cancellationReason: itemData.cancellationReason,
+                  version: itemData.version,
+                },
+              });
+
+              for (const mod of modifiers) {
+                await tx.orderItemModifier.upsert({
+                  where: { id: mod.id },
+                  create: { ...mod, tenantId },
+                  update: {},
+                });
+              }
+            }
+            ordersCount++;
+          }
+
+          for (const bill of payload.bills ?? []) {
+            const { lines = [], payments = [], ...billFields } = bill;
+            const billData = { ...billFields, tenantId };
+            await tx.bill.upsert({
+              where: { id: bill.id },
+              create: billData,
+              update: {
+                status: billData.status,
+                subtotalAmount: billData.subtotalAmount,
+                cancelledAmount: billData.cancelledAmount,
+                totalAmount: billData.totalAmount,
+                amountPaid: billData.amountPaid,
+                paidAt: billData.paidAt,
+                closedAt: billData.closedAt,
+                closedByMembershipId: billData.closedByMembershipId,
+                reopenedAt: billData.reopenedAt,
+                version: billData.version,
+              },
+            });
+
+            for (const line of lines) {
+              await tx.billLine.upsert({
+                where: { id: line.id },
+                create: { ...line, tenantId },
+                update: {
+                  quantity: line.quantity,
+                  lineTotal: line.lineTotal,
+                  chargeStatus: line.chargeStatus,
+                },
               });
             }
+
+            for (const payment of payments) {
+              await tx.payment.upsert({
+                where: { id: payment.id },
+                create: { ...payment, tenantId },
+                update: {
+                  status: payment.status,
+                  collectedAt: payment.collectedAt,
+                  verifiedAt: payment.verifiedAt,
+                  settledAt: payment.settledAt,
+                  cancelledAt: payment.cancelledAt,
+                  version: payment.version,
+                },
+              });
+            }
+
+            billsCount++;
           }
-          ordersCount++;
-        }
-
-        for (const bill of payload.bills ?? []) {
-          const { lines = [], payments = [], ...billFields } = bill;
-          const billData = { ...billFields, tenantId };
-          await tx.bill.upsert({
-            where: { id: bill.id },
-            create: billData,
-            update: {
-              status: billData.status,
-              subtotalAmount: billData.subtotalAmount,
-              cancelledAmount: billData.cancelledAmount,
-              totalAmount: billData.totalAmount,
-              amountPaid: billData.amountPaid,
-              paidAt: billData.paidAt,
-              closedAt: billData.closedAt,
-              closedByMembershipId: billData.closedByMembershipId,
-              reopenedAt: billData.reopenedAt,
-              version: billData.version,
-            },
-          });
-
-          for (const line of lines) {
-            await tx.billLine.upsert({
-              where: { id: line.id },
-              create: { ...line, tenantId },
-              update: {
-                quantity: line.quantity,
-                lineTotal: line.lineTotal,
-                chargeStatus: line.chargeStatus,
-              },
-            });
-          }
-
-          for (const payment of payments) {
-            await tx.payment.upsert({
-              where: { id: payment.id },
-              create: { ...payment, tenantId },
-              update: {
-                status: payment.status,
-                collectedAt: payment.collectedAt,
-                verifiedAt: payment.verifiedAt,
-                settledAt: payment.settledAt,
-                cancelledAt: payment.cancelledAt,
-                version: payment.version,
-              },
-            });
-          }
-
-          billsCount++;
-        }
         },
         { timeout: 60_000, maxWait: 15_000 },
       );

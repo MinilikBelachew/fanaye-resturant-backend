@@ -454,6 +454,8 @@ model BranchSettings {
   ticketStaleWarnMinutes                   Int      @default(180) @map("ticket_stale_warn_minutes")
   shiftEndWarningMinutes                   Int      @default(15) @map("shift_end_warning_minutes")
   floorKioskPin                            String?  @map("floor_kiosk_pin") @db.VarChar(12)
+  floorKioskViewMode                       String   @default("TABLE_GRID") @map("floor_kiosk_view_mode") @db.VarChar(24)
+  chefAssignmentEnabled                    Boolean  @default(false) @map("chef_assignment_enabled")
   readyOverdueMinutes                      Int      @default(3) @map("ready_overdue_minutes")
   billUnresolvedProductionPolicyOverride   String?  @map("bill_unresolved_production_policy_override") @db.VarChar(40)
   settingsVersion                          Int      @default(1) @map("settings_version")
@@ -560,7 +562,9 @@ model TenantStaffMembership {
   closedRoomSessions         RoomSession[]                  @relation("RoomSessionClosedBy")
   roomFloorCoverages         RoomFloorCoverage[]            @relation("RoomFloorCoverageWaiter")
   createdOrders              Order[]
-  cancelledOrderItems        OrderItem[]
+  cancelledOrderItems        OrderItem[]                    @relation("OrderItemCancelledBy")
+  assignedChefOrderItems     OrderItem[]                    @relation("OrderItemAssignedChef")
+  chefAssignedOrderItems     OrderItem[]                    @relation("OrderItemChefAssignedBy")
   requestedBills             BillRequest[]
   generatedBills             Bill[]                         @relation("BillGeneratedBy")
   closedBills                Bill[]                         @relation("BillClosedBy")
@@ -1536,6 +1540,9 @@ model OrderItem {
   cancelledAt                  DateTime? @map("cancelled_at") @db.Timestamptz(6)
   cancelledByMembershipId      String?   @map("cancelled_by_membership_id") @db.Uuid
   cancellationReason           String?   @map("cancellation_reason") @db.Text
+  assignedChefMembershipId     String?   @map("assigned_chef_membership_id") @db.Uuid
+  chefAssignedAt               DateTime? @map("chef_assigned_at") @db.Timestamptz(6)
+  chefAssignedByMembershipId   String?   @map("chef_assigned_by_membership_id") @db.Uuid
   unacknowledgedAlertSentAt    DateTime? @map("unacknowledged_alert_sent_at") @db.Timestamptz(6)
   delayAlertSentAt             DateTime? @map("delay_alert_sent_at") @db.Timestamptz(6)
   staleWarnAlertSentAt         DateTime? @map("stale_warn_alert_sent_at") @db.Timestamptz(6)
@@ -1552,7 +1559,9 @@ model OrderItem {
   menuItem               MenuItem?              @relation(fields: [menuItemId], references: [id], onDelete: SetNull)
   originalStation        PreparationStation     @relation("OrderItemOriginalStation", fields: [originalPreparationStationId], references: [id], onDelete: Restrict)
   currentStation         PreparationStation     @relation("OrderItemCurrentStation", fields: [currentPreparationStationId], references: [id], onDelete: Restrict)
-  cancelledBy            TenantStaffMembership? @relation(fields: [cancelledByMembershipId], references: [id], onDelete: SetNull)
+  cancelledBy            TenantStaffMembership? @relation("OrderItemCancelledBy", fields: [cancelledByMembershipId], references: [id], onDelete: SetNull)
+  assignedChef           TenantStaffMembership? @relation("OrderItemAssignedChef", fields: [assignedChefMembershipId], references: [id], onDelete: SetNull)
+  chefAssignedBy         TenantStaffMembership? @relation("OrderItemChefAssignedBy", fields: [chefAssignedByMembershipId], references: [id], onDelete: SetNull)
   modifiers              OrderItemModifier[]
   billLines              BillLine[]
   changeRequests         OrderChangeRequest[]
@@ -1562,6 +1571,7 @@ model OrderItem {
 
   @@index([tenantId, tableSessionId, state, confirmedAt], map: "ix_order_items__table_live")
   @@index([tenantId, roomSessionId, state, confirmedAt], map: "ix_order_items__room_live")
+  @@index([tenantId, branchId, assignedChefMembershipId, confirmedAt], map: "ix_order_items__chef_report")
   @@map("order_items")
 }
 

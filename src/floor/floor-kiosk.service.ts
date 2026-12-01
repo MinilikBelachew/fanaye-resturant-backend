@@ -266,7 +266,7 @@ export class FloorKioskService {
       }),
       this.prisma.branchSettings.findUnique({
         where: { branchId },
-        select: { readyOverdueMinutes: true },
+        select: { readyOverdueMinutes: true, floorKioskViewMode: true },
       }),
       this.getCurrentShiftCoverageMap(branchId),
       this.prisma.diningTable.findMany({
@@ -311,6 +311,10 @@ export class FloorKioskService {
       branchId,
       branchName: branch?.name ?? 'Main Floor',
       readyOverdueMinutes: settings?.readyOverdueMinutes ?? 3,
+      floorKioskViewMode:
+        settings?.floorKioskViewMode === 'WAITER_LIST'
+          ? ('WAITER_LIST' as const)
+          : ('TABLE_GRID' as const),
       serverTime: new Date().toISOString(),
       tables: tables.map((table) => {
         const activeSession = table.sessions[0] ?? null;
@@ -556,12 +560,20 @@ export class FloorKioskService {
 
     const settings = await this.prisma.branchSettings.findUnique({
       where: { branchId: targetBranchId },
-      select: { floorKioskPin: true, readyOverdueMinutes: true },
+      select: {
+        floorKioskPin: true,
+        floorKioskViewMode: true,
+        readyOverdueMinutes: true,
+      },
     });
 
     return {
       branchId: targetBranchId,
       floorKioskPin: settings?.floorKioskPin ?? null,
+      floorKioskViewMode:
+        settings?.floorKioskViewMode === 'WAITER_LIST'
+          ? ('WAITER_LIST' as const)
+          : ('TABLE_GRID' as const),
       readyOverdueMinutes: settings?.readyOverdueMinutes ?? 3,
     };
   }
@@ -571,6 +583,7 @@ export class FloorKioskService {
     dto: {
       branchId?: string;
       floorKioskPin?: string | null;
+      floorKioskViewMode?: 'TABLE_GRID' | 'WAITER_LIST';
       readyOverdueMinutes?: number;
     },
   ) {
@@ -598,6 +611,19 @@ export class FloorKioskService {
       throw new BadRequestException('Global Floor PIN must be 4 digits.');
     }
 
+    let viewMode: 'TABLE_GRID' | 'WAITER_LIST' | undefined;
+    if (dto.floorKioskViewMode !== undefined) {
+      if (
+        dto.floorKioskViewMode !== 'TABLE_GRID' &&
+        dto.floorKioskViewMode !== 'WAITER_LIST'
+      ) {
+        throw new BadRequestException(
+          'floorKioskViewMode must be TABLE_GRID or WAITER_LIST.',
+        );
+      }
+      viewMode = dto.floorKioskViewMode;
+    }
+
     const overdue =
       dto.readyOverdueMinutes !== undefined
         ? Math.min(Math.max(Number(dto.readyOverdueMinutes) || 3, 1), 60)
@@ -609,20 +635,30 @@ export class FloorKioskService {
         branchId: targetBranchId,
         tenantId: ctx.tenantId,
         floorKioskPin: pinClean ?? null,
+        floorKioskViewMode: viewMode ?? 'TABLE_GRID',
         readyOverdueMinutes: overdue ?? 3,
       },
       update: {
         ...(dto.floorKioskPin !== undefined
           ? { floorKioskPin: pinClean }
           : {}),
+        ...(viewMode !== undefined ? { floorKioskViewMode: viewMode } : {}),
         ...(overdue !== undefined ? { readyOverdueMinutes: overdue } : {}),
       },
-      select: { floorKioskPin: true, readyOverdueMinutes: true },
+      select: {
+        floorKioskPin: true,
+        floorKioskViewMode: true,
+        readyOverdueMinutes: true,
+      },
     });
 
     return {
       branchId: targetBranchId,
       floorKioskPin: updated.floorKioskPin,
+      floorKioskViewMode:
+        updated.floorKioskViewMode === 'WAITER_LIST'
+          ? ('WAITER_LIST' as const)
+          : ('TABLE_GRID' as const),
       readyOverdueMinutes: updated.readyOverdueMinutes,
     };
   }

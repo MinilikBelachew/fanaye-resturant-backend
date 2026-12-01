@@ -86,6 +86,7 @@ export class FloorKioskController {
     body: {
       branchId?: string;
       floorKioskPin?: string | null;
+      floorKioskViewMode?: 'TABLE_GRID' | 'WAITER_LIST';
       readyOverdueMinutes?: number;
     },
   ) {

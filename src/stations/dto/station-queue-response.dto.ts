@@ -99,6 +99,18 @@ export class StationQueueItemDto {
   @ApiPropertyOptional()
   @Expose()
   exceptionReason: string | null;
+
+  @ApiPropertyOptional({ nullable: true })
+  @Expose()
+  assignedChefId?: string | null;
+
+  @ApiPropertyOptional({ nullable: true })
+  @Expose()
+  assignedChefName?: string | null;
+
+  @ApiPropertyOptional({ nullable: true })
+  @Expose()
+  chefAssignedAt?: Date | null;
 }
 
 export class StationQueueResponseDto {
@@ -124,6 +136,10 @@ export class StationQueueResponseDto {
   @ApiPropertyOptional({ example: false })
   @Expose()
   stationOffline?: boolean;
+
+  @ApiPropertyOptional({ example: false })
+  @Expose()
+  chefAssignmentEnabled?: boolean;
 
   @ApiProperty({ type: () => [StationQueueItemDto] })
   @Expose()

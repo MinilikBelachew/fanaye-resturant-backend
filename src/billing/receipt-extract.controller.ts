@@ -63,6 +63,7 @@ export class ReceiptExtractController {
     @Request() request,
     @UploadedFile() file: Express.Multer.File,
     @Headers('x-transfer-channel') channel?: string,
+    @Headers('x-bank-provider') bankProvider?: string,
   ): Promise<ReceiptExtractResponseDto> {
     const hint =
       channel === 'TELEBIRR' || channel === 'BANK' ? channel : undefined;
@@ -70,6 +71,7 @@ export class ReceiptExtractController {
       String(request.user.id),
       file,
       hint,
+      bankProvider?.trim().toLowerCase() || undefined,
     );
   }
 }

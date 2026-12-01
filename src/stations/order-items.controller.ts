@@ -87,4 +87,19 @@ export class OrderItemsController {
       dto,
     );
   }
+
+  @Post(':id/assign-chef')
+  @HttpCode(HttpStatus.OK)
+  @ApiOkResponse({ type: StationQueueItemDto })
+  assignChef(
+    @Request() request,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() body: { chefMembershipId?: string | null },
+  ): Promise<StationQueueItemDto> {
+    return this.stationsService.assignChef(
+      String(request.user.id),
+      id,
+      body?.chefMembershipId ?? null,
+    );
+  }
 }

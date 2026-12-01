@@ -30,8 +30,28 @@ export class VerifyEtService {
     if (!this.isEnabled()) {
       throw new ServiceUnavailableException({
         status: 503,
-        code: 'VERIFY_ET_DISABLED',
-        errors: { verifyEt: 'VERIFY_ET_DISABLED' },
+        code: 'VERIFY_ET_NOT_CONFIGURED',
+        message:
+          'Bank transfer verification is not configured on this server. ' +
+          'Digital payments cannot be accepted right now — please collect cash instead.',
+        errors: { verifyEt: 'VERIFY_ET_NOT_CONFIGURED' },
+      });
+    }
+
+    const baseUrl = this.config.get('verifyEt.baseUrl', { infer: true });
+    const apiKey = this.config.get('verifyEt.apiKey', { infer: true });
+    if (
+      !baseUrl ||
+      !apiKey ||
+      apiKey === 'VERIFY_BANK_ET_your_key_here'
+    ) {
+      throw new ServiceUnavailableException({
+        status: 503,
+        code: 'VERIFY_ET_NOT_CONFIGURED',
+        message:
+          'Bank transfer verification API key is missing or not set up. ' +
+          'Digital payments cannot be accepted right now — please collect cash instead.',
+        errors: { verifyEt: 'VERIFY_ET_NOT_CONFIGURED' },
       });
     }
 

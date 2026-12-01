@@ -757,27 +757,33 @@ export class StationsService {
     const states = parseStates(stateQuery);
     const since = new Date(Date.now() - QUEUE_WINDOW_HOURS * 60 * 60_000);
 
-    const items = await this.prisma.orderItem.findMany({
-      where: {
-        branchId: context.branchId!,
-        currentPreparationStationId: station.id,
-        cancelledAt: null,
-        state: { in: states },
-        // Live work only: recent tickets whose seating is still open.
-        OR: [
-          { queuedAt: { gte: since } },
-          { queuedAt: null, confirmedAt: { gte: since } },
-        ],
-        NOT: [
-          { tableSession: { closedAt: { not: null } } },
-          { roomSession: { closedAt: { not: null } } },
-          { outsideOrder: { closedAt: { not: null } } },
-        ],
-      },
-      include: ticketInclude,
-      orderBy: [{ queuedAt: 'desc' }, { confirmedAt: 'desc' }],
-      take: QUEUE_MAX_ITEMS,
-    });
+    const [items, branchSettings] = await Promise.all([
+      this.prisma.orderItem.findMany({
+        where: {
+          branchId: context.branchId!,
+          currentPreparationStationId: station.id,
+          cancelledAt: null,
+          state: { in: states },
+          // Live work only: recent tickets whose seating is still open.
+          OR: [
+            { queuedAt: { gte: since } },
+            { queuedAt: null, confirmedAt: { gte: since } },
+          ],
+          NOT: [
+            { tableSession: { closedAt: { not: null } } },
+            { roomSession: { closedAt: { not: null } } },
+            { outsideOrder: { closedAt: { not: null } } },
+          ],
+        },
+        include: ticketInclude,
+        orderBy: [{ queuedAt: 'desc' }, { confirmedAt: 'desc' }],
+        take: QUEUE_MAX_ITEMS,
+      }),
+      this.prisma.branchSettings.findUnique({
+        where: { branchId: context.branchId! },
+        select: { chefAssignmentEnabled: true },
+      }),
+    ]);
 
     return {
       stationId: station.id,
@@ -785,7 +791,370 @@ export class StationsService {
       stationCode: station.code,
       workflowMode,
       stationOffline: false,
+      chefAssignmentEnabled: branchSettings?.chefAssignmentEnabled ?? false,
       data: items.map(toTicketDto),
+    };
+  }
+
+  async getChefSettings(userId: string, branchId?: string) {
+    const context = await this.requireBranch(userId);
+    const targetBranchId = branchId || context.branchId!;
+    const settings = await this.prisma.branchSettings.findUnique({
+      where: { branchId: targetBranchId },
+      select: { chefAssignmentEnabled: true },
+    });
+    return {
+      branchId: targetBranchId,
+      chefAssignmentEnabled: settings?.chefAssignmentEnabled ?? false,
+    };
+  }
+
+  async updateChefSettings(
+    userId: string,
+    dto: { branchId?: string; chefAssignmentEnabled: boolean },
+  ) {
+    const context = await this.requireBranch(userId);
+    if (context.roleCode !== 'OWNER_ADMIN' && context.roleCode !== 'MANAGER') {
+      throw new ForbiddenException('Manager or Owner access required.');
+    }
+    const targetBranchId = dto.branchId || context.branchId!;
+    const updated = await this.prisma.branchSettings.upsert({
+      where: { branchId: targetBranchId },
+      create: {
+        branchId: targetBranchId,
+        tenantId: context.tenantId!,
+        chefAssignmentEnabled: Boolean(dto.chefAssignmentEnabled),
+      },
+      update: {
+        chefAssignmentEnabled: Boolean(dto.chefAssignmentEnabled),
+      },
+      select: { chefAssignmentEnabled: true },
+    });
+    return {
+      branchId: targetBranchId,
+      chefAssignmentEnabled: updated.chefAssignmentEnabled,
+    };
+  }
+
+  async listBranchChefs(userId: string, branchId?: string) {
+    const context = await this.requireBranch(userId);
+    const targetBranchId = branchId || context.branchId!;
+
+    const [chefs, activeItems] = await Promise.all([
+      this.prisma.tenantStaffMembership.findMany({
+        where: {
+          tenantId: context.tenantId!,
+          status: 'ACTIVE',
+          branchAssignments: {
+            some: { branchId: targetBranchId, status: 'ACTIVE' },
+          },
+          roleAssignments: {
+            some: {
+              status: 'ACTIVE',
+              role: { code: 'CHEF' },
+            },
+          },
+        },
+        select: {
+          id: true,
+          employeeDisplayName: true,
+          jobTitle: true,
+          workingDays: true,
+        },
+        orderBy: { employeeDisplayName: 'asc' },
+      }),
+      this.prisma.orderItem.groupBy({
+        by: ['assignedChefMembershipId'],
+        where: {
+          tenantId: context.tenantId!,
+          branchId: targetBranchId,
+          cancelledAt: null,
+          assignedChefMembershipId: { not: null },
+          state: { in: ['QUEUED', 'ACKNOWLEDGED', 'IN_PREPARATION'] },
+        },
+        _count: { id: true },
+      }),
+    ]);
+
+    const activeMap = new Map(
+      activeItems.map((row) => [
+        row.assignedChefMembershipId!,
+        row._count.id,
+      ]),
+    );
+
+    return chefs.map((chef) => ({
+      membershipId: chef.id,
+      displayName: chef.employeeDisplayName,
+      specialty: chef.jobTitle ?? null,
+      workingDays: chef.workingDays,
+      avatarUrl: null,
+      activeItemCount: activeMap.get(chef.id) ?? 0,
+    }));
+  }
+
+  async assignChef(
+    userId: string,
+    orderItemId: string,
+    chefMembershipId: string | null,
+  ): Promise<StationQueueItemDto> {
+    const context = await this.requireBranch(userId);
+    const item = await this.prisma.orderItem.findFirst({
+      where: {
+        id: orderItemId,
+        tenantId: context.tenantId!,
+        branchId: context.branchId!,
+      },
+    });
+    if (!item) {
+      throw new NotFoundException('Order item not found.');
+    }
+    this.assertStationQueueAccess(context, item.currentPreparationStationId);
+
+    if (chefMembershipId) {
+      const chef = await this.prisma.tenantStaffMembership.findFirst({
+        where: {
+          id: chefMembershipId,
+          tenantId: context.tenantId!,
+          status: 'ACTIVE',
+          roleAssignments: {
+            some: { status: 'ACTIVE', role: { code: 'CHEF' } },
+          },
+        },
+        select: { id: true },
+      });
+      if (!chef) {
+        throw new NotFoundException('Selected chef was not found.');
+      }
+    }
+
+    const updated = await this.prisma.orderItem.update({
+      where: { id: item.id },
+      data: {
+        assignedChefMembershipId: chefMembershipId,
+        chefAssignedAt: chefMembershipId ? new Date() : null,
+        chefAssignedByMembershipId: chefMembershipId
+          ? context.staffMembershipId
+          : null,
+        version: { increment: 1 },
+      },
+      include: ticketInclude,
+    });
+
+    const dto = toTicketDto(updated);
+    this.opsNotify.broadcast({
+      type: OpsEventType.TICKET_UPDATED,
+      tenantId: context.tenantId!,
+      branchId: context.branchId!,
+      severity: 'INFO',
+      title: 'Chef assigned',
+      body: dto.assignedChefName
+        ? `${dto.itemName} → ${dto.assignedChefName}`
+        : `${dto.itemName} unassigned`,
+      rooms: [
+        stationRoom(item.currentPreparationStationId),
+        branchRoom(context.branchId!),
+      ],
+      relatedEntityType: 'OrderItem',
+      relatedEntityId: dto.orderItemId,
+      payload: { orderItemId: dto.orderItemId },
+    });
+
+    return dto;
+  }
+
+  async getChefReport(
+    userId: string,
+    filters: {
+      fromDate?: string;
+      toDate?: string;
+      chefId?: string;
+      stationId?: string;
+    },
+  ) {
+    const context = await this.requireBranch(userId);
+    if (context.roleCode !== 'OWNER_ADMIN' && context.roleCode !== 'MANAGER') {
+      throw new ForbiddenException('Manager or Owner access required.');
+    }
+
+    const now = new Date();
+    const start = filters.fromDate
+      ? new Date(`${filters.fromDate}T00:00:00.000Z`)
+      : new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+    const end = filters.toDate
+      ? new Date(`${filters.toDate}T23:59:59.999Z`)
+      : new Date(
+          Date.UTC(
+            now.getUTCFullYear(),
+            now.getUTCMonth(),
+            now.getUTCDate(),
+            23,
+            59,
+            59,
+            999,
+          ),
+        );
+
+    const items = await this.prisma.orderItem.findMany({
+      where: {
+        tenantId: context.tenantId!,
+        branchId: context.branchId!,
+        cancelledAt: null,
+        assignedChefMembershipId: filters.chefId
+          ? filters.chefId
+          : { not: null },
+        ...(filters.stationId
+          ? { currentPreparationStationId: filters.stationId }
+          : {}),
+        confirmedAt: { gte: start, lte: end },
+      },
+      select: {
+        id: true,
+        itemNameSnapshot: true,
+        stationNameSnapshot: true,
+        quantity: true,
+        state: true,
+        expectedPrepMinutesSnapshot: true,
+        queuedAt: true,
+        confirmedAt: true,
+        preparationStartedAt: true,
+        readyAt: true,
+        assignedChefMembershipId: true,
+        assignedChef: {
+          select: { id: true, employeeDisplayName: true, jobTitle: true },
+        },
+      },
+      orderBy: { confirmedAt: 'desc' },
+    });
+
+    type DishBucket = {
+      itemName: string;
+      stationName: string;
+      totalQuantity: number;
+      ticketCount: number;
+      completedCount: number;
+      prepSecondsSum: number;
+      prepSamples: number;
+      delayedCount: number;
+    };
+
+    type ChefBucket = {
+      chefMembershipId: string;
+      chefName: string;
+      specialty: string | null;
+      totalQuantity: number;
+      ticketCount: number;
+      completedCount: number;
+      prepSecondsSum: number;
+      prepSamples: number;
+      delayedCount: number;
+      dishes: Map<string, DishBucket>;
+    };
+
+    const chefMap = new Map<string, ChefBucket>();
+
+    for (const row of items) {
+      const cId = row.assignedChefMembershipId!;
+      const cName = row.assignedChef?.employeeDisplayName ?? 'Chef';
+      let bucket = chefMap.get(cId);
+      if (!bucket) {
+        bucket = {
+          chefMembershipId: cId,
+          chefName: cName,
+          specialty: row.assignedChef?.jobTitle ?? null,
+          totalQuantity: 0,
+          ticketCount: 0,
+          completedCount: 0,
+          prepSecondsSum: 0,
+          prepSamples: 0,
+          delayedCount: 0,
+          dishes: new Map(),
+        };
+        chefMap.set(cId, bucket);
+      }
+
+      const isCompleted = row.state === 'READY' || row.state === 'SERVED';
+      const prepStart = row.preparationStartedAt ?? row.queuedAt ?? row.confirmedAt;
+      const prepSec =
+        row.readyAt && prepStart
+          ? Math.max(
+              0,
+              Math.floor((row.readyAt.getTime() - prepStart.getTime()) / 1000),
+            )
+          : null;
+      const expectedSec = (row.expectedPrepMinutesSnapshot ?? 0) * 60;
+      const isDelayed =
+        prepSec !== null && expectedSec > 0 && prepSec > expectedSec;
+
+      bucket.totalQuantity += row.quantity;
+      bucket.ticketCount += 1;
+      if (isCompleted) bucket.completedCount += 1;
+      if (prepSec !== null) {
+        bucket.prepSecondsSum += prepSec;
+        bucket.prepSamples += 1;
+      }
+      if (isDelayed) bucket.delayedCount += 1;
+
+      const dishKey = `${row.itemNameSnapshot}__${row.stationNameSnapshot}`;
+      let dish = bucket.dishes.get(dishKey);
+      if (!dish) {
+        dish = {
+          itemName: row.itemNameSnapshot,
+          stationName: row.stationNameSnapshot,
+          totalQuantity: 0,
+          ticketCount: 0,
+          completedCount: 0,
+          prepSecondsSum: 0,
+          prepSamples: 0,
+          delayedCount: 0,
+        };
+        bucket.dishes.set(dishKey, dish);
+      }
+      dish.totalQuantity += row.quantity;
+      dish.ticketCount += 1;
+      if (isCompleted) dish.completedCount += 1;
+      if (prepSec !== null) {
+        dish.prepSecondsSum += prepSec;
+        dish.prepSamples += 1;
+      }
+      if (isDelayed) dish.delayedCount += 1;
+    }
+
+    const chefs = Array.from(chefMap.values())
+      .map((c) => ({
+        chefMembershipId: c.chefMembershipId,
+        chefName: c.chefName,
+        specialty: c.specialty,
+        totalQuantity: c.totalQuantity,
+        ticketCount: c.ticketCount,
+        completedCount: c.completedCount,
+        avgPrepMinutes:
+          c.prepSamples > 0
+            ? Math.round((c.prepSecondsSum / c.prepSamples / 60) * 10) / 10
+            : null,
+        delayedCount: c.delayedCount,
+        dishes: Array.from(c.dishes.values())
+          .map((d) => ({
+            itemName: d.itemName,
+            stationName: d.stationName,
+            totalQuantity: d.totalQuantity,
+            ticketCount: d.ticketCount,
+            completedCount: d.completedCount,
+            avgPrepMinutes:
+              d.prepSamples > 0
+                ? Math.round((d.prepSecondsSum / d.prepSamples / 60) * 10) / 10
+                : null,
+            delayedCount: d.delayedCount,
+          }))
+          .sort((a, b) => b.totalQuantity - a.totalQuantity),
+      }))
+      .sort((a, b) => b.totalQuantity - a.totalQuantity);
+
+    return {
+      fromDate: start.toISOString().slice(0, 10),
+      toDate: end.toISOString().slice(0, 10),
+      totalItems: items.reduce((s, r) => s + r.quantity, 0),
+      chefs,
     };
   }
 
@@ -1739,6 +2108,12 @@ const ticketInclude = {
       createdBy: true,
     },
   },
+  assignedChef: {
+    select: {
+      id: true,
+      employeeDisplayName: true,
+    },
+  },
   modifiers: { orderBy: { sortOrder: 'asc' as const } },
   productionExceptions: {
     where: { status: 'OPEN' },
@@ -1853,5 +2228,8 @@ function toTicketDto(item: TicketRecord): StationQueueItemDto {
     delayed,
     version: item.version,
     exceptionReason: exception?.reasonDetail ?? exception?.reasonCode ?? null,
+    assignedChefId: item.assignedChefMembershipId ?? null,
+    assignedChefName: item.assignedChef?.employeeDisplayName ?? null,
+    chefAssignedAt: item.chefAssignedAt ?? null,
   };
 }

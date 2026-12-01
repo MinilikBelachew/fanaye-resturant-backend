@@ -56,6 +56,7 @@ const ROLE_LABELS: Record<string, string> = {
   STATION_OPERATOR: 'Station operator',
   DISPATCHER: 'Dispatcher',
   STORE_MANAGER: 'Store manager',
+  CHEF: 'Chef',
 };
 
 const UI_ROLE_TO_CODE: Record<string, string> = {
@@ -81,6 +82,8 @@ const UI_ROLE_TO_CODE: Record<string, string> = {
   STORE_MANAGER: 'STORE_MANAGER',
   receptionist: 'RECEPTIONIST',
   RECEPTIONIST: 'RECEPTIONIST',
+  chef: 'CHEF',
+  CHEF: 'CHEF',
 };
 
 const UI_ROLE_TO_STATION_CODE: Record<string, string> = {
@@ -312,9 +315,16 @@ export class StaffCoverageService {
     const context = await this.requireAdmin(userId);
     const roleCode = this.resolveRoleCode(dto.role);
     this.assertCanAssignRole(context.roleCode, roleCode);
-    const role = await this.prisma.restaurantRole.findUnique({
+    let role = await this.prisma.restaurantRole.findUnique({
       where: { code: roleCode },
     });
+    if (!role && roleCode === 'CHEF') {
+      role = await this.prisma.restaurantRole.upsert({
+        where: { code: 'CHEF' },
+        update: {},
+        create: { id: 10, code: 'CHEF', name: 'Chef' },
+      });
+    }
     if (!role) {
       throw new UnprocessableEntityException({
         status: 422,
@@ -922,9 +932,16 @@ export class StaffCoverageService {
       }
 
       if (dto.role) {
-        const role = await tx.restaurantRole.findUnique({
+        let role = await tx.restaurantRole.findUnique({
           where: { code: nextRoleCode },
         });
+        if (!role && nextRoleCode === 'CHEF') {
+          role = await tx.restaurantRole.upsert({
+            where: { code: 'CHEF' },
+            update: {},
+            create: { id: 10, code: 'CHEF', name: 'Chef' },
+          });
+        }
         if (!role) {
           throw new UnprocessableEntityException({
             status: 422,

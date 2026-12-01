@@ -59,6 +59,7 @@ export class ReceiptExtractService {
     userId: string,
     file: Express.Multer.File,
     hintChannel?: 'TELEBIRR' | 'BANK',
+    hintBank?: string,
   ): Promise<ReceiptExtractResponseDto> {
     const context = await this.identity.getByUserId(userId);
     this.casl.assertCan(
@@ -74,19 +75,13 @@ export class ReceiptExtractService {
       throw new BadRequestException('File must be an image.');
     }
 
+    // Local Tesseract OCR primary (no ChatGPT/OpenAI dependency)
     try {
-      const fromAi = await this.extractWithOpenAI(file, hintChannel);
-      if (fromAi.reference) {
-        return fromAi;
-      }
-    } catch (error) {
-      this.logger.warn(
-        `OpenAI receipt extract failed: ${error instanceof Error ? error.message : String(error)}`,
+      const fromTesseract = await this.extractWithTesseract(
+        file,
+        hintChannel,
+        hintBank,
       );
-    }
-
-    try {
-      const fromTesseract = await this.extractWithTesseract(file, hintChannel);
       if (fromTesseract?.reference) {
         return fromTesseract;
       }
@@ -106,7 +101,9 @@ export class ReceiptExtractService {
 
     return {
       reference: null,
-      bankProvider: hintChannel === 'TELEBIRR' ? 'telebirr' : 'cbe',
+      bankProvider:
+        normalizeBank(hintBank, hintChannel, null) ??
+        (hintChannel === 'TELEBIRR' ? 'telebirr' : 'cbe'),
       amount: null,
       confidence: 0,
       source: 'heuristic',
@@ -117,6 +114,7 @@ export class ReceiptExtractService {
   private async extractWithTesseract(
     file: Express.Multer.File,
     hintChannel?: 'TELEBIRR' | 'BANK',
+    hintBank?: string,
   ): Promise<ReceiptExtractResponseDto | null> {
     try {
       const { createWorker } = await import('tesseract.js');
@@ -129,31 +127,56 @@ export class ReceiptExtractService {
 
       let reference: string | null = null;
       let bank: VerifyEtBank | null =
-        hintChannel === 'TELEBIRR' ? 'telebirr' : null;
+        normalizeBank(hintBank, hintChannel, null) ??
+        (hintChannel === 'TELEBIRR' ? 'telebirr' : null);
+
+      // Detect bank from receipt text if no explicit bank was chosen
+      if (!bank) {
+        if (/telebirr/i.test(text)) bank = 'telebirr';
+        else if (/abyssinia|boa/i.test(text)) bank = 'boa';
+        else if (/dashen/i.test(text)) bank = 'dashen';
+        else if (/awash/i.test(text)) bank = 'awash';
+        else if (/cbe\s*birr|cbebirr/i.test(text)) bank = 'cbebirr';
+        else if (/commercial\s*bank|mbreciept\.cbe|cbe\b/i.test(text))
+          bank = 'cbe';
+      }
+
+      // 1. Check for CBE mbreciept v2-... link (preserve exact case + join line-wrapped tokens)
+      const joinedUrlText = text.replace(/v2\s*\r?\n\s*-/gi, 'v2-');
+      const cbeV2Match = joinedUrlText.match(
+        /mbreciept\.cbe\.com\.et\/(v2-[A-Za-z0-9_-]{12,48})/i,
+      ) ?? joinedUrlText.match(/\b(v2-[A-Za-z0-9_-]{12,48})\b/);
 
       const telebirrLabeled = text.match(
         /(?:Transaction\s*No\.?|Txn\s*No\.?)\s*[:.\s]?\s*([A-Z0-9]{8,14})/i,
       );
-      const cbeFtMatch = text.match(/\b(FT[0-9A-Z]{8,14})\b/i);
+      const cbeFtMatch = text.match(/\b(FT[0-9A-Z]{6,16})\b/i);
       const generalRef = text.match(
         /(?:Receipt\s*ID|Txn\s*ID|Ref(?:erence)?)\s*[:.\s]?\s*([A-Z0-9]{8,18})/i,
       );
-      const telebirrCode = text.match(/\b([D][A-Z0-9]{9})\b/);
+      const telebirrCode =
+        text.match(/\b([D][A-Z0-9]{9})\b/) ??
+        (bank === 'telebirr'
+          ? text.match(/\b(?=[A-Z0-9]{10}\b)(?=.*[A-Z])(?=.*\d)[A-Z0-9]{10}\b/)
+          : null);
 
-      if (telebirrLabeled) {
+      if (cbeV2Match && (bank === 'cbe' || !bank || /cbe/i.test(text))) {
+        reference = `v2-${cbeV2Match[1].slice(3)}`;
+        bank = 'cbe';
+      } else if (telebirrLabeled) {
         reference = telebirrLabeled[1].toUpperCase();
-        bank = bank || 'telebirr';
+        bank = 'telebirr';
       } else if (cbeFtMatch) {
         reference = cbeFtMatch[1].toUpperCase();
-        bank = 'cbe';
+        bank = bank || 'cbe';
       } else if (telebirrCode) {
         reference = telebirrCode[1].toUpperCase();
-        bank = bank || 'telebirr';
+        bank = 'telebirr';
       } else if (generalRef) {
         reference = generalRef[1].toUpperCase();
       }
 
-      if (reference) {
+      if (reference && !reference.startsWith('v2-')) {
         if (reference.startsWith('DIUT9')) {
           reference = reference.replace('DIUT9', 'DIU19');
         }
@@ -161,12 +184,7 @@ export class ReceiptExtractService {
       }
 
       if (!bank) {
-        if (/telebirr/i.test(text)) bank = 'telebirr';
-        else if (/commercial\s*bank|cbe/i.test(text)) bank = 'cbe';
-        else if (/abyssinia|boa/i.test(text)) bank = 'boa';
-        else if (/dashen/i.test(text)) bank = 'dashen';
-        else if (/awash/i.test(text)) bank = 'awash';
-        else bank = hintChannel === 'TELEBIRR' ? 'telebirr' : 'cbe';
+        bank = hintChannel === 'TELEBIRR' ? 'telebirr' : 'cbe';
       }
 
       let amount: string | null = null;

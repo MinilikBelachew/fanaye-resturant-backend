@@ -6,7 +6,8 @@ export type SystemRoleCode =
   | 'STATION_OPERATOR'
   | 'DISPATCHER'
   | 'STORE_MANAGER'
-  | 'RECEPTIONIST';
+  | 'RECEPTIONIST'
+  | 'CHEF';
 
 export const SYSTEM_ROLES: Array<{ id: number; code: SystemRoleCode; name: string }> = [
   { id: 1, code: 'OWNER_ADMIN', name: 'Owner' },
@@ -17,6 +18,7 @@ export const SYSTEM_ROLES: Array<{ id: number; code: SystemRoleCode; name: strin
   { id: 6, code: 'DISPATCHER', name: 'Dispatcher' },
   { id: 7, code: 'STORE_MANAGER', name: 'Store manager' },
   { id: 8, code: 'RECEPTIONIST', name: 'Receptionist' },
+  { id: 10, code: 'CHEF', name: 'Chef' },
 ];
 
 export const SYSTEM_PERMISSIONS: Array<{ code: string; domain: string }> = [
@@ -262,5 +264,6 @@ export const SYSTEM_ROLE_PERMISSIONS: Record<SystemRoleCode, string[] | '*'> = {
     'inventory.location.manage',
     'inventory.material.manage',
   ],
+  CHEF: ['station.read'],
 };
 
