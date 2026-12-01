@@ -18,7 +18,7 @@ import { AuthContextDto } from '../identity/dto/auth-context.dto';
 import { businessDateUtc } from '../common/business-date';
 import { OpsEventType } from '../realtime/ops-events';
 import { OpsNotifyService } from '../realtime/ops-notify.service';
-import { BankVerifyService } from '../bank-verify/bank-verify.service';
+import { VerifyEtService } from '../verify-et/verify-et.service';
 import { VerifyEtBank } from '../verify-et/verify-et.types';
 import {
   ExpectedOutsideOrderVersionDto,
@@ -59,7 +59,7 @@ export class BillingService {
     private readonly identity: IdentityContextService,
     private readonly opsNotify: OpsNotifyService,
     private readonly dailyClose: DailyCloseService,
-    private readonly verifyEt: BankVerifyService,
+    private readonly verifyEt: VerifyEtService,
     private readonly casl: CaslService,
   ) {}
 
@@ -1751,9 +1751,7 @@ export class BillingService {
     let resolvedRef = (dto.reference?.trim() || '').toUpperCase();
 
     const reference = dto.reference?.trim();
-    // Verification is ALWAYS required for transfer payments.
-    // If verify.et is not configured, the error tells the waiter to collect cash instead.
-    {
+    if (this.verifyEt.isEnabled()) {
       const bank = resolveVerifyBank(dto);
       if (!reference && bank === 'cbebirr' && !dto.phoneNumber?.trim()) {
         throw new UnprocessableEntityException({
@@ -1772,7 +1770,6 @@ export class BillingService {
 
       const verified = await this.verifyEt.verifyPayment({
         bank,
-        hintChannel: dto.transferChannel === 'TELEBIRR' ? 'TELEBIRR' : 'BANK',
         reference,
         accountSuffix: dto.accountSuffix,
         phoneNumber: dto.phoneNumber,
