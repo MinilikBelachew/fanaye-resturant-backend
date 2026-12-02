@@ -82,6 +82,8 @@ export class ManagerReportsController {
   @ApiQuery({ name: 'from', required: false, type: String })
   @ApiQuery({ name: 'to', required: false, type: String })
   @ApiQuery({ name: 'channel', required: false, type: String })
+  @ApiQuery({ name: 'waiterId', required: false, type: String })
+  @ApiQuery({ name: 'onlyExtra', required: false, type: Boolean })
   @ApiQuery({ name: 'search', required: false, type: String })
   @ApiQuery({ name: 'page', required: false, type: Number })
   @ApiQuery({ name: 'limit', required: false, type: Number })
@@ -91,6 +93,8 @@ export class ManagerReportsController {
     @Query('from') fromDate?: string,
     @Query('to') toDate?: string,
     @Query('channel') channel?: string,
+    @Query('waiterId') waiterId?: string,
+    @Query('onlyExtra') onlyExtra?: string,
     @Query('search') search?: string,
     @Query('page') page?: string,
     @Query('limit') limit?: string,
@@ -100,6 +104,8 @@ export class ManagerReportsController {
       from: fromDate,
       to: toDate,
       channel,
+      waiterId,
+      onlyExtra: onlyExtra === 'true',
       search,
       page: page ? Number(page) : undefined,
       limit: limit ? Number(limit) : undefined,

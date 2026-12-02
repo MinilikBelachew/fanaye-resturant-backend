@@ -93,6 +93,18 @@ export class ShiftsService {
       };
     }
 
+    const branch = await this.prisma.branch.findUnique({
+      where: { id: context.branchId },
+      select: { timezone: true },
+    });
+    const timeZone = branch?.timezone || DEFAULT_BRANCH_TIMEZONE;
+
+    await this.autoCloseStaleWaiterShifts(
+      context.staffMembershipId,
+      context.branchId,
+      timeZone,
+    );
+
     const open = await this.prisma.shiftSession.findFirst({
       where: {
         staffMembershipId: context.staffMembershipId,
@@ -113,11 +125,6 @@ export class ShiftsService {
       this.listUpcomingAssignments(context.staffMembershipId, context.branchId),
     ]);
 
-    const branch = await this.prisma.branch.findUnique({
-      where: { id: context.branchId },
-      select: { timezone: true },
-    });
-    const timeZone = branch?.timezone || DEFAULT_BRANCH_TIMEZONE;
     const todayDayCode = calendarDayCode(new Date(), timeZone);
 
     const todayPlan = weeklyPlan.find((item) => item.dayCode === todayDayCode);
@@ -199,7 +206,7 @@ export class ShiftsService {
 
     const roleId =
       dto.roleId ?? window.assignment?.roleId ?? role?.roleId ?? null;
-    const businessDate = businessDateUtc(now);
+    const businessDate = businessDateUtc(now, timeZone);
 
     let isCashierRole = context.roleCode === 'CASHIER';
     if (!isCashierRole && roleId) {
@@ -2308,9 +2315,9 @@ export class ShiftsService {
               businessDate: session.businessDate,
               holderType: 'WAITER_SHIFT',
               waiterShiftSessionId: session.id,
-              entryType: 'WAITER_CASH_DROP',
+              entryType: 'CASH_DROP_OUT',
               amountDelta: undropped.negated(),
-              sourceType: 'MANAGER_FORCE_DROP',
+              sourceType: 'CASH_DROP',
               sourceId: drop.id,
               createdByMembershipId: context.staffMembershipId,
             },
@@ -2347,9 +2354,9 @@ export class ShiftsService {
               businessDate: session.businessDate,
               holderType: 'WAITER_SHIFT',
               waiterShiftSessionId: session.id,
-              entryType: 'WAITER_CASH_SHORTAGE',
+              entryType: 'CASH_DROP_OUT',
               amountDelta: undropped.negated(),
-              sourceType: 'STAFF_SHORTAGE_RECORD',
+              sourceType: 'CASH_DROP',
               sourceId: drop.id,
               createdByMembershipId: context.staffMembershipId,
             },
@@ -2620,6 +2627,44 @@ export class ShiftsService {
         clockOutAt: now,
       };
     });
+  }
+
+  private async autoCloseStaleWaiterShifts(
+    staffMembershipId: string,
+    branchId: string,
+    timeZone: string,
+  ): Promise<void> {
+    const now = new Date();
+    const todayDate = businessDateUtc(now, timeZone);
+    const staleSessions = await this.prisma.shiftSession.findMany({
+      where: {
+        staffMembershipId,
+        branchId,
+        state: 'OPEN',
+        clockOutAt: null,
+        businessDate: { lt: todayDate },
+      },
+      include: {
+        role: { select: { code: true } },
+        cashierSession: { select: { id: true, status: true } },
+      },
+    });
+
+    for (const stale of staleSessions) {
+      if (
+        stale.role?.code === 'CASHIER' ||
+        stale.cashierSession?.status === 'OPEN'
+      ) {
+        continue;
+      }
+      await this.prisma.shiftSession.updateMany({
+        where: { id: stale.id, state: 'OPEN', clockOutAt: null },
+        data: {
+          state: 'CLOSED',
+          clockOutAt: stale.scheduledEndAtSnapshot ?? now,
+        },
+      });
+    }
   }
 }
 

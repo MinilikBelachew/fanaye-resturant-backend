@@ -62,6 +62,17 @@ export class ReconciliationPreviewDto {
 
   @ApiPropertyOptional()
   digitalPending?: string;
+
+  @ApiPropertyOptional()
+  extraGapTotal?: string;
+
+  @ApiPropertyOptional({ type: [Object] })
+  extraGapByWaiter?: Array<{
+    waiterMembershipId: string;
+    waiterName: string;
+    extraGap: string;
+    count: number;
+  }>;
 }
 
 export class ReconciliationPreviewResponseDto {

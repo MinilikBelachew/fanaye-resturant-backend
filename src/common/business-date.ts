@@ -20,6 +20,19 @@ export function calendarYmd(now = new Date(), timeZone = ADDIS): string {
   }).format(now);
 }
 
+export function calendarMinutes(now = new Date(), timeZone = ADDIS): number {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    hour12: false,
+    hour: '2-digit',
+    minute: '2-digit',
+  }).formatToParts(now);
+  const hour =
+    Number(parts.find((p) => p.type === 'hour')?.value ?? '0') % 24;
+  const minute = Number(parts.find((p) => p.type === 'minute')?.value ?? '0');
+  return hour * 60 + minute;
+}
+
 /** Date-only value for Prisma `@db.Date` (UTC midnight of the calendar day). */
 export function businessDateUtc(now = new Date(), timeZone = ADDIS): Date {
   return new Date(`${calendarYmd(now, timeZone)}T00:00:00.000Z`);

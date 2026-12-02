@@ -12,8 +12,6 @@ import { AllConfigType } from '../config/config.type';
 import { PrismaService } from '../database/prisma.service';
 import { IdentityContextService } from '../identity/identity-context.service';
 
-const DAY_CODES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
-
 function localTimeToMinutes(d: Date): number {
   return d.getUTCHours() * 60 + d.getUTCMinutes();
 }
@@ -207,9 +205,25 @@ export class FloorKioskService {
   }
 
   private async getCurrentShiftCoverageMap(branchId: string) {
+    const branch = await this.prisma.branch.findUnique({
+      where: { id: branchId },
+      select: { timezone: true },
+    });
+    const timeZone = branch?.timezone || 'Africa/Addis_Ababa';
     const now = new Date();
-    const dayCode = DAY_CODES[now.getDay()];
-    const nowMinutes = now.getHours() * 60 + now.getMinutes();
+    const dayCode = new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      weekday: 'short',
+    }).format(now);
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      hour12: false,
+      hour: '2-digit',
+      minute: '2-digit',
+    }).formatToParts(now);
+    const nowMinutes =
+      (Number(parts.find((p) => p.type === 'hour')?.value ?? '0') % 24) * 60 +
+      Number(parts.find((p) => p.type === 'minute')?.value ?? '0');
 
     const shiftDefs = await this.prisma.shiftDefinition.findMany({
       where: { branchId, status: 'ACTIVE' },

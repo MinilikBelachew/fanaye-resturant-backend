@@ -1952,20 +1952,6 @@ export class BillingService {
         now,
       );
 
-      const resolvedBank = (
-        verifiedBank ??
-        dto.bankProvider ??
-        ''
-      ).toUpperCase();
-      const storedTransferChannel =
-        resolvedBank === 'TELEBIRR'
-          ? 'TELEBIRR'
-          : resolvedBank === 'CBE'
-            ? 'CBE'
-            : resolvedBank === 'BOA'
-              ? 'BOA'
-              : dto.transferChannel;
-
       const payment = await tx.payment.create({
         data: {
           tenantId: context.tenantId!,
@@ -1973,7 +1959,7 @@ export class BillingService {
           businessDate: bill.businessDate,
           billId: bill.id,
           method: 'TRANSFER',
-          transferChannel: storedTransferChannel,
+          transferChannel: dto.transferChannel,
           status: 'SETTLED',
           currencyCode: bill.currencyCode,
           amount: settleAmount,
@@ -2076,27 +2062,32 @@ export class BillingService {
             completedAt: now,
           },
         });
-
-        await tx.auditEvent.create({
-          data: {
-            tenantId: context.tenantId,
-            branchId: context.branchId,
-            actorUserId: String(context.userId),
-            actorStaffMembershipId: context.staffMembershipId,
-            action: 'TRANSFER_PAYMENT_VERIFIED',
-            entityType: 'PAYMENT',
-            entityId: payment.id,
-            metadataJson: {
-              reference: resolvedRef,
-              bank: verifiedBank ?? dto.bankProvider ?? null,
-              amount: settleAmount.toString(),
-              billId: bill.id,
-              timestamp: verifiedTimestamp,
-              verifiedAt: verifiedAt?.toISOString(),
-            },
-          },
-        });
       }
+
+      await tx.auditEvent.create({
+        data: {
+          tenantId: context.tenantId,
+          branchId: context.branchId,
+          actorUserId: String(context.userId),
+          actorStaffMembershipId: context.staffMembershipId,
+          action: 'TRANSFER_PAYMENT_VERIFIED',
+          entityType: 'PAYMENT',
+          entityId: payment.id,
+          metadataJson: {
+            reference: resolvedRef,
+            bank: verifiedBank ?? dto.bankProvider ?? null,
+            amount: settleAmount.toString(),
+            verifiedAmount:
+              resolvedRef === 'PHOTO_ONLY'
+                ? null
+                : (verifiedAmountLabel ?? settleAmount.toString()),
+            tipAmount: tipAmount ? money(tipAmount) : '0.00',
+            billId: bill.id,
+            timestamp: verifiedTimestamp,
+            verifiedAt: verifiedAt?.toISOString() ?? null,
+          },
+        },
+      });
 
       return payload;
     });
@@ -2117,7 +2108,7 @@ export class BillingService {
 
   async listPayments(
     userId: string,
-    range?: { from?: string; to?: string },
+    range?: { from?: string; to?: string; page?: number; limit?: number },
   ): Promise<{
     data: Array<
       PaymentDto & {
@@ -2131,8 +2122,18 @@ export class BillingService {
         tableClosed: boolean;
         hasTransferReceipt: boolean;
         receiptImagePath: string | null;
+        verifiedAmount: string | null;
+        extraGap: string;
       }
     >;
+    totalCollected: string;
+    totalExtraGap: string;
+    pagination: {
+      page: number;
+      limit: number;
+      total: number;
+      totalPages: number;
+    };
   }> {
     const context = await this.requireBranch(userId);
     this.casl.assertCan(
@@ -2152,12 +2153,31 @@ export class BillingService {
             },
           }
         : {};
+    const where = {
+      branchId: context.branchId!,
+      status: 'SETTLED',
+      ...dateFilter,
+    };
+
+    const limit = Math.min(50, Math.max(1, Number(range?.limit) || 15));
+    const [total, agg, allTransferRows] = await Promise.all([
+      this.prisma.payment.count({ where }),
+      this.prisma.payment.aggregate({
+        where,
+        _sum: { amount: true },
+      }),
+      this.prisma.payment.findMany({
+        where: { ...where, method: { not: 'CASH' } },
+        select: { id: true },
+      }),
+    ]);
+
+    const totalPages = Math.max(1, Math.ceil(total / limit));
+    const page = Math.min(Math.max(1, Number(range?.page) || 1), totalPages);
+    const skip = (page - 1) * limit;
+
     const payments = await this.prisma.payment.findMany({
-      where: {
-        branchId: context.branchId!,
-        status: 'SETTLED',
-        ...dateFilter,
-      },
+      where,
       include: {
         collector: true,
         receipt: { include: { file: true } },
@@ -2169,14 +2189,52 @@ export class BillingService {
         },
       },
       orderBy: { settledAt: 'desc' },
-      take: dateFilter.businessDate ? 500 : 100,
+      skip,
+      take: limit,
     });
+
+    const allTransferIds = allTransferRows.map((p) => p.id);
+    const gapByPaymentId = new Map<
+      string,
+      { verifiedAmount: string | null; extraGap: string }
+    >();
+    let totalExtraGapNum = 0;
+    if (allTransferIds.length > 0) {
+      const events = await this.prisma.auditEvent.findMany({
+        where: {
+          branchId: context.branchId!,
+          entityType: 'PAYMENT',
+          action: 'TRANSFER_PAYMENT_VERIFIED',
+          entityId: { in: allTransferIds },
+        },
+        select: { entityId: true, metadataJson: true },
+      });
+      for (const ev of events) {
+        if (!ev.entityId) continue;
+        const meta = ev.metadataJson as Record<string, unknown> | null;
+        const verifiedAmount =
+          typeof meta?.verifiedAmount === 'string'
+            ? meta.verifiedAmount
+            : typeof meta?.verifiedAmount === 'number'
+              ? meta.verifiedAmount.toFixed(2)
+              : null;
+        const tipNum = Number(meta?.tipAmount ?? 0);
+        const validGap = Number.isFinite(tipNum) && tipNum > 0 ? tipNum : 0;
+        totalExtraGapNum += validGap;
+        gapByPaymentId.set(ev.entityId, {
+          verifiedAmount,
+          extraGap: validGap.toFixed(2),
+        });
+      }
+    }
+
     return {
       data: payments.map((payment) => {
         const table = payment.bill.tableSession?.table;
         const room = payment.bill.roomSession?.hotelRoom;
         const session = payment.bill.tableSession ?? payment.bill.roomSession;
         const receiptPath = payment.receipt?.file?.path ?? null;
+        const gapInfo = gapByPaymentId.get(payment.id);
         return {
           ...toPaymentDto(payment),
           businessDate: payment.businessDate.toISOString().slice(0, 10),
@@ -2195,8 +2253,117 @@ export class BillingService {
             session?.status === 'CLOSED' || Boolean(session?.closedAt),
           hasTransferReceipt: Boolean(receiptPath),
           receiptImagePath: receiptPath,
+          verifiedAmount: gapInfo?.verifiedAmount ?? null,
+          extraGap: gapInfo?.extraGap ?? '0.00',
         };
       }),
+      totalCollected: Number(agg._sum.amount ?? 0).toFixed(2),
+      totalExtraGap: totalExtraGapNum.toFixed(2),
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages,
+      },
+    };
+  }
+
+  async setPaymentVerifiedAmount(
+    userId: string,
+    paymentId: string,
+    verifiedAmountRaw: number,
+  ) {
+    const context = await this.requireBranch(userId);
+    this.casl.assertCan(
+      context,
+      'read',
+      'Payment',
+      'Only cashiers or managers can record verified receipt amounts.',
+    );
+
+    if (!Number.isFinite(verifiedAmountRaw) || verifiedAmountRaw <= 0) {
+      throw new UnprocessableEntityException({
+        status: 422,
+        message: 'Enter a valid receipt amount.',
+        errors: { verifiedAmount: 'INVALID_AMOUNT' },
+      });
+    }
+
+    const payment = await this.prisma.payment.findFirst({
+      where: { id: paymentId, branchId: context.branchId! },
+    });
+    if (!payment) {
+      throw new NotFoundException('Payment not found.');
+    }
+    if (payment.method === 'CASH') {
+      throw new UnprocessableEntityException({
+        status: 422,
+        message: 'Receipt amount only applies to transfer payments.',
+      });
+    }
+
+    const billPortion = Number(payment.amount);
+    if (verifiedAmountRaw + 0.001 < billPortion) {
+      throw new UnprocessableEntityException({
+        status: 422,
+        message: `Receipt amount cannot be less than the bill amount (ETB ${billPortion.toFixed(2)}).`,
+      });
+    }
+
+    const verifiedAmount = new Prisma.Decimal(verifiedAmountRaw.toFixed(2));
+    const tipAmount = verifiedAmount.minus(new Prisma.Decimal(billPortion.toFixed(2)));
+
+    const existingAudit = await this.prisma.auditEvent.findFirst({
+      where: {
+        branchId: context.branchId!,
+        entityType: 'PAYMENT',
+        action: 'TRANSFER_PAYMENT_VERIFIED',
+        entityId: payment.id,
+      },
+    });
+
+    if (existingAudit) {
+      const prevMeta =
+        (existingAudit.metadataJson as Record<string, unknown> | null) ?? {};
+      await this.prisma.auditEvent.update({
+        where: { id: existingAudit.id },
+        data: {
+          metadataJson: {
+            ...prevMeta,
+            verifiedAmount: verifiedAmount.toFixed(2),
+            tipAmount: tipAmount.toFixed(2),
+            manuallyEnteredBy: String(context.userId),
+          },
+        },
+      });
+    } else {
+      await this.prisma.auditEvent.create({
+        data: {
+          tenantId: context.tenantId!,
+          branchId: context.branchId!,
+          actorUserId: String(context.userId),
+          actorStaffMembershipId: context.staffMembershipId,
+          action: 'TRANSFER_PAYMENT_VERIFIED',
+          entityType: 'PAYMENT',
+          entityId: payment.id,
+          metadataJson: {
+            reference: 'PHOTO_ONLY',
+            amount: billPortion.toFixed(2),
+            verifiedAmount: verifiedAmount.toFixed(2),
+            tipAmount: tipAmount.toFixed(2),
+            billId: payment.billId,
+            manuallyEnteredBy: String(context.userId),
+          },
+        },
+      });
+    }
+
+    return {
+      data: {
+        paymentId: payment.id,
+        verifiedAmount: verifiedAmount.toFixed(2),
+        extraGap: tipAmount.toFixed(2),
+      },
     };
   }
 
@@ -2484,6 +2651,7 @@ export class BillingService {
       throw new ForbiddenException({
         status: 403,
         code: 'SHIFT_REQUIRED',
+        message: 'You must clock in to an active shift before requesting a bill.',
         errors: { shift: 'SHIFT_REQUIRED' },
       });
     }
@@ -2503,6 +2671,7 @@ export class BillingService {
       throw new ForbiddenException({
         status: 403,
         code: 'SHIFT_REQUIRED',
+        message: 'You must clock in to an active shift before requesting a bill.',
         errors: { shift: 'SHIFT_REQUIRED' },
       });
     }
@@ -2529,6 +2698,7 @@ export class BillingService {
       throw new ForbiddenException({
         status: 403,
         code: 'SHIFT_REQUIRED',
+        message: 'You must clock in to an active shift before requesting a bill.',
         errors: { shift: 'SHIFT_REQUIRED' },
       });
     }

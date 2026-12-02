@@ -73,34 +73,69 @@ export class TenantRestorerService {
     const statements = splitPostgresStatements(sqlString);
 
     // Execute in PostgreSQL transaction with statement timeout
+    let appliedCount = 0;
+    let skippedCount = 0;
+    const skippedTables = new Set<string>();
+    const strippedColumnsByTable = new Map<string, Set<string>>();
+
     try {
       await this.prisma.$transaction(
         async (tx) => {
-          // Disable all foreign key triggers and constraint checks during bulk restore
-          await tx.$executeRawUnsafe(`SET session_replication_role = 'replica';`);
+          // Disable all foreign key triggers and constraint checks for this transaction only.
+          // Using SET LOCAL avoids needing a `finally` query that would mask real errors with 25P02.
+          await tx.$executeRawUnsafe(`SET LOCAL session_replication_role = 'replica';`);
 
-          try {
-            for (const stmt of statements) {
-              await tx.$executeRawUnsafe(stmt);
+          const localColumnsByTable = await this.loadLocalColumnsByTable(tx);
+
+          for (const stmt of statements) {
+            const adapted = adaptStatementToLocalSchema(
+              stmt,
+              localColumnsByTable,
+              skippedTables,
+              strippedColumnsByTable,
+            );
+            if (!adapted) {
+              skippedCount++;
+              continue;
             }
-          } finally {
-            // Restore normal trigger and foreign key behavior
-            await tx.$executeRawUnsafe(`SET session_replication_role = 'origin';`);
+            try {
+              await tx.$executeRawUnsafe(adapted);
+              appliedCount++;
+            } catch (stmtErr: any) {
+              this.logger.error(
+                `Failed statement during restore: ${adapted.slice(0, 300)} — ${stmtErr.message}`,
+              );
+              throw stmtErr;
+            }
           }
         },
         { timeout: 120000 }, // 120s timeout for large restores
       );
 
+      if (skippedTables.size > 0) {
+        this.logger.warn(
+          `Skipped ${skippedCount} statements for tables not present in local schema: ${Array.from(skippedTables).join(', ')}`,
+        );
+      }
+      if (strippedColumnsByTable.size > 0) {
+        const summary = Array.from(strippedColumnsByTable.entries())
+          .map(([t, cols]) => `${t}(${Array.from(cols).join(',')})`)
+          .join('; ');
+        this.logger.warn(
+          `Stripped newer Cloud columns not present in local schema: ${summary}`,
+        );
+      }
+
       await this.ensureSystemRolesAndPermissions();
 
       this.logger.log(
-        `Successfully restored tenant "${archiveTenantName}" (${archiveTenantId}) with ${statements.length} SQL statements.`,
+        `Successfully restored tenant "${archiveTenantName}" (${archiveTenantId}) with ${appliedCount} SQL statements (${skippedCount} skipped).`,
       );
 
       return {
         tenantId: archiveTenantId,
         tenantName: archiveTenantName,
-        statementsCount: statements.length,
+        statementsCount: appliedCount,
         success: true,
       };
     } catch (err: any) {
@@ -177,6 +212,27 @@ export class TenantRestorerService {
       totalStatements: statementsCount,
       isTenantMatch,
     };
+  }
+
+  private async loadLocalColumnsByTable(
+    tx: any,
+  ): Promise<Map<string, Set<string>>> {
+    const rows: { table_name: string; column_name: string }[] =
+      await tx.$queryRawUnsafe(`
+        SELECT table_name, column_name
+        FROM information_schema.columns
+        WHERE table_schema = 'public';
+      `);
+    const map = new Map<string, Set<string>>();
+    for (const row of rows) {
+      let cols = map.get(row.table_name);
+      if (!cols) {
+        cols = new Set<string>();
+        map.set(row.table_name, cols);
+      }
+      cols.add(row.column_name);
+    }
+    return map;
   }
 
   /**
@@ -275,5 +331,197 @@ function splitPostgresStatements(sql: string): string[] {
     statements.push(trailing);
   }
   return statements;
+}
+
+/**
+ * Adapts a single backup SQL statement to the local PostgreSQL schema:
+ * - Skips statements targeting tables that do not exist locally.
+ * - Strips columns (and their matching VALUES / ON CONFLICT updates) that do not exist locally.
+ */
+function adaptStatementToLocalSchema(
+  stmt: string,
+  localColumnsByTable: Map<string, Set<string>>,
+  skippedTables: Set<string>,
+  strippedColumnsByTable: Map<string, Set<string>>,
+): string | null {
+  const trimmed = stmt.trim();
+  if (!trimmed) return null;
+
+  const deleteMatch = trimmed.match(/^DELETE\s+FROM\s+public\."([^"]+)"/i);
+  if (deleteMatch) {
+    const tableName = deleteMatch[1];
+    if (!localColumnsByTable.has(tableName)) {
+      skippedTables.add(tableName);
+      return null;
+    }
+    return stmt;
+  }
+
+  const insertHeader = trimmed.match(
+    /^INSERT\s+INTO\s+public\."([^"]+)"\s*\(/i,
+  );
+  if (!insertHeader) {
+    return stmt;
+  }
+
+  const tableName = insertHeader[1];
+  const localCols = localColumnsByTable.get(tableName);
+  if (!localCols) {
+    skippedTables.add(tableName);
+    return null;
+  }
+
+  const colOpenIdx = insertHeader[0].length - 1;
+  const colCloseIdx = findMatchingParen(trimmed, colOpenIdx);
+  if (colCloseIdx === -1) return stmt;
+
+  const rawCols = splitTopLevelCsv(trimmed.slice(colOpenIdx + 1, colCloseIdx));
+  const colNames = rawCols.map((c) => c.trim().replace(/^"|"$/g, ''));
+
+  const missingIndices = new Set<number>();
+  for (let i = 0; i < colNames.length; i++) {
+    if (!localCols.has(colNames[i])) {
+      missingIndices.add(i);
+      let stripped = strippedColumnsByTable.get(tableName);
+      if (!stripped) {
+        stripped = new Set<string>();
+        strippedColumnsByTable.set(tableName, stripped);
+      }
+      stripped.add(colNames[i]);
+    }
+  }
+
+  if (missingIndices.size === 0) {
+    return stmt;
+  }
+
+  const afterCols = trimmed.slice(colCloseIdx + 1);
+  const valuesMatch = afterCols.match(/^\s*VALUES\s*\(/i);
+  if (!valuesMatch) return stmt;
+
+  const valOpenIdx = colCloseIdx + 1 + valuesMatch[0].length - 1;
+  const valCloseIdx = findMatchingParen(trimmed, valOpenIdx);
+  if (valCloseIdx === -1) return stmt;
+
+  const rawVals = splitTopLevelCsv(trimmed.slice(valOpenIdx + 1, valCloseIdx));
+  if (rawVals.length !== colNames.length) {
+    return stmt;
+  }
+
+  const keptCols: string[] = [];
+  const keptVals: string[] = [];
+  for (let i = 0; i < colNames.length; i++) {
+    if (!missingIndices.has(i)) {
+      keptCols.push(`"${colNames[i]}"`);
+      keptVals.push(rawVals[i].trim());
+    }
+  }
+
+  if (keptCols.length === 0) {
+    return null;
+  }
+
+  let rebuilt = `INSERT INTO public."${tableName}" (${keptCols.join(', ')}) VALUES (${keptVals.join(', ')})`;
+
+  const tail = trimmed.slice(valCloseIdx + 1).replace(/;\s*$/, '').trim();
+  if (tail) {
+    const conflictMatch = tail.match(
+      /^ON\s+CONFLICT\s*\(([^)]+)\)\s+DO\s+(UPDATE\s+SET\s+([\s\S]+)|NOTHING)$/i,
+    );
+    if (conflictMatch) {
+      const targetCols = splitTopLevelCsv(conflictMatch[1]).map((c) =>
+        c.trim().replace(/^"|"$/g, ''),
+      );
+      if (targetCols.every((c) => localCols.has(c))) {
+        const quotedTargets = targetCols.map((c) => `"${c}"`).join(', ');
+        if (conflictMatch[3]) {
+          const assignments = splitTopLevelCsv(conflictMatch[3]).filter(
+            (assign) => {
+              const colMatch = assign.trim().match(/^"([^"]+)"\s*=/);
+              return colMatch ? localCols.has(colMatch[1]) : false;
+            },
+          );
+          if (assignments.length > 0) {
+            rebuilt += ` ON CONFLICT (${quotedTargets}) DO UPDATE SET ${assignments.map((a) => a.trim()).join(', ')}`;
+          } else {
+            rebuilt += ` ON CONFLICT (${quotedTargets}) DO NOTHING`;
+          }
+        } else {
+          rebuilt += ` ON CONFLICT (${quotedTargets}) DO NOTHING`;
+        }
+      }
+    } else {
+      rebuilt += ` ${tail}`;
+    }
+  }
+
+  return `${rebuilt};`;
+}
+
+function findMatchingParen(sql: string, openIdx: number): number {
+  let depth = 0;
+  let inSingleQuote = false;
+  for (let i = openIdx; i < sql.length; i++) {
+    const ch = sql[i];
+    const next = sql[i + 1];
+    if (ch === "'") {
+      if (inSingleQuote && next === "'") {
+        i++;
+      } else {
+        inSingleQuote = !inSingleQuote;
+      }
+      continue;
+    }
+    if (inSingleQuote) continue;
+    if (ch === '(') depth++;
+    else if (ch === ')') {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+function splitTopLevelCsv(input: string): string[] {
+  const parts: string[] = [];
+  let current = '';
+  let depth = 0;
+  let bracketDepth = 0;
+  let inSingleQuote = false;
+
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    const next = input[i + 1];
+
+    if (ch === "'") {
+      current += ch;
+      if (inSingleQuote && next === "'") {
+        current += next;
+        i++;
+      } else {
+        inSingleQuote = !inSingleQuote;
+      }
+      continue;
+    }
+
+    if (!inSingleQuote) {
+      if (ch === '(') depth++;
+      else if (ch === ')' && depth > 0) depth--;
+      else if (ch === '[') bracketDepth++;
+      else if (ch === ']' && bracketDepth > 0) bracketDepth--;
+      else if (ch === ',' && depth === 0 && bracketDepth === 0) {
+        parts.push(current);
+        current = '';
+        continue;
+      }
+    }
+
+    current += ch;
+  }
+
+  if (current.trim() !== '' || parts.length > 0) {
+    parts.push(current);
+  }
+  return parts;
 }
 

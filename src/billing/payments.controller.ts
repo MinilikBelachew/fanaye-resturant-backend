@@ -1,8 +1,10 @@
 import {
+  Body,
   Controller,
   Get,
   Param,
   ParseUUIDPipe,
+  Patch,
   Query,
   Request,
   UseGuards,
@@ -24,14 +26,20 @@ export class CashierPaymentsController {
   @Get('payments')
   @ApiQuery({ name: 'from', required: false })
   @ApiQuery({ name: 'to', required: false })
+  @ApiQuery({ name: 'page', required: false, type: Number })
+  @ApiQuery({ name: 'limit', required: false, type: Number })
   list(
     @Request() request,
     @Query('from') from?: string,
     @Query('to') to?: string,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
   ) {
     return this.billingService.listPayments(String(request.user.id), {
       from,
       to,
+      page: page ? Number(page) : undefined,
+      limit: limit ? Number(limit) : undefined,
     });
   }
 
@@ -43,6 +51,19 @@ export class CashierPaymentsController {
     return this.billingService.getPaymentDetail(
       String(request.user.id),
       paymentId,
+    );
+  }
+
+  @Patch('payments/:paymentId/verified-amount')
+  setVerifiedAmount(
+    @Request() request,
+    @Param('paymentId', ParseUUIDPipe) paymentId: string,
+    @Body() body: { verifiedAmount: number },
+  ) {
+    return this.billingService.setPaymentVerifiedAmount(
+      String(request.user.id),
+      paymentId,
+      Number(body?.verifiedAmount),
     );
   }
 }

@@ -135,6 +135,8 @@ export class ManagerReportsService {
       from?: string;
       to?: string;
       channel?: string;
+      waiterId?: string;
+      onlyExtra?: boolean;
       search?: string;
       page?: number;
       limit?: number;
@@ -145,6 +147,8 @@ export class ManagerReportsService {
     const period = this.parsePeriod(query.period);
     const { from, to } = this.rangeFor(period, query.from, query.to);
     const channelFilter = (query.channel || 'all').toLowerCase();
+    const waiterFilter = (query.waiterId || '').trim();
+    const onlyExtra = Boolean(query.onlyExtra);
     const search = (query.search || '').trim().toLowerCase();
     const page = Math.max(1, Number(query.page) || 1);
     const limit = Math.min(50, Math.max(1, Number(query.limit) || 15));
@@ -190,7 +194,12 @@ export class ManagerReportsService {
 
     const auditByPaymentId = new Map<
       string,
-      { bank: string; reference: string | null }
+      {
+        bank: string;
+        reference: string | null;
+        verifiedAmount: string | null;
+        extraGap: string;
+      }
     >();
     if (transferIds.length > 0) {
       const events = await this.prisma.auditEvent.findMany({
@@ -209,11 +218,25 @@ export class ManagerReportsService {
           typeof meta?.bank === 'string' ? meta.bank.toUpperCase() : '';
         const reference =
           typeof meta?.reference === 'string' ? meta.reference : null;
-        auditByPaymentId.set(ev.entityId, { bank, reference });
+        const verifiedAmount =
+          typeof meta?.verifiedAmount === 'string'
+            ? meta.verifiedAmount
+            : typeof meta?.verifiedAmount === 'number'
+              ? meta.verifiedAmount.toFixed(2)
+              : null;
+        const tipNum = Number(meta?.tipAmount ?? 0);
+        const extraGap =
+          Number.isFinite(tipNum) && tipNum > 0 ? tipNum.toFixed(2) : '0.00';
+        auditByPaymentId.set(ev.entityId, {
+          bank,
+          reference,
+          verifiedAmount,
+          extraGap,
+        });
       }
     }
 
-    const mapped = payments
+    const baseMapped = payments
       .map((p) => {
         const audit = auditByPaymentId.get(p.id);
         const resolved = this.resolvePaymentChannel(
@@ -245,6 +268,8 @@ export class ManagerReportsService {
           channel: resolved.channel,
           channelLabel: resolved.label,
           amount: new Prisma.Decimal(p.amount).toFixed(2),
+          verifiedAmount: audit?.verifiedAmount ?? null,
+          extraGap: audit?.extraGap ?? '0.00',
           reference: audit?.reference ?? null,
           status: p.status,
         };
@@ -253,14 +278,7 @@ export class ManagerReportsService {
         if (channelFilter !== 'all' && row.channel !== channelFilter) {
           return false;
         }
-        if (!search) return true;
-        return (
-          row.waiterName.toLowerCase().includes(search) ||
-          row.billNumber.toLowerCase().includes(search) ||
-          row.tableName.toLowerCase().includes(search) ||
-          row.channelLabel.toLowerCase().includes(search) ||
-          (row.reference ?? '').toLowerCase().includes(search)
-        );
+        return true;
       });
 
     const waiterMap = new Map<
@@ -269,22 +287,24 @@ export class ManagerReportsService {
         waiterMembershipId: string;
         waiterName: string;
         total: Prisma.Decimal;
+        extraGap: Prisma.Decimal;
         paymentCount: number;
       }
     >();
-    let totalAmount = new Prisma.Decimal(0);
-    for (const row of mapped) {
+    for (const row of baseMapped) {
       const amt = new Prisma.Decimal(row.amount);
-      totalAmount = totalAmount.plus(amt);
+      const gap = new Prisma.Decimal(row.extraGap);
       const existing = waiterMap.get(row.waiterMembershipId);
       if (existing) {
         existing.total = existing.total.plus(amt);
+        existing.extraGap = existing.extraGap.plus(gap);
         existing.paymentCount += 1;
       } else {
         waiterMap.set(row.waiterMembershipId, {
           waiterMembershipId: row.waiterMembershipId,
           waiterName: row.waiterName,
           total: amt,
+          extraGap: gap,
           paymentCount: 1,
         });
       }
@@ -296,8 +316,33 @@ export class ManagerReportsService {
         waiterMembershipId: w.waiterMembershipId,
         waiterName: w.waiterName,
         totalAmount: w.total.toFixed(2),
+        extraGap: w.extraGap.toFixed(2),
         paymentCount: w.paymentCount,
       }));
+
+    const mapped = baseMapped.filter((row) => {
+      if (waiterFilter && row.waiterMembershipId !== waiterFilter) {
+        return false;
+      }
+      if (onlyExtra && Number(row.extraGap) <= 0) {
+        return false;
+      }
+      if (!search) return true;
+      return (
+        row.waiterName.toLowerCase().includes(search) ||
+        row.billNumber.toLowerCase().includes(search) ||
+        row.tableName.toLowerCase().includes(search) ||
+        row.channelLabel.toLowerCase().includes(search) ||
+        (row.reference ?? '').toLowerCase().includes(search)
+      );
+    });
+
+    let totalAmount = new Prisma.Decimal(0);
+    let totalExtraGap = new Prisma.Decimal(0);
+    for (const row of mapped) {
+      totalAmount = totalAmount.plus(new Prisma.Decimal(row.amount));
+      totalExtraGap = totalExtraGap.plus(new Prisma.Decimal(row.extraGap));
+    }
 
     const total = mapped.length;
     const totalPages = Math.max(1, Math.ceil(total / limit));
@@ -311,6 +356,7 @@ export class ManagerReportsService {
         from: ymd(from),
         to: ymd(to),
         totalAmount: totalAmount.toFixed(2),
+        totalExtraGap: totalExtraGap.toFixed(2),
         totalCount: total,
         waiterSummary,
         items,

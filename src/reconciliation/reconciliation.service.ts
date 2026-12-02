@@ -99,6 +99,8 @@ export class ReconciliationService {
         billsGrandTotal: money(bills.billsGrandTotal),
         digitalVerified: money(bills.digitalVerified),
         digitalPending: money(bills.digitalPending),
+        extraGapTotal: money(bills.extraGapTotal),
+        extraGapByWaiter: bills.extraGapByWaiter,
       },
     };
   }
@@ -424,13 +426,47 @@ export class ReconciliationService {
               ],
             },
           },
+          include: {
+            collector: { select: { id: true, employeeDisplayName: true } },
+          },
         },
       },
     });
 
+    const transferPaymentIds = bills
+      .flatMap((b) => b.payments)
+      .filter((p) => p.method !== 'CASH')
+      .map((p) => p.id);
+
+    const tipByPaymentId = new Map<string, Prisma.Decimal>();
+    if (transferPaymentIds.length > 0) {
+      const events = await this.prisma.auditEvent.findMany({
+        where: {
+          branchId,
+          entityType: 'PAYMENT',
+          action: 'TRANSFER_PAYMENT_VERIFIED',
+          entityId: { in: transferPaymentIds },
+        },
+        select: { entityId: true, metadataJson: true },
+      });
+      for (const ev of events) {
+        if (!ev.entityId) continue;
+        const meta = ev.metadataJson as Record<string, unknown> | null;
+        const tipNum = Number(meta?.tipAmount ?? 0);
+        if (Number.isFinite(tipNum) && tipNum > 0) {
+          tipByPaymentId.set(ev.entityId, new Prisma.Decimal(tipNum.toFixed(2)));
+        }
+      }
+    }
+
     let cashTotal = new Prisma.Decimal(0);
     let digitalVerified = new Prisma.Decimal(0);
     let digitalPending = new Prisma.Decimal(0);
+    let extraGapTotal = new Prisma.Decimal(0);
+    const waiterGapMap = new Map<
+      string,
+      { waiterMembershipId: string; waiterName: string; total: Prisma.Decimal; count: number }
+    >();
 
     for (const bill of bills) {
       for (const payment of bill.payments) {
@@ -451,11 +487,38 @@ export class ReconciliationService {
           } else {
             digitalPending = digitalPending.plus(amount);
           }
+          const gap = tipByPaymentId.get(payment.id);
+          if (gap && gap.gt(0)) {
+            extraGapTotal = extraGapTotal.plus(gap);
+            const wid = payment.collectorMembershipId;
+            const wName =
+              payment.collector?.employeeDisplayName?.trim() || 'Waiter';
+            const existing = waiterGapMap.get(wid);
+            if (existing) {
+              existing.total = existing.total.plus(gap);
+              existing.count += 1;
+            } else {
+              waiterGapMap.set(wid, {
+                waiterMembershipId: wid,
+                waiterName: wName,
+                total: gap,
+                count: 1,
+              });
+            }
+          }
         }
       }
     }
 
     const grandTotal = cashTotal.plus(digitalVerified).plus(digitalPending);
+    const extraGapByWaiter = Array.from(waiterGapMap.values())
+      .sort((a, b) => Number(b.total) - Number(a.total))
+      .map((w) => ({
+        waiterMembershipId: w.waiterMembershipId,
+        waiterName: w.waiterName,
+        extraGap: w.total.toFixed(2),
+        count: w.count,
+      }));
 
     return {
       billsCount: bills.length,
@@ -464,6 +527,8 @@ export class ReconciliationService {
       billsGrandTotal: grandTotal,
       digitalVerified,
       digitalPending,
+      extraGapTotal,
+      extraGapByWaiter,
     };
   }
 

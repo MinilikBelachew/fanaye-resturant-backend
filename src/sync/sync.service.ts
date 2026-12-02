@@ -91,6 +91,12 @@ const SYNC_ALLOWED_ROLES = new Set([
 export class SyncService {
   private readonly logger = new Logger(SyncService.name);
   private isSyncing = false;
+  private syncQueued = false;
+  private immediateSyncTimer: NodeJS.Timeout | null = null;
+  private readonly deferredPullRetries = new Map<
+    string,
+    { item: OutboxChangeDto; attempts: number }
+  >();
   private lastSyncedAt: Date | null = null;
   private lastPulledSeq = '0';
 
@@ -1359,6 +1365,25 @@ export class SyncService {
    * 1) Push all pending local `sync_outbox` mutations (+ Cloudinary media relay) to Cloud
    * 2) Pull incremental Cloud `sync_outbox` changes (`afterSeq`) + cache remote Cloudinary photos locally
    */
+  /**
+   * Nudges a debounced sync cycle right away when local data changes.
+   * If offline, runOfflineSyncCycle exits cleanly leaving rows PENDING for the 45s fallback.
+   */
+  triggerImmediateSync(delayMs = 1500): void {
+    if (!this.isOfflineSyncEnabled()) return;
+    if (this.isSyncing) {
+      this.syncQueued = true;
+      return;
+    }
+    if (this.immediateSyncTimer) {
+      clearTimeout(this.immediateSyncTimer);
+    }
+    this.immediateSyncTimer = setTimeout(() => {
+      this.immediateSyncTimer = null;
+      this.runOfflineSyncCycle().catch(() => {});
+    }, delayMs);
+  }
+
   async runOfflineSyncCycle(): Promise<{
     status: string;
     message: string;
@@ -1562,6 +1587,20 @@ export class SyncService {
             protectedKeys,
           );
           totalPulled += applied.appliedCount;
+
+          for (const deferred of applied.deferredItems) {
+            const key = `${deferred.tableName}::${deferred.recordId}`;
+            const existing = this.deferredPullRetries.get(key);
+            const attempts = (existing?.attempts ?? 0) + 1;
+            if (attempts <= 3) {
+              this.deferredPullRetries.set(key, { item: deferred, attempts });
+            } else {
+              this.deferredPullRetries.delete(key);
+              this.logger.warn(
+                `Dropped deferred pull item ${key} after ${attempts - 1} failed retries.`,
+              );
+            }
+          }
         }
 
         if (pullData?.nextSeq && /^\d+$/.test(String(pullData.nextSeq))) {
@@ -1569,6 +1608,40 @@ export class SyncService {
         }
 
         if (!pullData?.hasMore) break;
+      }
+
+      // Retry any previously deferred pull items now that newer parent rows may have arrived
+      if (this.deferredPullRetries.size > 0) {
+        const retryEntries = Array.from(this.deferredPullRetries.entries());
+        const retryItems = retryEntries.map(([, v]) => v.item);
+        const protectedKeys =
+          await this.syncOutboxService.getLocalPendingKeys();
+        const retried = await this.syncOutboxService.applyOutboxBatch(
+          tenantId,
+          retryItems,
+          'PULL_TO_DESKTOP',
+          protectedKeys,
+        );
+        totalPulled += retried.appliedCount;
+
+        const stillFailedKeys = new Set(
+          retried.deferredItems.map((d) => `${d.tableName}::${d.recordId}`),
+        );
+        for (const [key, entry] of retryEntries) {
+          if (!stillFailedKeys.has(key)) {
+            this.deferredPullRetries.delete(key);
+          } else if (entry.attempts >= 3) {
+            this.deferredPullRetries.delete(key);
+            this.logger.warn(
+              `Dropped deferred pull item ${key} after 3 failed retries.`,
+            );
+          } else {
+            this.deferredPullRetries.set(key, {
+              item: entry.item,
+              attempts: entry.attempts + 1,
+            });
+          }
+        }
       }
 
       const syncCompletedAt = new Date();
@@ -1591,6 +1664,10 @@ export class SyncService {
       return { status: 'error', message: err.message };
     } finally {
       this.isSyncing = false;
+      if (this.syncQueued) {
+        this.syncQueued = false;
+        this.triggerImmediateSync(250);
+      }
     }
   }
 

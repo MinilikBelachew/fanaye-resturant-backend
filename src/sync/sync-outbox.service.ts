@@ -127,6 +127,10 @@ export class SyncOutboxService implements OnModuleInit {
             '${origin}'
           );
 
+          IF '${origin}' = 'DESKTOP' THEN
+            PERFORM pg_notify('restorch_outbox_changed', TG_TABLE_NAME);
+          END IF;
+
           RETURN NULL;
         EXCEPTION WHEN OTHERS THEN
           RETURN NULL;
@@ -384,9 +388,9 @@ export class SyncOutboxService implements OnModuleInit {
         fileIds.add(String(r.payload.photo_id));
       } else if (
         r.table_name === 'transfer_receipts' &&
-        r.payload.receipt_file_id
+        (r.payload.file_id || r.payload.receipt_file_id)
       ) {
-        fileIds.add(String(r.payload.receipt_file_id));
+        fileIds.add(String(r.payload.file_id || r.payload.receipt_file_id));
       }
     }
 
@@ -446,9 +450,13 @@ export class SyncOutboxService implements OnModuleInit {
     entries: OutboxChangeDto[],
     direction: 'PUSH_TO_CLOUD' | 'PULL_TO_DESKTOP',
     protectedLocalKeys?: Set<string>,
-  ): Promise<{ appliedCount: number; skippedCount: number }> {
+  ): Promise<{
+    appliedCount: number;
+    skippedCount: number;
+    deferredItems: OutboxChangeDto[];
+  }> {
     if (!entries || entries.length === 0) {
-      return { appliedCount: 0, skippedCount: 0 };
+      return { appliedCount: 0, skippedCount: 0, deferredItems: [] };
     }
 
     // Deduplicate keeping highest-seq (latest) event per (tableName, recordId)
@@ -529,6 +537,7 @@ export class SyncOutboxService implements OnModuleInit {
     deletes.sort((a, b) => getOrder(b.tableName) - getOrder(a.tableName));
 
     let appliedCount = 0;
+    const deferredItems: OutboxChangeDto[] = [];
 
     await this.prisma.$transaction(
       async (tx) => {
@@ -734,6 +743,7 @@ export class SyncOutboxService implements OnModuleInit {
             continue;
           }
 
+          await tx.$executeRawUnsafe(`SAVEPOINT sp_sync_row;`);
           try {
             await this.upsertWithJsonb(
               tx,
@@ -741,18 +751,22 @@ export class SyncOutboxService implements OnModuleInit {
               cfg.pkColumns,
               rowPayload,
             );
+            await tx.$executeRawUnsafe(`RELEASE SAVEPOINT sp_sync_row;`);
             appliedCount++;
           } catch (err: any) {
-            const detail = `Sync upsert failed on ${item.tableName} (${item.recordId}): ${err?.message || err}`;
-            this.logger.error(detail);
-            throw new BadRequestException(detail);
+            await tx.$executeRawUnsafe(`ROLLBACK TO SAVEPOINT sp_sync_row;`);
+            await tx.$executeRawUnsafe(`RELEASE SAVEPOINT sp_sync_row;`);
+            const detail = `Sync upsert deferred on ${item.tableName} (${item.recordId}): ${err?.message || err}`;
+            this.logger.warn(detail);
+            deferredItems.push(item);
+            skippedCount++;
           }
         }
       },
       { timeout: 60_000, maxWait: 15_000 },
     );
 
-    return { appliedCount, skippedCount };
+    return { appliedCount, skippedCount, deferredItems };
   }
 
   /**
