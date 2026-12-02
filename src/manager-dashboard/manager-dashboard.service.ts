@@ -437,6 +437,7 @@ export class ManagerDashboardService {
           status: { notIn: ['CANCELLED', 'FAILED', 'VOID'] },
         },
         select: {
+          id: true,
           amount: true,
           method: true,
           status: true,
@@ -684,6 +685,33 @@ export class ManagerDashboardService {
       other: 0,
     };
 
+    const legacyBankPaymentIds = periodPayments
+      .filter(
+        (p) =>
+          countsAsCollection(p) &&
+          p.method !== 'CASH' &&
+          (p.transferChannel ?? '').toUpperCase() === 'BANK',
+      )
+      .map((p) => p.id);
+
+    const bankByPaymentId = new Map<string, string>();
+    if (legacyBankPaymentIds.length > 0) {
+      const bankEvents = await this.prisma.auditEvent.findMany({
+        where: {
+          branchId: bid,
+          entityType: 'PAYMENT',
+          action: 'TRANSFER_PAYMENT_VERIFIED',
+          entityId: { in: legacyBankPaymentIds },
+        },
+        select: { entityId: true, metadataJson: true },
+      });
+      for (const ev of bankEvents) {
+        const meta = ev.metadataJson as Record<string, unknown> | null;
+        const bank = typeof meta?.bank === 'string' ? meta.bank.toUpperCase() : '';
+        if (ev.entityId && bank) bankByPaymentId.set(ev.entityId, bank);
+      }
+    }
+
     for (const p of periodPayments) {
       if (!countsAsCollection(p)) continue;
       const amt = Number(p.amount);
@@ -695,14 +723,19 @@ export class ManagerDashboardService {
       }
 
       verifiedTransferSales += amt;
-      const ch = (p.transferChannel ?? '').toUpperCase();
+      const rawCh = (p.transferChannel ?? '').toUpperCase();
+      const ch =
+        rawCh === 'BANK' ? (bankByPaymentId.get(p.id) ?? rawCh) : rawCh;
       if (ch.includes('TELEBIRR')) {
         channelTotals.telebirr += amt;
-      } else if (ch.includes('CBE')) {
+      } else if (ch === 'CBE' || ch === 'COMMERCIAL_BANK') {
         channelTotals.cbe += amt;
       } else if (
+        ch === 'BOA' ||
+        ch.includes('ABYSSINIA') ||
         ch.includes('AWASH') ||
         ch.includes('DASHEN') ||
+        ch.includes('CBEBIRR') ||
         ch.includes('BANK')
       ) {
         channelTotals.transfer += amt;
@@ -1313,13 +1346,13 @@ export class ManagerDashboardService {
       },
       {
         id: 'cbe',
-        name: 'CBE Birr',
+        name: 'CBE',
         color: '#ea580c',
         amountValue: channelTotals.cbe,
       },
       {
         id: 'transfer',
-        name: 'Bank transfer',
+        name: 'Bank of Abyssinia / Bank',
         color: '#f97316',
         amountValue: channelTotals.transfer,
       },

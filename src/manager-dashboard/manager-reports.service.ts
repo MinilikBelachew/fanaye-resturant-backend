@@ -106,6 +106,224 @@ export class ManagerReportsService {
     };
   }
 
+  private resolvePaymentChannel(
+    method: string,
+    transferChannel: string | null,
+    bankFromAudit?: string,
+  ): { channel: 'cash' | 'cbe' | 'telebirr' | 'boa' | 'other'; label: string } {
+    if (method === 'CASH') {
+      return { channel: 'cash', label: 'Cash' };
+    }
+    const rawCh = (transferChannel ?? '').toUpperCase();
+    const ch = rawCh === 'BANK' && bankFromAudit ? bankFromAudit : rawCh;
+    if (ch === 'CBE' || ch === 'COMMERCIAL_BANK') {
+      return { channel: 'cbe', label: 'CBE' };
+    }
+    if (ch.includes('TELEBIRR')) {
+      return { channel: 'telebirr', label: 'Telebirr' };
+    }
+    if (ch === 'BOA' || ch.includes('ABYSSINIA')) {
+      return { channel: 'boa', label: 'Bank of Abyssinia' };
+    }
+    return { channel: 'other', label: 'Other Bank / Card' };
+  }
+
+  async getPaymentDetails(
+    userId: string,
+    query: {
+      period?: string;
+      from?: string;
+      to?: string;
+      channel?: string;
+      search?: string;
+      page?: number;
+      limit?: number;
+    },
+  ) {
+    const context = await this.requireAdmin(userId);
+    const branchId = context.branchId!;
+    const period = this.parsePeriod(query.period);
+    const { from, to } = this.rangeFor(period, query.from, query.to);
+    const channelFilter = (query.channel || 'all').toLowerCase();
+    const search = (query.search || '').trim().toLowerCase();
+    const page = Math.max(1, Number(query.page) || 1);
+    const limit = Math.min(50, Math.max(1, Number(query.limit) || 15));
+
+    const payments = await this.prisma.payment.findMany({
+      where: {
+        branchId,
+        businessDate: { gte: from, lte: to },
+        status: { in: ['COLLECTED', 'VERIFIED', 'SETTLED'] },
+      },
+      orderBy: [{ settledAt: 'desc' }, { collectedAt: 'desc' }, { createdAt: 'desc' }],
+      select: {
+        id: true,
+        method: true,
+        transferChannel: true,
+        amount: true,
+        status: true,
+        collectedAt: true,
+        settledAt: true,
+        createdAt: true,
+        collectorMembershipId: true,
+        collector: {
+          select: { id: true, employeeDisplayName: true },
+        },
+        bill: {
+          select: {
+            billNumber: true,
+            tableSession: {
+              select: {
+                table: {
+                  select: { displayName: true, displayNumber: true },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+
+    const transferIds = payments
+      .filter((p) => p.method !== 'CASH')
+      .map((p) => p.id);
+
+    const auditByPaymentId = new Map<
+      string,
+      { bank: string; reference: string | null }
+    >();
+    if (transferIds.length > 0) {
+      const events = await this.prisma.auditEvent.findMany({
+        where: {
+          branchId,
+          entityType: 'PAYMENT',
+          action: 'TRANSFER_PAYMENT_VERIFIED',
+          entityId: { in: transferIds },
+        },
+        select: { entityId: true, metadataJson: true },
+      });
+      for (const ev of events) {
+        if (!ev.entityId) continue;
+        const meta = ev.metadataJson as Record<string, unknown> | null;
+        const bank =
+          typeof meta?.bank === 'string' ? meta.bank.toUpperCase() : '';
+        const reference =
+          typeof meta?.reference === 'string' ? meta.reference : null;
+        auditByPaymentId.set(ev.entityId, { bank, reference });
+      }
+    }
+
+    const mapped = payments
+      .map((p) => {
+        const audit = auditByPaymentId.get(p.id);
+        const resolved = this.resolvePaymentChannel(
+          p.method,
+          p.transferChannel,
+          audit?.bank,
+        );
+        const table = p.bill?.tableSession?.table;
+        const tableName = table
+          ? table.displayNumber
+            ? `${table.displayName} (${table.displayNumber})`
+            : table.displayName
+          : 'Walk-in / Room';
+        const waiterName =
+          p.collector?.employeeDisplayName?.trim() || 'Unknown staff';
+        const paidAt = (
+          p.settledAt ??
+          p.collectedAt ??
+          p.createdAt
+        ).toISOString();
+
+        return {
+          id: p.id,
+          paidAt,
+          waiterMembershipId: p.collectorMembershipId,
+          waiterName,
+          tableName,
+          billNumber: p.bill?.billNumber ?? '—',
+          channel: resolved.channel,
+          channelLabel: resolved.label,
+          amount: new Prisma.Decimal(p.amount).toFixed(2),
+          reference: audit?.reference ?? null,
+          status: p.status,
+        };
+      })
+      .filter((row) => {
+        if (channelFilter !== 'all' && row.channel !== channelFilter) {
+          return false;
+        }
+        if (!search) return true;
+        return (
+          row.waiterName.toLowerCase().includes(search) ||
+          row.billNumber.toLowerCase().includes(search) ||
+          row.tableName.toLowerCase().includes(search) ||
+          row.channelLabel.toLowerCase().includes(search) ||
+          (row.reference ?? '').toLowerCase().includes(search)
+        );
+      });
+
+    const waiterMap = new Map<
+      string,
+      {
+        waiterMembershipId: string;
+        waiterName: string;
+        total: Prisma.Decimal;
+        paymentCount: number;
+      }
+    >();
+    let totalAmount = new Prisma.Decimal(0);
+    for (const row of mapped) {
+      const amt = new Prisma.Decimal(row.amount);
+      totalAmount = totalAmount.plus(amt);
+      const existing = waiterMap.get(row.waiterMembershipId);
+      if (existing) {
+        existing.total = existing.total.plus(amt);
+        existing.paymentCount += 1;
+      } else {
+        waiterMap.set(row.waiterMembershipId, {
+          waiterMembershipId: row.waiterMembershipId,
+          waiterName: row.waiterName,
+          total: amt,
+          paymentCount: 1,
+        });
+      }
+    }
+
+    const waiterSummary = Array.from(waiterMap.values())
+      .sort((a, b) => Number(b.total) - Number(a.total))
+      .map((w) => ({
+        waiterMembershipId: w.waiterMembershipId,
+        waiterName: w.waiterName,
+        totalAmount: w.total.toFixed(2),
+        paymentCount: w.paymentCount,
+      }));
+
+    const total = mapped.length;
+    const totalPages = Math.max(1, Math.ceil(total / limit));
+    const safePage = Math.min(page, totalPages);
+    const start = (safePage - 1) * limit;
+    const items = mapped.slice(start, start + limit);
+
+    return {
+      data: {
+        channel: channelFilter,
+        from: ymd(from),
+        to: ymd(to),
+        totalAmount: totalAmount.toFixed(2),
+        totalCount: total,
+        waiterSummary,
+        items,
+        pagination: {
+          page: safePage,
+          limit,
+          total,
+          totalPages,
+        },
+      },
+    };
+  }
+
   private async buildWaiters(userId: string, period: Period) {
     const res = await this.waiters.list(userId, period);
     const rows = res.data.map((row) => {
@@ -331,16 +549,130 @@ export class ManagerReportsService {
   }
 
   private async buildCash(branchId: string, from: Date, to: Date) {
-    const drops = await this.prisma.cashDrop.findMany({
-      where: {
-        branchId,
-        businessDate: { gte: from, lte: to },
+    const [drops, payments] = await Promise.all([
+      this.prisma.cashDrop.findMany({
+        where: {
+          branchId,
+          businessDate: { gte: from, lte: to },
+        },
+        include: {
+          dispute: true,
+          waiter: { select: { id: true, employeeDisplayName: true } },
+        },
+      }),
+      this.prisma.payment.findMany({
+        where: {
+          branchId,
+          businessDate: { gte: from, lte: to },
+          status: { in: ['COLLECTED', 'VERIFIED', 'SETTLED'] },
+        },
+        select: {
+          id: true,
+          method: true,
+          transferChannel: true,
+          amount: true,
+        },
+      }),
+    ]);
+
+    const legacyBankIds = payments
+      .filter(
+        (p) =>
+          p.method !== 'CASH' &&
+          (p.transferChannel ?? '').toUpperCase() === 'BANK',
+      )
+      .map((p) => p.id);
+
+    const bankByPaymentId = new Map<string, string>();
+    if (legacyBankIds.length > 0) {
+      const bankEvents = await this.prisma.auditEvent.findMany({
+        where: {
+          branchId,
+          entityType: 'PAYMENT',
+          action: 'TRANSFER_PAYMENT_VERIFIED',
+          entityId: { in: legacyBankIds },
+        },
+        select: { entityId: true, metadataJson: true },
+      });
+      for (const ev of bankEvents) {
+        const meta = ev.metadataJson as Record<string, unknown> | null;
+        const bank = typeof meta?.bank === 'string' ? meta.bank.toUpperCase() : '';
+        if (ev.entityId && bank) bankByPaymentId.set(ev.entityId, bank);
+      }
+    }
+
+    const buckets: Record<
+      'cash' | 'cbe' | 'telebirr' | 'boa' | 'other',
+      { amount: Prisma.Decimal; count: number }
+    > = {
+      cash: { amount: new Prisma.Decimal(0), count: 0 },
+      cbe: { amount: new Prisma.Decimal(0), count: 0 },
+      telebirr: { amount: new Prisma.Decimal(0), count: 0 },
+      boa: { amount: new Prisma.Decimal(0), count: 0 },
+      other: { amount: new Prisma.Decimal(0), count: 0 },
+    };
+
+    for (const p of payments) {
+      const amt = new Prisma.Decimal(p.amount);
+      if (p.method === 'CASH') {
+        buckets.cash.amount = buckets.cash.amount.plus(amt);
+        buckets.cash.count += 1;
+        continue;
+      }
+      const rawCh = (p.transferChannel ?? '').toUpperCase();
+      const ch =
+        rawCh === 'BANK' ? (bankByPaymentId.get(p.id) ?? rawCh) : rawCh;
+      if (ch === 'CBE' || ch === 'COMMERCIAL_BANK') {
+        buckets.cbe.amount = buckets.cbe.amount.plus(amt);
+        buckets.cbe.count += 1;
+      } else if (ch.includes('TELEBIRR')) {
+        buckets.telebirr.amount = buckets.telebirr.amount.plus(amt);
+        buckets.telebirr.count += 1;
+      } else if (ch === 'BOA' || ch.includes('ABYSSINIA')) {
+        buckets.boa.amount = buckets.boa.amount.plus(amt);
+        buckets.boa.count += 1;
+      } else {
+        buckets.other.amount = buckets.other.amount.plus(amt);
+        buckets.other.count += 1;
+      }
+    }
+
+    const collectionsByChannel = [
+      {
+        channel: 'cash',
+        label: 'Cash',
+        amount: buckets.cash.amount.toFixed(2),
+        count: buckets.cash.count,
       },
-      include: {
-        dispute: true,
-        waiter: { select: { id: true, employeeDisplayName: true } },
+      {
+        channel: 'cbe',
+        label: 'CBE',
+        amount: buckets.cbe.amount.toFixed(2),
+        count: buckets.cbe.count,
       },
-    });
+      {
+        channel: 'telebirr',
+        label: 'Telebirr',
+        amount: buckets.telebirr.amount.toFixed(2),
+        count: buckets.telebirr.count,
+      },
+      {
+        channel: 'boa',
+        label: 'Bank of Abyssinia',
+        amount: buckets.boa.amount.toFixed(2),
+        count: buckets.boa.count,
+      },
+      ...(buckets.other.count > 0
+        ? [
+            {
+              channel: 'other',
+              label: 'Other Bank / Card',
+              amount: buckets.other.amount.toFixed(2),
+              count: buckets.other.count,
+            },
+          ]
+        : []),
+    ];
 
     let cashDropped = new Prisma.Decimal(0);
     let cashReceived = new Prisma.Decimal(0);
@@ -379,6 +711,7 @@ export class ManagerReportsService {
       disputedAmount: disputedAmount.toFixed(2),
       varianceTotal: varianceTotal.toFixed(2),
       undroppedCashTotal: '0.00',
+      collectionsByChannel,
       byWaiter: [] as Array<{
         waiterMembershipId: string;
         waiterName: string;

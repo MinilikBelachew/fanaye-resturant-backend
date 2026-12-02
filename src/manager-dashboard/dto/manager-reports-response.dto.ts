@@ -147,6 +147,14 @@ export class ManagerReportsCashDto {
   @ApiProperty()
   undroppedCashTotal: string;
 
+  @ApiPropertyOptional({ type: [Object] })
+  collectionsByChannel?: Array<{
+    channel: string;
+    label: string;
+    amount: string;
+    count: number;
+  }>;
+
   @ApiProperty({ type: [Object] })
   byWaiter: Array<{
     waiterMembershipId: string;

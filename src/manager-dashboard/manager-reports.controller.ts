@@ -72,4 +72,37 @@ export class ManagerReportsController {
       toDate,
     );
   }
+
+  @Get('payments')
+  @ApiQuery({
+    name: 'period',
+    required: false,
+    enum: ['day', 'week', 'month'],
+  })
+  @ApiQuery({ name: 'from', required: false, type: String })
+  @ApiQuery({ name: 'to', required: false, type: String })
+  @ApiQuery({ name: 'channel', required: false, type: String })
+  @ApiQuery({ name: 'search', required: false, type: String })
+  @ApiQuery({ name: 'page', required: false, type: Number })
+  @ApiQuery({ name: 'limit', required: false, type: Number })
+  getPaymentDetails(
+    @Request() request,
+    @Query('period') period?: string,
+    @Query('from') fromDate?: string,
+    @Query('to') toDate?: string,
+    @Query('channel') channel?: string,
+    @Query('search') search?: string,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+  ) {
+    return this.reports.getPaymentDetails(String(request.user.id), {
+      period,
+      from: fromDate,
+      to: toDate,
+      channel,
+      search,
+      page: page ? Number(page) : undefined,
+      limit: limit ? Number(limit) : undefined,
+    });
+  }
 }

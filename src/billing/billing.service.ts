@@ -1,4 +1,4 @@
-﻿import {
+import {
   ConflictException,
   ForbiddenException,
   Injectable,
@@ -1952,6 +1952,20 @@ export class BillingService {
         now,
       );
 
+      const resolvedBank = (
+        verifiedBank ??
+        dto.bankProvider ??
+        ''
+      ).toUpperCase();
+      const storedTransferChannel =
+        resolvedBank === 'TELEBIRR'
+          ? 'TELEBIRR'
+          : resolvedBank === 'CBE'
+            ? 'CBE'
+            : resolvedBank === 'BOA'
+              ? 'BOA'
+              : dto.transferChannel;
+
       const payment = await tx.payment.create({
         data: {
           tenantId: context.tenantId!,
@@ -1959,7 +1973,7 @@ export class BillingService {
           businessDate: bill.businessDate,
           billId: bill.id,
           method: 'TRANSFER',
-          transferChannel: dto.transferChannel,
+          transferChannel: storedTransferChannel,
           status: 'SETTLED',
           currencyCode: bill.currencyCode,
           amount: settleAmount,
