@@ -917,7 +917,7 @@ export class FloorService {
 
     const now = new Date();
     const minutes = calendarMinutes(now, timeZone);
-    let currentWindowShiftId: string | null = null;
+    const inWindowShiftIds = new Set<string>();
     for (const definition of definitions) {
       const start =
         definition.startLocalTime.getUTCHours() * 60 +
@@ -930,13 +930,13 @@ export class FloorService {
           ? minutes >= start && minutes < end
           : minutes >= start || minutes < end;
       if (inWindow) {
-        currentWindowShiftId = definition.id;
-        break;
+        inWindowShiftIds.add(definition.id);
       }
     }
+    const firstWindowShiftId = inWindowShiftIds.values().next().value ?? null;
 
-    // Only honor the waiter's open ShiftSession if it is from today and still
-    // matches the active shift window (ignore stale yesterday/previous-shift sessions).
+    // Only honor the waiter's open ShiftSession if it is from today and its
+    // shift window is currently active (ignore stale yesterday/ended sessions).
     if (context.shiftSessionId) {
       const session = await this.prisma.shiftSession.findFirst({
         where: { id: context.shiftSessionId, branchId: context.branchId! },
@@ -949,31 +949,33 @@ export class FloorService {
       if (
         isTodaySession &&
         sessionShiftId &&
-        (!currentWindowShiftId || sessionShiftId === currentWindowShiftId)
+        (inWindowShiftIds.size === 0 || inWindowShiftIds.has(sessionShiftId))
       ) {
         return sessionShiftId;
       }
     }
 
-    if (currentWindowShiftId) {
-      return currentWindowShiftId;
-    }
-
     if (context.staffMembershipId) {
       const todayCode = calendarDayCode(now, timeZone);
-      const dayPlan = await this.prisma.staffDayShift.findFirst({
+      const dayPlans = await this.prisma.staffDayShift.findMany({
         where: {
           staffMembershipId: context.staffMembershipId,
           dayCode: todayCode,
         },
         select: { shiftDefinitionId: true },
       });
-      if (dayPlan?.shiftDefinitionId) {
-        return dayPlan.shiftDefinitionId;
+      const activeDayPlan = dayPlans.find((p) =>
+        inWindowShiftIds.has(p.shiftDefinitionId),
+      );
+      if (activeDayPlan) {
+        return activeDayPlan.shiftDefinitionId;
+      }
+      if (!firstWindowShiftId && dayPlans[0]?.shiftDefinitionId) {
+        return dayPlans[0].shiftDefinitionId;
       }
     }
 
-    return definitions[0]?.id ?? null;
+    return firstWindowShiftId ?? definitions[0]?.id ?? null;
   }
 
   private async requireBranch(userId: string): Promise<AuthContextDto> {
