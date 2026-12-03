@@ -1908,6 +1908,198 @@ export class SuperAdminService {
     return { ok: true, deletedTenantId: tenantId };
   }
 
+  async resetTenantTransactions(
+    userId: string,
+    tenantId: string,
+    dto: {
+      branchId?: string;
+      confirmTenantName: string;
+      includeManualFinance?: boolean;
+    },
+  ) {
+    await this.verifySuperAdminAccess(userId);
+
+    const tenant = await this.prisma.tenant.findUnique({
+      where: { id: tenantId },
+      select: { id: true, displayName: true },
+    });
+    if (!tenant) {
+      throw new NotFoundException(`Tenant ${tenantId} not found`);
+    }
+
+    const expectedName = tenant.displayName.trim().toLowerCase();
+    const providedName = (dto.confirmTenantName || '').trim().toLowerCase();
+    if (!providedName || providedName !== expectedName) {
+      throw new BadRequestException(
+        `Confirmation name does not match "${tenant.displayName}".`,
+      );
+    }
+
+    const branchId = dto.branchId?.trim() || undefined;
+    let branchName: string | null = null;
+    if (branchId) {
+      const branch = await this.prisma.branch.findFirst({
+        where: { id: branchId, tenantId },
+        select: { id: true, name: true },
+      });
+      if (!branch) {
+        throw new NotFoundException(
+          `Branch ${branchId} does not belong to tenant ${tenant.displayName}.`,
+        );
+      }
+      branchName = branch.name;
+    }
+
+    const scope = branchId ? { tenantId, branchId } : { tenantId };
+    const counts: Record<string, number> = {};
+
+    await this.prisma.$transaction(
+      async (tx) => {
+        counts.orderItemModifiers = (
+          await tx.orderItemModifier.deleteMany({
+            where: branchId
+              ? { tenantId, orderItem: { branchId } }
+              : { tenantId },
+          })
+        ).count;
+        counts.productionExceptions = (
+          await tx.productionException.deleteMany({ where: scope })
+        ).count;
+        counts.orderChangeRequests = (
+          await tx.orderChangeRequest.deleteMany({ where: scope })
+        ).count;
+        counts.cancellationRequests = (
+          await tx.cancellationRequest.deleteMany({ where: scope })
+        ).count;
+        counts.billLines = (
+          await tx.billLine.deleteMany({
+            where: branchId ? { tenantId, bill: { branchId } } : { tenantId },
+          })
+        ).count;
+        counts.billReopenRequests = (
+          await tx.billReopenRequest.deleteMany({ where: scope })
+        ).count;
+        counts.transferReceipts = (
+          await tx.transferReceipt.deleteMany({
+            where: branchId
+              ? { tenantId, payment: { branchId } }
+              : { tenantId },
+          })
+        ).count;
+        counts.payments = (
+          await tx.payment.deleteMany({ where: scope })
+        ).count;
+        counts.bills = (await tx.bill.deleteMany({ where: scope })).count;
+        counts.billRequests = (
+          await tx.billRequest.deleteMany({ where: scope })
+        ).count;
+        counts.orderItems = (
+          await tx.orderItem.deleteMany({ where: scope })
+        ).count;
+        counts.orders = (await tx.order.deleteMany({ where: scope })).count;
+        counts.butcherySales = (
+          await tx.butcherySale.deleteMany({ where: scope })
+        ).count;
+        counts.outsideOrders = (
+          await tx.outsideOrder.deleteMany({ where: scope })
+        ).count;
+        counts.cashDropDisputes = (
+          await tx.cashDropDispute.deleteMany({ where: scope })
+        ).count;
+        counts.cashLedgerEntries = (
+          await tx.cashLedgerEntry.deleteMany({ where: scope })
+        ).count;
+        counts.cashDrops = (
+          await tx.cashDrop.deleteMany({ where: scope })
+        ).count;
+        counts.cashierReconciliations = (
+          await tx.cashierReconciliation.deleteMany({ where: scope })
+        ).count;
+        counts.cashierFinancialSessions = (
+          await tx.cashierFinancialSession.deleteMany({ where: scope })
+        ).count;
+        counts.tableAssignments = (
+          await tx.tableAssignment.deleteMany({ where: scope })
+        ).count;
+        counts.tableSessions = (
+          await tx.tableSession.deleteMany({ where: scope })
+        ).count;
+        counts.roomSessions = (
+          await tx.roomSession.deleteMany({ where: scope })
+        ).count;
+
+        await tx.diningTable.updateMany({
+          where: scope,
+          data: { status: 'AVAILABLE' },
+        });
+
+        const dailyCloseIds = (
+          await tx.operationalDailyClose.findMany({
+            where: scope,
+            select: { id: true },
+          })
+        ).map((d) => d.id);
+        counts.dailyCloseWaiterLines =
+          dailyCloseIds.length > 0
+            ? (
+                await tx.dailyCloseWaiterLine.deleteMany({
+                  where: { tenantId, dailyCloseId: { in: dailyCloseIds } },
+                })
+              ).count
+            : 0;
+        counts.dailyCloseStationLines =
+          dailyCloseIds.length > 0
+            ? (
+                await tx.dailyCloseStationLine.deleteMany({
+                  where: { tenantId, dailyCloseId: { in: dailyCloseIds } },
+                })
+              ).count
+            : 0;
+        counts.operationalDailyCloses = (
+          await tx.operationalDailyClose.deleteMany({ where: scope })
+        ).count;
+
+        if (dto.includeManualFinance) {
+          counts.manualFinanceEntries = (
+            await tx.manualFinanceEntry.deleteMany({ where: scope })
+          ).count;
+        }
+
+        await tx.idempotencyCommand.deleteMany({
+          where: { tenantId },
+        });
+        await tx.notification.deleteMany({ where: scope });
+
+        await tx.auditEvent.create({
+          data: {
+            tenantId,
+            branchId: branchId ?? null,
+            actorUserId: userId,
+            action: 'TENANT_TRANSACTIONS_RESET',
+            entityType: branchId ? 'BRANCH' : 'TENANT',
+            entityId: branchId ?? tenantId,
+            metadataJson: {
+              tenantName: tenant.displayName,
+              branchName,
+              includeManualFinance: Boolean(dto.includeManualFinance),
+              counts,
+            },
+          },
+        });
+      },
+      { timeout: 120_000, maxWait: 15_000 },
+    );
+
+    return {
+      reset: true,
+      tenantId,
+      tenantName: tenant.displayName,
+      branchId: branchId ?? null,
+      branchName,
+      counts,
+    };
+  }
+
   async updateTenant(
     userId: string,
     tenantId: string,

@@ -181,6 +181,24 @@ export class SuperAdminController {
     return this.superAdminService.deleteTenant(this.requireUserId(request), id);
   }
 
+  @Post('tenants/:id/reset-transactions')
+  resetTenantTransactions(
+    @Request() request,
+    @Param('id') id: string,
+    @Body()
+    body: {
+      branchId?: string;
+      confirmTenantName: string;
+      includeManualFinance?: boolean;
+    },
+  ) {
+    return this.superAdminService.resetTenantTransactions(
+      this.requireUserId(request),
+      id,
+      body,
+    );
+  }
+
   @Get('audit/export')
   @Header('Content-Type', 'text/csv; charset=utf-8')
   @Header('Content-Disposition', 'attachment; filename="platform-audit.csv"')
