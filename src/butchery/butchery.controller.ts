@@ -49,8 +49,16 @@ export class ButcheryController {
   }
 
   @Get('takeaway-sales')
-  listTakeawaySales(@Request() req) {
-    return this.service.listTakeawaySales(String(req.user.id));
+  listTakeawaySales(
+    @Request() req,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+  ) {
+    return this.service.listTakeawaySales(
+      String(req.user.id),
+      page ? Number(page) : undefined,
+      limit ? Number(limit) : undefined,
+    );
   }
 
   @Post('takeaway-sales')
@@ -88,8 +96,16 @@ export class ButcheryController {
   }
 
   @Get('kitchen-orders')
-  listKitchenOrders(@Request() req) {
-    return this.service.listKitchenOrders(String(req.user.id));
+  listKitchenOrders(
+    @Request() req,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+  ) {
+    return this.service.listKitchenOrders(
+      String(req.user.id),
+      page ? Number(page) : undefined,
+      limit ? Number(limit) : undefined,
+    );
   }
 
   @Post('kitchen-orders')
@@ -113,8 +129,16 @@ export class ButcheryController {
   }
 
   @Get('unclaimed-orders')
-  listUnclaimedOrders(@Request() req) {
-    return this.service.listUnclaimedOrders(String(req.user.id));
+  listUnclaimedOrders(
+    @Request() req,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+  ) {
+    return this.service.listUnclaimedOrders(
+      String(req.user.id),
+      page ? Number(page) : undefined,
+      limit ? Number(limit) : undefined,
+    );
   }
 
   @Post('unclaimed-orders/:orderId/claim')

@@ -683,6 +683,8 @@ export class BillingService {
 
   async listCashierActiveBills(
     userId: string,
+    pageRaw?: number,
+    limitRaw?: number,
   ): Promise<CashierActiveBillsResponseDto> {
     const context = await this.requireBranch(userId);
     this.casl.assertCan(
@@ -692,46 +694,54 @@ export class BillingService {
       'Bill queue is for cashiers.',
     );
 
-    const bills = await this.prisma.bill.findMany({
-      where: {
-        branchId: context.branchId!,
-        status: { in: ['GENERATED', 'PAYMENT_PENDING'] },
-      },
-      include: {
-        tenant: {
-          include: {
-            entitlements: {
-              where: { entitlementKey: 'TENANT_PROFILE' },
+    const page = Math.max(1, Number(pageRaw) || 1);
+    const limit = Math.min(100, Math.max(1, Number(limitRaw) || 25));
+    const where: Prisma.BillWhereInput = {
+      branchId: context.branchId!,
+      status: { in: ['GENERATED', 'PAYMENT_PENDING'] },
+    };
+
+    const [total, bills] = await Promise.all([
+      this.prisma.bill.count({ where }),
+      this.prisma.bill.findMany({
+        where,
+        include: {
+          tenant: {
+            include: {
+              entitlements: {
+                where: { entitlementKey: 'TENANT_PROFILE' },
+              },
             },
           },
-        },
-        branch: true,
-        generatedBy: { include: { user: true } },
-        tableSession: {
-          include: {
-            table: true,
-            primaryWaiter: { include: { user: true } },
+          branch: true,
+          generatedBy: { include: { user: true } },
+          tableSession: {
+            include: {
+              table: true,
+              primaryWaiter: { include: { user: true } },
+            },
+          },
+          roomSession: {
+            include: {
+              hotelRoom: true,
+              primaryWaiter: { include: { user: true } },
+            },
+          },
+          outsideOrder: {
+            include: {
+              createdBy: { include: { user: true } },
+            },
+          },
+          lines: {
+            where: { chargeStatus: { not: 'CANCELLED_NO_CHARGE' } },
+            orderBy: { sortOrder: 'asc' },
           },
         },
-        roomSession: {
-          include: {
-            hotelRoom: true,
-            primaryWaiter: { include: { user: true } },
-          },
-        },
-        outsideOrder: {
-          include: {
-            createdBy: { include: { user: true } },
-          },
-        },
-        lines: {
-          where: { chargeStatus: { not: 'CANCELLED_NO_CHARGE' } },
-          orderBy: { sortOrder: 'asc' },
-        },
-      },
-      orderBy: { generatedAt: 'desc' },
-      take: 100,
-    });
+        orderBy: { generatedAt: 'desc' },
+        skip: (page - 1) * limit,
+        take: limit,
+      }),
+    ]);
 
     return {
       data: bills.map((bill) => {
@@ -766,10 +776,20 @@ export class BillingService {
             1,
         };
       }),
+      meta: {
+        total,
+        page,
+        limit,
+        totalPages: Math.max(1, Math.ceil(total / limit)),
+      },
     };
   }
 
-  async listCashierLiveTables(userId: string) {
+  async listCashierLiveTables(
+    userId: string,
+    pageRaw?: number,
+    limitRaw?: number,
+  ) {
     const context = await this.requireBranch(userId);
     this.casl.assertCan(
       context,
@@ -912,7 +932,21 @@ export class BillingService {
         .length,
     };
 
-    return { summary, data };
+    const page = Math.max(1, Number(pageRaw) || 1);
+    const limit = Math.min(100, Math.max(1, Number(limitRaw) || 25));
+    const total = data.length;
+    const pagedData = data.slice((page - 1) * limit, page * limit);
+
+    return {
+      summary,
+      data: pagedData,
+      meta: {
+        total,
+        page,
+        limit,
+        totalPages: Math.max(1, Math.ceil(total / limit)),
+      },
+    };
   }
 
   async createCounterSale(

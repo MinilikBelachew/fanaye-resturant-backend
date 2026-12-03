@@ -157,6 +157,8 @@ export class CashCustodyService {
     userId: string,
     statusQuery?: string,
     dateFilter?: string,
+    pageRaw?: number,
+    limitRaw?: number,
   ): Promise<CashDropQueueResponseDto> {
     const context = await this.requireCashier(userId);
     let statuses: string[] = ['INITIATED', 'DISPUTED'];
@@ -220,18 +222,26 @@ export class CashCustodyService {
       or.push(closed);
     }
 
-    const drops = await this.prisma.cashDrop.findMany({
-      where: {
-        branchId: context.branchId!,
-        ...(or.length === 1 ? or[0] : { OR: or }),
-      },
-      include: {
-        waiter: true,
-        dispute: true,
-      },
-      orderBy: { initiatedAt: 'desc' },
-      take: 200,
-    });
+    const page = Math.max(1, Number(pageRaw) || 1);
+    const limit = Math.min(100, Math.max(1, Number(limitRaw) || 25));
+    const where: Prisma.CashDropWhereInput = {
+      branchId: context.branchId!,
+      ...(or.length === 1 ? or[0] : { OR: or }),
+    };
+
+    const [total, drops] = await Promise.all([
+      this.prisma.cashDrop.count({ where }),
+      this.prisma.cashDrop.findMany({
+        where,
+        include: {
+          waiter: true,
+          dispute: true,
+        },
+        orderBy: { initiatedAt: 'desc' },
+        skip: (page - 1) * limit,
+        take: limit,
+      }),
+    ]);
     return {
       data: drops.map((drop) => ({
         ...toDropDto(drop),
@@ -240,19 +250,36 @@ export class CashCustodyService {
         disputeId: drop.dispute?.id ?? null,
         disputeStatus: drop.dispute?.status ?? null,
       })),
+      meta: {
+        total,
+        page,
+        limit,
+        totalPages: Math.max(1, Math.ceil(total / limit)),
+      },
     };
   }
 
-  async listWaiterDrops(userId: string): Promise<CashDropQueueResponseDto> {
+  async listWaiterDrops(
+    userId: string,
+    pageRaw?: number,
+    limitRaw?: number,
+  ): Promise<CashDropQueueResponseDto> {
     const context = await this.requireWaiterOnShift(userId);
-    const drops = await this.prisma.cashDrop.findMany({
-      where: {
-        waiterShiftSessionId: context.shiftSessionId!,
-      },
-      include: { dispute: true },
-      orderBy: { initiatedAt: 'desc' },
-      take: 20,
-    });
+    const page = Math.max(1, Number(pageRaw) || 1);
+    const limit = Math.min(100, Math.max(1, Number(limitRaw) || 20));
+    const where: Prisma.CashDropWhereInput = {
+      waiterShiftSessionId: context.shiftSessionId!,
+    };
+    const [total, drops] = await Promise.all([
+      this.prisma.cashDrop.count({ where }),
+      this.prisma.cashDrop.findMany({
+        where,
+        include: { dispute: true },
+        orderBy: { initiatedAt: 'desc' },
+        skip: (page - 1) * limit,
+        take: limit,
+      }),
+    ]);
     return {
       data: drops.map((drop) => ({
         ...toDropDto(drop),
@@ -260,6 +287,12 @@ export class CashCustodyService {
         disputeId: drop.dispute?.id ?? null,
         disputeStatus: drop.dispute?.status ?? null,
       })),
+      meta: {
+        total,
+        page,
+        limit,
+        totalPages: Math.max(1, Math.ceil(total / limit)),
+      },
     };
   }
 

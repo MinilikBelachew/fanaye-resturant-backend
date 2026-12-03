@@ -7,6 +7,7 @@ import {
   HttpStatus,
   Param,
   ParseUUIDPipe,
+  Patch,
   Post,
   Query,
   Request,
@@ -48,6 +49,18 @@ export class CashierReconciliationController {
     @Query('to') to?: string,
   ): Promise<ReconciliationPreviewResponseDto> {
     return this.reconciliation.preview(String(request.user.id), from, to);
+  }
+
+  @Patch('reconciliation/opening-float')
+  @ApiOkResponse({ type: ReconciliationPreviewResponseDto })
+  setOpeningFloat(
+    @Request() request,
+    @Body() body: { amount: number },
+  ): Promise<ReconciliationPreviewResponseDto> {
+    return this.reconciliation.setOpeningFloat(
+      String(request.user.id),
+      Number(body?.amount),
+    );
   }
 
   @Post('reconciliations')

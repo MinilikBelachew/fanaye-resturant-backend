@@ -24,8 +24,18 @@ export class CashierPaymentsController {
   constructor(private readonly billingService: BillingService) {}
 
   @Get('live-tables')
-  liveTables(@Request() request) {
-    return this.billingService.listCashierLiveTables(String(request.user.id));
+  @ApiQuery({ name: 'page', required: false, type: Number })
+  @ApiQuery({ name: 'limit', required: false, type: Number })
+  liveTables(
+    @Request() request,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+  ) {
+    return this.billingService.listCashierLiveTables(
+      String(request.user.id),
+      page ? Number(page) : undefined,
+      limit ? Number(limit) : undefined,
+    );
   }
 
   @Get('payments')

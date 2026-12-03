@@ -192,16 +192,22 @@ export class StationsController {
 
   @Get(':stationId/queue')
   @ApiQuery({ name: 'state', required: false })
+  @ApiQuery({ name: 'page', required: false, type: Number })
+  @ApiQuery({ name: 'limit', required: false, type: Number })
   @ApiOkResponse({ type: StationQueueResponseDto })
   queue(
     @Request() request,
     @Param('stationId', ParseUUIDPipe) stationId: string,
     @Query('state') state?: string,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
   ): Promise<StationQueueResponseDto> {
     return this.stationsService.listQueue(
       String(request.user.id),
       stationId,
       state,
+      page ? Number(page) : undefined,
+      limit ? Number(limit) : undefined,
     );
   }
 

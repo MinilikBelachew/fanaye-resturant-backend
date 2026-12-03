@@ -306,21 +306,28 @@ export class ButcheryService {
   // Flow 1: Takeaway Meat Sale + Second-Person Approval (No Cashier)
   // ---------------------------------------------------------------------------
 
-  async listTakeawaySales(userId: string) {
+  async listTakeawaySales(userId: string, pageRaw?: number, limitRaw?: number) {
     const ctx = await this.requireContext(userId);
     await this.assertButcheryEnabled(ctx.branchId!);
     const tz = await this.getBranchTimezone(ctx.branchId!);
     const today = businessDateUtc(new Date(), tz);
+    const page = Math.max(1, Number(pageRaw) || 1);
+    const limit = Math.min(100, Math.max(1, Number(limitRaw) || 25));
+    const where = {
+      tenantId: ctx.tenantId!,
+      branchId: ctx.branchId!,
+      businessDate: today,
+    };
 
-    const sales = await this.prisma.butcherySale.findMany({
-      where: {
-        tenantId: ctx.tenantId!,
-        branchId: ctx.branchId!,
-        businessDate: today,
-      },
-      orderBy: { createdAt: 'desc' },
-      take: 100,
-    });
+    const [total, sales] = await Promise.all([
+      this.prisma.butcherySale.count({ where }),
+      this.prisma.butcherySale.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        skip: (page - 1) * limit,
+        take: limit,
+      }),
+    ]);
 
     return {
       data: sales.map((s) => ({
@@ -345,6 +352,12 @@ export class ButcheryService {
         rejectionReason: s.rejectionReason,
         createdAt: s.createdAt,
       })),
+      meta: {
+        total,
+        page,
+        limit,
+        totalPages: Math.max(1, Math.ceil(total / limit)),
+      },
     };
   }
 
@@ -698,11 +711,13 @@ export class ButcheryService {
     };
   }
 
-  async listKitchenOrders(userId: string) {
+  async listKitchenOrders(userId: string, pageRaw?: number, limitRaw?: number) {
     const ctx = await this.requireContext(userId);
     await this.assertButcheryEnabled(ctx.branchId!);
     const tz = await this.getBranchTimezone(ctx.branchId!);
     const today = businessDateUtc(new Date(), tz);
+    const page = Math.max(1, Number(pageRaw) || 1);
+    const limit = Math.min(100, Math.max(1, Number(limitRaw) || 25));
 
     const butcherMemberships = await this.prisma.staffRoleAssignment.findMany({
       where: {
@@ -717,34 +732,40 @@ export class ButcheryService {
     );
     if (ctx.staffMembershipId) butcherIds.add(ctx.staffMembershipId);
 
-    const orders = await this.prisma.order.findMany({
-      where: {
-        tenantId: ctx.tenantId!,
-        branchId: ctx.branchId!,
-        businessDate: today,
-        roomSessionId: null,
-        outsideOrderId: null,
-        OR: [
-          { tableSessionId: null },
-          {
-            createdByWaiterMembershipId: {
-              in: Array.from(butcherIds),
-            },
-          },
-        ],
-      },
-      include: {
-        createdBy: { select: { employeeDisplayName: true } },
-        tableSession: {
-          include: {
-            table: { select: { displayName: true, displayNumber: true } },
+    const where = {
+      tenantId: ctx.tenantId!,
+      branchId: ctx.branchId!,
+      businessDate: today,
+      roomSessionId: null,
+      outsideOrderId: null,
+      OR: [
+        { tableSessionId: null },
+        {
+          createdByWaiterMembershipId: {
+            in: Array.from(butcherIds),
           },
         },
-        items: true,
-      },
-      orderBy: { confirmedAt: 'desc' },
-      take: 100,
-    });
+      ],
+    };
+
+    const [total, orders] = await Promise.all([
+      this.prisma.order.count({ where }),
+      this.prisma.order.findMany({
+        where,
+        include: {
+          createdBy: { select: { employeeDisplayName: true } },
+          tableSession: {
+            include: {
+              table: { select: { displayName: true, displayNumber: true } },
+            },
+          },
+          items: true,
+        },
+        orderBy: { confirmedAt: 'desc' },
+        skip: (page - 1) * limit,
+        take: limit,
+      }),
+    ]);
 
     return {
       data: orders.map((o) => ({
@@ -765,32 +786,50 @@ export class ButcheryService {
           specialInstruction: i.specialInstruction,
         })),
       })),
+      meta: {
+        total,
+        page,
+        limit,
+        totalPages: Math.max(1, Math.ceil(total / limit)),
+      },
     };
   }
 
-  async listUnclaimedOrders(userId: string) {
+  async listUnclaimedOrders(
+    userId: string,
+    pageRaw?: number,
+    limitRaw?: number,
+  ) {
     const ctx = await this.requireContext(userId);
     await this.assertButcheryEnabled(ctx.branchId!);
     const tz = await this.getBranchTimezone(ctx.branchId!);
     const today = businessDateUtc(new Date(), tz);
+    const page = Math.max(1, Number(pageRaw) || 1);
+    const limit = Math.min(100, Math.max(1, Number(limitRaw) || 25));
 
-    const orders = await this.prisma.order.findMany({
-      where: {
-        tenantId: ctx.tenantId!,
-        branchId: ctx.branchId!,
-        businessDate: today,
-        tableSessionId: null,
-        roomSessionId: null,
-        outsideOrderId: null,
-        status: { not: 'CANCELLED' },
-      },
-      include: {
-        createdBy: { select: { employeeDisplayName: true } },
-        items: true,
-      },
-      orderBy: { confirmedAt: 'desc' },
-      take: 50,
-    });
+    const where = {
+      tenantId: ctx.tenantId!,
+      branchId: ctx.branchId!,
+      businessDate: today,
+      tableSessionId: null,
+      roomSessionId: null,
+      outsideOrderId: null,
+      status: { not: 'CANCELLED' },
+    };
+
+    const [total, orders] = await Promise.all([
+      this.prisma.order.count({ where }),
+      this.prisma.order.findMany({
+        where,
+        include: {
+          createdBy: { select: { employeeDisplayName: true } },
+          items: true,
+        },
+        orderBy: { confirmedAt: 'desc' },
+        skip: (page - 1) * limit,
+        take: limit,
+      }),
+    ]);
 
     return {
       data: orders
@@ -813,6 +852,12 @@ export class ButcheryService {
             specialInstruction: i.specialInstruction,
           })),
         })),
+      meta: {
+        total,
+        page,
+        limit,
+        totalPages: Math.max(1, Math.ceil(total / limit)),
+      },
     };
   }
 

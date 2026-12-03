@@ -728,6 +728,8 @@ export class StationsService {
     userId: string,
     stationId: string,
     stateQuery?: string,
+    pageRaw?: number,
+    limitRaw?: number,
   ): Promise<StationQueueResponseDto> {
     const context = await this.requireBranch(userId);
     const station = await this.prisma.preparationStation.findFirst({
@@ -756,6 +758,11 @@ export class StationsService {
 
     const states = parseStates(stateQuery);
     const since = new Date(Date.now() - QUEUE_WINDOW_HOURS * 60 * 60_000);
+    const page = Math.max(1, Number(pageRaw) || 1);
+    const limit = Math.min(
+      QUEUE_MAX_ITEMS,
+      Math.max(1, Number(limitRaw) || QUEUE_MAX_ITEMS),
+    );
 
     const [items, branchSettings] = await Promise.all([
       this.prisma.orderItem.findMany({
@@ -777,7 +784,8 @@ export class StationsService {
         },
         include: ticketInclude,
         orderBy: [{ queuedAt: 'desc' }, { confirmedAt: 'desc' }],
-        take: QUEUE_MAX_ITEMS,
+        skip: (page - 1) * limit,
+        take: limit,
       }),
       this.prisma.branchSettings.findUnique({
         where: { branchId: context.branchId! },

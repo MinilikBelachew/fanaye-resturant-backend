@@ -9,6 +9,7 @@ import {
   Param,
   ParseUUIDPipe,
   Post,
+  Query,
   Request,
   UseGuards,
 } from '@nestjs/common';
@@ -84,7 +85,15 @@ export class CashierBillingController {
 
   @Get('active-bills')
   @ApiOkResponse({ type: CashierActiveBillsResponseDto })
-  activeBills(@Request() request): Promise<CashierActiveBillsResponseDto> {
-    return this.billingService.listCashierActiveBills(String(request.user.id));
+  activeBills(
+    @Request() request,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+  ): Promise<CashierActiveBillsResponseDto> {
+    return this.billingService.listCashierActiveBills(
+      String(request.user.id),
+      page ? Number(page) : undefined,
+      limit ? Number(limit) : undefined,
+    );
   }
 }

@@ -27,8 +27,18 @@ export class PayrollController {
   constructor(private readonly payroll: PayrollService) {}
 
   @Get('runs')
-  listRuns(@Request() req, @Query('branchId') branchId?: string) {
-    return this.payroll.listRuns(String(req.user.id), branchId);
+  listRuns(
+    @Request() req,
+    @Query('branchId') branchId?: string,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+  ) {
+    return this.payroll.listRuns(
+      String(req.user.id),
+      branchId,
+      page ? Number(page) : undefined,
+      limit ? Number(limit) : undefined,
+    );
   }
 
   @Post('runs')
@@ -69,7 +79,14 @@ export class PayrollController {
   staffHistory(
     @Request() req,
     @Param('membershipId', ParseUUIDPipe) membershipId: string,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
   ) {
-    return this.payroll.listStaffPayHistory(String(req.user.id), membershipId);
+    return this.payroll.listStaffPayHistory(
+      String(req.user.id),
+      membershipId,
+      page ? Number(page) : undefined,
+      limit ? Number(limit) : undefined,
+    );
   }
 }

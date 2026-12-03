@@ -105,6 +105,57 @@ export class ReconciliationService {
     };
   }
 
+  async setOpeningFloat(
+    userId: string,
+    amount: number,
+  ): Promise<ReconciliationPreviewResponseDto> {
+    if (!Number.isFinite(amount) || amount < 0) {
+      throw new UnprocessableEntityException({
+        status: 422,
+        code: 'INVALID_OPENING_FLOAT',
+        message: 'Opening float must be zero or a positive amount.',
+      });
+    }
+
+    const context = await this.requireCashierOnShift(userId);
+    const session = await this.ensureOpenSession(context);
+    if (!['OPEN', 'RECONCILIATION_PENDING'].includes(session.status)) {
+      throw new ConflictException({
+        status: 409,
+        code: 'SESSION_CLOSED',
+        message: 'Cannot change opening float on a closed cashier session.',
+      });
+    }
+
+    const nextFloat = new Prisma.Decimal(amount.toFixed(2));
+    await this.prisma.$transaction(async (tx) => {
+      await tx.cashierFinancialSession.update({
+        where: { id: session.id },
+        data: {
+          openingFloatAmount: nextFloat,
+          version: { increment: 1 },
+        },
+      });
+      await tx.auditEvent.create({
+        data: {
+          tenantId: context.tenantId!,
+          branchId: context.branchId!,
+          actorUserId: userId,
+          actorStaffMembershipId: context.staffMembershipId!,
+          action: 'CASHIER_OPENING_FLOAT_SET',
+          entityType: 'CASHIER_FINANCIAL_SESSION',
+          entityId: session.id,
+          metadataJson: {
+            previousFloat: session.openingFloatAmount.toString(),
+            newFloat: nextFloat.toString(),
+          },
+        },
+      });
+    });
+
+    return this.preview(userId);
+  }
+
   async submit(
     userId: string,
     dto: SubmitReconciliationDto,

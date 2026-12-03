@@ -94,6 +94,15 @@ export class CashDropQueueResponseDto {
   @Expose()
   @Type(() => CashDropDto)
   data: CashDropDto[];
+
+  @ApiPropertyOptional()
+  @Expose()
+  meta?: {
+    total: number;
+    page: number;
+    limit: number;
+    totalPages: number;
+  };
 }
 
 export class ReceiveCashDropResponseDto {

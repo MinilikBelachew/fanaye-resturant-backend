@@ -247,21 +247,42 @@ export class PayrollService {
     return round2(hours);
   }
 
-  async listRuns(userId: string, branchId?: string) {
+  async listRuns(
+    userId: string,
+    branchId?: string,
+    pageRaw?: number,
+    limitRaw?: number,
+  ) {
     const context = await this.requireManage(userId);
     const scopeBranch = this.resolveBranchId(context, branchId);
+    const page = Math.max(1, Number(pageRaw) || 1);
+    const limit = Math.min(100, Math.max(1, Number(limitRaw) || 25));
+    const where = {
+      tenantId: context.tenantId!,
+      ...(scopeBranch ? { branchId: scopeBranch } : {}),
+      status: { not: 'CANCELLED' },
+    };
 
-    const runs = await this.prisma.payrollRun.findMany({
-      where: {
-        tenantId: context.tenantId!,
-        ...(scopeBranch ? { branchId: scopeBranch } : {}),
-        status: { not: 'CANCELLED' },
+    const [total, runs] = await Promise.all([
+      this.prisma.payrollRun.count({ where }),
+      this.prisma.payrollRun.findMany({
+        where,
+        include: { _count: { select: { lines: true } } },
+        orderBy: [{ periodStart: 'desc' }, { createdAt: 'desc' }],
+        skip: (page - 1) * limit,
+        take: limit,
+      }),
+    ]);
+
+    return {
+      data: runs.map((r) => this.toRunDto(r)),
+      meta: {
+        total,
+        page,
+        limit,
+        totalPages: Math.max(1, Math.ceil(total / limit)),
       },
-      include: { _count: { select: { lines: true } } },
-      orderBy: [{ periodStart: 'desc' }, { createdAt: 'desc' }],
-    });
-
-    return { data: runs.map((r) => this.toRunDto(r)) };
+    };
   }
 
   async getRun(userId: string, runId: string) {
@@ -593,7 +614,12 @@ export class PayrollService {
     return this.getRun(userId, runId);
   }
 
-  async listStaffPayHistory(userId: string, membershipId: string) {
+  async listStaffPayHistory(
+    userId: string,
+    membershipId: string,
+    pageRaw?: number,
+    limitRaw?: number,
+  ) {
     const context = await this.requireManage(userId);
     const member = await this.prisma.tenantStaffMembership.findFirst({
       where: { id: membershipId, tenantId: context.tenantId! },
@@ -601,26 +627,34 @@ export class PayrollService {
     });
     if (!member) throw new NotFoundException('Staff member not found.');
 
-    const lines = await this.prisma.payrollLine.findMany({
-      where: {
-        tenantId: context.tenantId!,
-        staffMembershipId: membershipId,
-        paidAt: { not: null },
-      },
-      include: {
-        run: {
-          select: {
-            id: true,
-            label: true,
-            periodStart: true,
-            periodEnd: true,
-            status: true,
+    const page = Math.max(1, Number(pageRaw) || 1);
+    const limit = Math.min(100, Math.max(1, Number(limitRaw) || 25));
+    const where = {
+      tenantId: context.tenantId!,
+      staffMembershipId: membershipId,
+      paidAt: { not: null },
+    };
+
+    const [total, lines] = await Promise.all([
+      this.prisma.payrollLine.count({ where }),
+      this.prisma.payrollLine.findMany({
+        where,
+        include: {
+          run: {
+            select: {
+              id: true,
+              label: true,
+              periodStart: true,
+              periodEnd: true,
+              status: true,
+            },
           },
         },
-      },
-      orderBy: { paidAt: 'desc' },
-      take: 50,
-    });
+        orderBy: { paidAt: 'desc' },
+        skip: (page - 1) * limit,
+        take: limit,
+      }),
+    ]);
 
     return {
       data: lines.map((l) => ({
@@ -630,6 +664,12 @@ export class PayrollService {
         periodEnd: l.run.periodEnd.toISOString().slice(0, 10),
         runStatus: l.run.status,
       })),
+      meta: {
+        total,
+        page,
+        limit,
+        totalPages: Math.max(1, Math.ceil(total / limit)),
+      },
     };
   }
 }

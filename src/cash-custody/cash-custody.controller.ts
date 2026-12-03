@@ -51,8 +51,16 @@ export class WaiterCashController {
 
   @Get('cash-drops')
   @ApiOkResponse({ type: CashDropQueueResponseDto })
-  myDrops(@Request() request): Promise<CashDropQueueResponseDto> {
-    return this.cashCustody.listWaiterDrops(String(request.user.id));
+  myDrops(
+    @Request() request,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+  ): Promise<CashDropQueueResponseDto> {
+    return this.cashCustody.listWaiterDrops(
+      String(request.user.id),
+      page ? Number(page) : undefined,
+      limit ? Number(limit) : undefined,
+    );
   }
 }
 
@@ -117,11 +125,15 @@ export class CashierCashDropsController {
     @Request() request,
     @Query('status') status?: string,
     @Query('dateFilter') dateFilter?: string,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
   ): Promise<CashDropQueueResponseDto> {
     return this.cashCustody.listCashierDrops(
       String(request.user.id),
       status,
       dateFilter,
+      page ? Number(page) : undefined,
+      limit ? Number(limit) : undefined,
     );
   }
 }

@@ -226,6 +226,15 @@ export class CashierActiveBillsResponseDto {
   @Expose()
   @Type(() => CashierActiveBillDto)
   data: CashierActiveBillDto[];
+
+  @ApiPropertyOptional()
+  @Expose()
+  meta?: {
+    total: number;
+    page: number;
+    limit: number;
+    totalPages: number;
+  };
 }
 
 export class PaymentDto {
