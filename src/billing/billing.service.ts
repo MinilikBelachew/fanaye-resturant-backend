@@ -769,6 +769,152 @@ export class BillingService {
     };
   }
 
+  async listCashierLiveTables(userId: string) {
+    const context = await this.requireBranch(userId);
+    this.casl.assertCan(
+      context,
+      'read',
+      'BillQueue',
+      'Live table cross-check is for cashiers and managers.',
+    );
+
+    const sessions = await this.prisma.tableSession.findMany({
+      where: {
+        branchId: context.branchId!,
+        closedAt: null,
+        status: { not: 'CLOSED' },
+      },
+      include: {
+        table: { include: { location: true } },
+        primaryWaiter: {
+          include: { user: { select: { displayName: true } } },
+        },
+        orders: {
+          include: {
+            items: {
+              include: {
+                modifiers: true,
+                menuItem: { include: { imageFile: { select: { path: true } } } },
+              },
+              orderBy: { createdAt: 'asc' },
+            },
+          },
+          orderBy: { createdAt: 'asc' },
+        },
+        bill: {
+          include: {
+            payments: {
+              where: { cancelledAt: null },
+              select: { amount: true, status: true, verifiedAt: true },
+            },
+          },
+        },
+      },
+      orderBy: { openedAt: 'desc' },
+    });
+
+    const data = sessions.map((session) => {
+      const allItems = session.orders.flatMap((o) => o.items);
+      let orderTotalDec = new Prisma.Decimal(0);
+      let activeItemCount = 0;
+      let cancelledItemCount = 0;
+
+      const items = allItems.map((item) => {
+        const cancelled = Boolean(
+          item.cancelledAt || item.state === 'CANCELLED',
+        );
+        const totalDec = lineTotal(item);
+        if (cancelled) {
+          cancelledItemCount += item.quantity;
+        } else {
+          activeItemCount += item.quantity;
+          orderTotalDec = orderTotalDec.plus(totalDec);
+        }
+        return {
+          id: item.id,
+          name: item.itemNameSnapshot,
+          quantity: item.quantity,
+          unitPrice: Number(
+            new Prisma.Decimal(item.unitPriceSnapshot).toFixed(2),
+          ),
+          lineTotal: Number(totalDec.toFixed(2)),
+          state: item.state,
+          cancelled,
+          imageUrl: item.menuItem?.imageFile?.path ?? null,
+        };
+      });
+
+      const orderTotal = Number(orderTotalDec.toFixed(2));
+      const bill = session.bill
+        ? {
+            id: session.bill.id,
+            billNumber: session.bill.billNumber,
+            status: session.bill.status,
+            subtotalAmount: Number(
+              new Prisma.Decimal(session.bill.subtotalAmount).toFixed(2),
+            ),
+            cancelledAmount: Number(
+              new Prisma.Decimal(session.bill.cancelledAmount).toFixed(2),
+            ),
+            totalAmount: Number(
+              new Prisma.Decimal(session.bill.totalAmount).toFixed(2),
+            ),
+            amountPaid: Number(
+              new Prisma.Decimal(session.bill.amountPaid).toFixed(2),
+            ),
+            generatedAt: session.bill.generatedAt.toISOString(),
+          }
+        : null;
+
+      const difference = bill
+        ? Number((orderTotal - bill.totalAmount).toFixed(2))
+        : 0;
+      const crossCheckStatus: 'NO_BILL' | 'MATCHED' | 'MISMATCH' = !bill
+        ? 'NO_BILL'
+        : Math.abs(difference) < 0.01
+          ? 'MATCHED'
+          : 'MISMATCH';
+
+      return {
+        tableSessionId: session.id,
+        tableId: session.tableId,
+        tableDisplayName:
+          session.table?.displayNumber ??
+          session.table?.displayName ??
+          session.customerName ??
+          'Table',
+        locationName: session.table?.location?.name ?? 'Main Floor',
+        sessionKind: session.sessionKind,
+        status: session.status,
+        openedAt: session.openedAt.toISOString(),
+        waiterName:
+          session.primaryWaiter?.employeeDisplayName ??
+          session.primaryWaiter?.user?.displayName ??
+          'Server',
+        activeItemCount,
+        cancelledItemCount,
+        orderTotal,
+        bill,
+        difference,
+        crossCheckStatus,
+        items,
+      };
+    });
+
+    const summary = {
+      openTablesCount: data.length,
+      totalOrdersValue: Number(
+        data.reduce((sum, row) => sum + row.orderTotal, 0).toFixed(2),
+      ),
+      mismatchCount: data.filter((row) => row.crossCheckStatus === 'MISMATCH')
+        .length,
+      unbilledCount: data.filter((row) => row.crossCheckStatus === 'NO_BILL')
+        .length,
+    };
+
+    return { summary, data };
+  }
+
   async createCounterSale(
     userId: string,
     dto: CounterSaleDto,

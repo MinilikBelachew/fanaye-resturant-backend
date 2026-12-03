@@ -70,6 +70,7 @@ export class StationsController {
       branchId?: string;
       chefAssignmentEnabled?: boolean;
       kitchenOrderSoundEnabled?: boolean;
+      kitchenOrderSoundPreset?: string;
     },
   ) {
     return this.stationsService.updateChefSettings(

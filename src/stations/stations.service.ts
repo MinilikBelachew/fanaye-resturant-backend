@@ -808,20 +808,35 @@ export class StationsService {
     return Boolean(map[branchId]);
   }
 
+  private async getKitchenSoundPreset(
+    tenantId: string,
+    branchId: string,
+  ): Promise<string> {
+    const row = await this.prisma.tenantEntitlement.findFirst({
+      where: { tenantId, entitlementKey: 'KITCHEN_SOUND_PRESET_BY_BRANCH' },
+      orderBy: { createdAt: 'desc' },
+    });
+    const map = (row?.valueJson as Record<string, string> | null) ?? {};
+    return map[branchId] || 'chime';
+  }
+
   async getChefSettings(userId: string, branchId?: string) {
     const context = await this.requireBranch(userId);
     const targetBranchId = branchId || context.branchId!;
-    const [settings, kitchenOrderSoundEnabled] = await Promise.all([
-      this.prisma.branchSettings.findUnique({
-        where: { branchId: targetBranchId },
-        select: { chefAssignmentEnabled: true },
-      }),
-      this.getKitchenSoundEnabled(context.tenantId!, targetBranchId),
-    ]);
+    const [settings, kitchenOrderSoundEnabled, kitchenOrderSoundPreset] =
+      await Promise.all([
+        this.prisma.branchSettings.findUnique({
+          where: { branchId: targetBranchId },
+          select: { chefAssignmentEnabled: true },
+        }),
+        this.getKitchenSoundEnabled(context.tenantId!, targetBranchId),
+        this.getKitchenSoundPreset(context.tenantId!, targetBranchId),
+      ]);
     return {
       branchId: targetBranchId,
       chefAssignmentEnabled: settings?.chefAssignmentEnabled ?? false,
       kitchenOrderSoundEnabled,
+      kitchenOrderSoundPreset,
     };
   }
 
@@ -831,6 +846,7 @@ export class StationsService {
       branchId?: string;
       chefAssignmentEnabled?: boolean;
       kitchenOrderSoundEnabled?: boolean;
+      kitchenOrderSoundPreset?: string;
     },
   ) {
     const context = await this.requireBranch(userId);
@@ -894,15 +910,53 @@ export class StationsService {
       }
     }
 
-    const kitchenOrderSoundEnabled = await this.getKitchenSoundEnabled(
-      context.tenantId!,
-      targetBranchId,
-    );
+    if (dto.kitchenOrderSoundPreset !== undefined) {
+      const allowed = ['chime', 'loud_bell', 'double_ding', 'urgent_pulse'];
+      const safePreset = allowed.includes(dto.kitchenOrderSoundPreset)
+        ? dto.kitchenOrderSoundPreset
+        : 'chime';
+      const existingRow = await this.prisma.tenantEntitlement.findFirst({
+        where: {
+          tenantId: context.tenantId!,
+          entitlementKey: 'KITCHEN_SOUND_PRESET_BY_BRANCH',
+        },
+        orderBy: { createdAt: 'desc' },
+      });
+      const prevMap =
+        (existingRow?.valueJson as Record<string, string> | null) ?? {};
+      const nextMap = {
+        ...prevMap,
+        [targetBranchId]: safePreset,
+      };
+      if (existingRow) {
+        await this.prisma.tenantEntitlement.update({
+          where: { id: existingRow.id },
+          data: { valueJson: nextMap, changedByUserId: userId },
+        });
+      } else {
+        await this.prisma.tenantEntitlement.create({
+          data: {
+            tenantId: context.tenantId!,
+            entitlementKey: 'KITCHEN_SOUND_PRESET_BY_BRANCH',
+            valueJson: nextMap,
+            effectiveFrom: new Date(),
+            changedByUserId: userId,
+          },
+        });
+      }
+    }
+
+    const [kitchenOrderSoundEnabled, kitchenOrderSoundPreset] =
+      await Promise.all([
+        this.getKitchenSoundEnabled(context.tenantId!, targetBranchId),
+        this.getKitchenSoundPreset(context.tenantId!, targetBranchId),
+      ]);
 
     return {
       branchId: targetBranchId,
       chefAssignmentEnabled,
       kitchenOrderSoundEnabled,
+      kitchenOrderSoundPreset,
     };
   }
 

@@ -3357,3 +3357,34 @@ model ButcherySale {
   @@index([tenantId, branchId, businessDate, status], map: "ix_butchery_sales__branch_date_status")
   @@map("butchery_sales")
 }
+
+model SystemErrorEvent {
+  id               String    @id @default(uuid()) @db.Uuid
+  fingerprint      String    @unique @db.VarChar(64)
+  /// CRITICAL | ERROR | WARN
+  severity         String    @default("ERROR") @db.VarChar(16)
+  /// BACKEND_API | BULLMQ_WORKER | CRON_SYNC | FRONTEND_UI | INTEGRATION
+  source           String    @default("BACKEND_API") @db.VarChar(32)
+  /// OPEN | ACKNOWLEDGED | RESOLVED
+  status           String    @default("OPEN") @db.VarChar(20)
+  statusCode       Int?      @map("status_code")
+  method           String?   @db.VarChar(16)
+  path             String?   @db.VarChar(500)
+  errorCode        String?   @map("error_code") @db.VarChar(120)
+  message          String    @db.Text
+  stackTrace       String?   @map("stack_trace") @db.Text
+  metadata         Json?
+  tenantId         String?   @map("tenant_id") @db.Uuid
+  branchId         String?   @map("branch_id") @db.Uuid
+  userId           String?   @map("user_id") @db.Uuid
+  occurrenceCount  Int       @default(1) @map("occurrence_count")
+  firstSeenAt      DateTime  @default(now()) @map("first_seen_at") @db.Timestamptz(6)
+  lastSeenAt       DateTime  @default(now()) @map("last_seen_at") @db.Timestamptz(6)
+  resolvedAt       DateTime? @map("resolved_at") @db.Timestamptz(6)
+  resolvedByUserId String?   @map("resolved_by_user_id") @db.Uuid
+
+  @@index([status, severity, lastSeenAt(sort: Desc)], map: "ix_system_error_events__status_sev_last")
+  @@index([source, lastSeenAt(sort: Desc)], map: "ix_system_error_events__source_last")
+  @@index([tenantId, lastSeenAt(sort: Desc)], map: "ix_system_error_events__tenant_last")
+  @@map("system_error_events")
+}

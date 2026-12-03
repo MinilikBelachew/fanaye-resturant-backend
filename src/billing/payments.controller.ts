@@ -23,6 +23,11 @@ import { BillingService } from './billing.service';
 export class CashierPaymentsController {
   constructor(private readonly billingService: BillingService) {}
 
+  @Get('live-tables')
+  liveTables(@Request() request) {
+    return this.billingService.listCashierLiveTables(String(request.user.id));
+  }
+
   @Get('payments')
   @ApiQuery({ name: 'from', required: false })
   @ApiQuery({ name: 'to', required: false })

@@ -145,7 +145,7 @@ export class SuperAdminService {
     private readonly configService: ConfigService<AllConfigType>,
   ) { }
 
-  private async verifySuperAdminAccess(userId: string): Promise<void> {
+  async verifySuperAdminAccess(userId: string): Promise<void> {
     if (!userId) {
       throw new UnauthorizedException();
     }

@@ -4,12 +4,21 @@ import { PrismaModule } from '../database/prisma.module';
 import { IdentityModule } from '../identity/identity.module';
 import { SuperAdminController } from './super-admin.controller';
 import { SuperAdminService } from './super-admin.service';
+import {
+  ClientMonitoringController,
+  SystemMonitoringController,
+} from './system-monitoring.controller';
+import { SystemMonitoringService } from './system-monitoring.service';
 
 @Module({
   imports: [PrismaModule, IdentityModule, JwtModule.register({})],
-  controllers: [SuperAdminController],
-  providers: [SuperAdminService],
-  exports: [SuperAdminService],
+  controllers: [
+    SuperAdminController,
+    SystemMonitoringController,
+    ClientMonitoringController,
+  ],
+  providers: [SuperAdminService, SystemMonitoringService],
+  exports: [SuperAdminService, SystemMonitoringService],
 })
 export class SuperAdminModule {}
 

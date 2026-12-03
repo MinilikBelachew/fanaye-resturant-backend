@@ -1,5 +1,5 @@
 import { Module } from '@nestjs/common';
-import { APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
+import { APP_FILTER, APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import { EventEmitterModule } from '@nestjs/event-emitter';
 import { BullModule } from '@nestjs/bullmq';
 import { ConfigModule, ConfigService } from '@nestjs/config';
@@ -45,6 +45,7 @@ import { CatalogModule } from './catalog/catalog.module';
 import { SuperAdminModule } from './super-admin/super-admin.module';
 import { AuditModule } from './audit/audit.module';
 import { AuditLogsInterceptor } from './audit/audit-logs.interceptor';
+import { SystemExceptionFilter } from './super-admin/system-exception.filter';
 import { SiteModule } from './site/site.module';
 import { QrMenuModule } from './qr-menu/qr-menu.module';
 import { FeedbackModule } from './feedback/feedback.module';
@@ -197,6 +198,10 @@ const redisQueueImports = isRedisQueueEnabled()
     {
       provide: APP_INTERCEPTOR,
       useClass: AuditLogsInterceptor,
+    },
+    {
+      provide: APP_FILTER,
+      useClass: SystemExceptionFilter,
     },
   ],
 })
