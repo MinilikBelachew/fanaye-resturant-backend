@@ -650,8 +650,10 @@ export class DailyCloseService {
 
     let cashierExpectedCash = new Prisma.Decimal(0);
     let cashierCountedCash = new Prisma.Decimal(0);
+    const expectedBySessionId = new Map<string, Prisma.Decimal>();
     for (const session of cashierSessions) {
       const expected = await this.sessionExpected(session);
+      expectedBySessionId.set(session.id, expected);
       cashierExpectedCash = cashierExpectedCash.plus(expected);
       if (session.reconciliation) {
         cashierCountedCash = cashierCountedCash.plus(
@@ -801,6 +803,11 @@ export class DailyCloseService {
 
     for (const session of cashierSessions) {
       if (!session.reconciliation) {
+        const expected =
+          expectedBySessionId.get(session.id) ?? new Prisma.Decimal(0);
+        if (session.status === 'CLOSED' && expected.lte(0)) {
+          continue;
+        }
         blockers.push({
           code: 'CASHIER_RECONCILIATION_MISSING',
           message: `${session.cashier.employeeDisplayName} has not submitted reconciliation.`,

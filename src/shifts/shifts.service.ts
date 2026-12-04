@@ -608,15 +608,7 @@ export class ShiftsService {
     });
     if (upcoming) return upcoming;
 
-    return this.prisma.shiftAssignment.findFirst({
-      where: {
-        staffMembershipId: membershipId,
-        branchId,
-        status: 'SCHEDULED',
-      },
-      include,
-      orderBy: { scheduledStartAt: 'desc' },
-    });
+    return null;
   }
 
   private async nextAssignment(
