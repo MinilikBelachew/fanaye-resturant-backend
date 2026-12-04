@@ -828,23 +828,47 @@ export class StationsService {
     return map[branchId] || 'chime';
   }
 
+  private async getCashierMayDecideBillCancellations(
+    tenantId: string,
+    branchId: string,
+  ): Promise<boolean> {
+    const row = await this.prisma.tenantEntitlement.findFirst({
+      where: {
+        tenantId,
+        entitlementKey: 'CASHIER_DECIDE_BILL_CANCELLATIONS_BY_BRANCH',
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+    const map = (row?.valueJson as Record<string, boolean> | null) ?? {};
+    return Boolean(map[branchId]);
+  }
+
   async getChefSettings(userId: string, branchId?: string) {
     const context = await this.requireBranch(userId);
     const targetBranchId = branchId || context.branchId!;
-    const [settings, kitchenOrderSoundEnabled, kitchenOrderSoundPreset] =
-      await Promise.all([
-        this.prisma.branchSettings.findUnique({
-          where: { branchId: targetBranchId },
-          select: { chefAssignmentEnabled: true },
-        }),
-        this.getKitchenSoundEnabled(context.tenantId!, targetBranchId),
-        this.getKitchenSoundPreset(context.tenantId!, targetBranchId),
-      ]);
+    const [
+      settings,
+      kitchenOrderSoundEnabled,
+      kitchenOrderSoundPreset,
+      cashierMayDecideBillCancellations,
+    ] = await Promise.all([
+      this.prisma.branchSettings.findUnique({
+        where: { branchId: targetBranchId },
+        select: { chefAssignmentEnabled: true },
+      }),
+      this.getKitchenSoundEnabled(context.tenantId!, targetBranchId),
+      this.getKitchenSoundPreset(context.tenantId!, targetBranchId),
+      this.getCashierMayDecideBillCancellations(
+        context.tenantId!,
+        targetBranchId,
+      ),
+    ]);
     return {
       branchId: targetBranchId,
       chefAssignmentEnabled: settings?.chefAssignmentEnabled ?? false,
       kitchenOrderSoundEnabled,
       kitchenOrderSoundPreset,
+      cashierMayDecideBillCancellations,
     };
   }
 
@@ -855,6 +879,7 @@ export class StationsService {
       chefAssignmentEnabled?: boolean;
       kitchenOrderSoundEnabled?: boolean;
       kitchenOrderSoundPreset?: string;
+      cashierMayDecideBillCancellations?: boolean;
     },
   ) {
     const context = await this.requireBranch(userId);
@@ -919,7 +944,14 @@ export class StationsService {
     }
 
     if (dto.kitchenOrderSoundPreset !== undefined) {
-      const allowed = ['chime', 'loud_bell', 'double_ding', 'urgent_pulse'];
+      const allowed = [
+        'chime',
+        'loud_bell',
+        'double_ding',
+        'urgent_pulse',
+        'mega_siren',
+        'triple_gong',
+      ];
       const safePreset = allowed.includes(dto.kitchenOrderSoundPreset)
         ? dto.kitchenOrderSoundPreset
         : 'chime';
@@ -954,17 +986,57 @@ export class StationsService {
       }
     }
 
-    const [kitchenOrderSoundEnabled, kitchenOrderSoundPreset] =
-      await Promise.all([
-        this.getKitchenSoundEnabled(context.tenantId!, targetBranchId),
-        this.getKitchenSoundPreset(context.tenantId!, targetBranchId),
-      ]);
+    if (dto.cashierMayDecideBillCancellations !== undefined) {
+      const existingRow = await this.prisma.tenantEntitlement.findFirst({
+        where: {
+          tenantId: context.tenantId!,
+          entitlementKey: 'CASHIER_DECIDE_BILL_CANCELLATIONS_BY_BRANCH',
+        },
+        orderBy: { createdAt: 'desc' },
+      });
+      const prevMap =
+        (existingRow?.valueJson as Record<string, boolean> | null) ?? {};
+      const nextMap = {
+        ...prevMap,
+        [targetBranchId]: Boolean(dto.cashierMayDecideBillCancellations),
+      };
+      if (existingRow) {
+        await this.prisma.tenantEntitlement.update({
+          where: { id: existingRow.id },
+          data: { valueJson: nextMap, changedByUserId: userId },
+        });
+      } else {
+        await this.prisma.tenantEntitlement.create({
+          data: {
+            tenantId: context.tenantId!,
+            entitlementKey: 'CASHIER_DECIDE_BILL_CANCELLATIONS_BY_BRANCH',
+            valueJson: nextMap,
+            effectiveFrom: new Date(),
+            changedByUserId: userId,
+          },
+        });
+      }
+    }
+
+    const [
+      kitchenOrderSoundEnabled,
+      kitchenOrderSoundPreset,
+      cashierMayDecideBillCancellations,
+    ] = await Promise.all([
+      this.getKitchenSoundEnabled(context.tenantId!, targetBranchId),
+      this.getKitchenSoundPreset(context.tenantId!, targetBranchId),
+      this.getCashierMayDecideBillCancellations(
+        context.tenantId!,
+        targetBranchId,
+      ),
+    ]);
 
     return {
       branchId: targetBranchId,
       chefAssignmentEnabled,
       kitchenOrderSoundEnabled,
       kitchenOrderSoundPreset,
+      cashierMayDecideBillCancellations,
     };
   }
 

@@ -648,6 +648,37 @@ export class CashCustodyService {
     };
   }
 
+  private async reopenReconciledSessionIfShiftActive(
+    session: {
+      id: string;
+      status: string;
+      shiftSessionId: string;
+    },
+  ) {
+    if (session.status === 'OPEN') return session;
+    if (session.status === 'RECONCILED') {
+      const shift = await this.prisma.shiftSession.findUnique({
+        where: { id: session.shiftSessionId },
+        select: { state: true, clockOutAt: true },
+      });
+      if (shift && !shift.clockOutAt && shift.state === 'OPEN') {
+        return this.prisma.cashierFinancialSession.update({
+          where: { id: session.id },
+          data: {
+            status: 'OPEN',
+            closedAt: null,
+            version: { increment: 1 },
+          },
+        });
+      }
+    }
+    throw new UnprocessableEntityException({
+      status: 422,
+      code: 'CASHIER_DRAWER_CLOSED',
+      errors: { status: session.status },
+    });
+  }
+
   private async ensureCashierFinancialSession(context: AuthContextDto) {
     const existing = await this.prisma.cashierFinancialSession.findFirst({
       where: {
@@ -655,14 +686,7 @@ export class CashCustodyService {
       },
     });
     if (existing) {
-      if (existing.status !== 'OPEN') {
-        throw new UnprocessableEntityException({
-          status: 422,
-          code: 'CASHIER_DRAWER_CLOSED',
-          errors: { status: existing.status },
-        });
-      }
-      return existing;
+      return this.reopenReconciledSessionIfShiftActive(existing);
     }
 
     const shift = await this.prisma.shiftSession.findUnique({
@@ -694,14 +718,7 @@ export class CashCustodyService {
           where: { shiftSessionId: context.shiftSessionId! },
         });
         if (found) {
-          if (found.status !== 'OPEN') {
-            throw new UnprocessableEntityException({
-              status: 422,
-              code: 'CASHIER_DRAWER_CLOSED',
-              errors: { status: found.status },
-            });
-          }
-          return found;
+          return this.reopenReconciledSessionIfShiftActive(found);
         }
       }
       throw err;

@@ -526,19 +526,84 @@ export class OrderItemMutationsService {
     return this.decideChange(userId, requestId, dto, false);
   }
 
+  private async isCashierBillCancellationEnabled(
+    tenantId: string,
+    branchId: string,
+  ): Promise<boolean> {
+    const row = await this.prisma.tenantEntitlement.findFirst({
+      where: {
+        tenantId,
+        entitlementKey: 'CASHIER_DECIDE_BILL_CANCELLATIONS_BY_BRANCH',
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+    const map = (row?.valueJson as Record<string, boolean> | null) ?? {};
+    return Boolean(map[branchId]);
+  }
+
   private async decideCancellation(
     userId: string,
     requestId: string,
     dto: DecideCancellationDto,
     approve: boolean,
   ): Promise<MutationDataResponseDto> {
-    const context = await this.requireApprover(userId);
+    const context = await this.requireBranch(userId);
     const request = await this.prisma.cancellationRequest.findFirst({
       where: { id: requestId, branchId: context.branchId! },
       include: { orderItem: true },
     });
     if (!request)
       throw new NotFoundException('Cancellation request not found.');
+
+    const isManagerOrOwner =
+      context.roleCode === 'OWNER_ADMIN' || context.roleCode === 'MANAGER';
+    if (!isManagerOrOwner) {
+      if (context.roleCode === 'CASHIER') {
+        const enabled = await this.isCashierBillCancellationEnabled(
+          context.tenantId!,
+          context.branchId!,
+        );
+        if (!enabled) {
+          throw new ForbiddenException(
+            'Manager approval is required for cancellation requests.',
+          );
+        }
+        const orFilters: Prisma.BillRequestWhereInput[] = [];
+        if (request.orderItem.tableSessionId) {
+          orFilters.push({ tableSessionId: request.orderItem.tableSessionId });
+        }
+        if (request.orderItem.roomSessionId) {
+          orFilters.push({ roomSessionId: request.orderItem.roomSessionId });
+        }
+        if (request.orderItem.outsideOrderId) {
+          orFilters.push({ outsideOrderId: request.orderItem.outsideOrderId });
+        }
+        const pendingBillReq =
+          orFilters.length > 0
+            ? await this.prisma.billRequest.findFirst({
+                where: {
+                  branchId: context.branchId!,
+                  status: 'PENDING',
+                  OR: orFilters,
+                },
+                select: { id: true },
+              })
+            : null;
+        if (!pendingBillReq) {
+          throw new ForbiddenException(
+            'Cashiers can only decide pending cancellations when generating a requested bill.',
+          );
+        }
+      } else {
+        this.casl.assertCan(
+          context,
+          'manage',
+          'Approval',
+          'Approvals are for managers.',
+        );
+      }
+    }
+
     if (request.status !== 'PENDING') {
       throw new UnprocessableEntityException({
         status: 422,

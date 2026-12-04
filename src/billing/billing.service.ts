@@ -645,6 +645,9 @@ export class BillingService {
       if (items.some((item) => item.state === 'CANNOT_PREPARE')) {
         warnings.push('PRODUCTION_EXCEPTION');
       }
+      if (items.some((item) => item.state === 'CANCELLATION_REQUESTED')) {
+        warnings.push('PENDING_CANCELLATION');
+      }
       const table = request.tableSession?.table;
       const room = request.roomSession?.hotelRoom;
       const outside = request.outsideOrder;
@@ -1277,6 +1280,75 @@ export class BillingService {
 
     const seatingOrders = (tableSession ?? roomSession ?? outsideOrder)!.orders;
     const businessDate = (tableSession ?? roomSession ?? outsideOrder)!.businessDate;
+
+    const pendingCancelItems = seatingOrders.flatMap((order) =>
+      order.items.filter(
+        (item) => !item.cancelledAt && item.state === 'CANCELLATION_REQUESTED',
+      ),
+    );
+    if (pendingCancelItems.length > 0) {
+      const pendingRequests = await this.prisma.cancellationRequest.findMany({
+        where: {
+          branchId: context.branchId!,
+          orderItemId: { in: pendingCancelItems.map((i) => i.id) },
+          status: 'PENDING',
+        },
+        include: {
+          requestedBy: { select: { employeeDisplayName: true } },
+        },
+        orderBy: { requestedAt: 'asc' },
+      });
+
+      const isManagerOrOwner =
+        context.roleCode === 'OWNER_ADMIN' || context.roleCode === 'MANAGER';
+      let cashierSettingEnabled = false;
+      if (!isManagerOrOwner && context.roleCode === 'CASHIER') {
+        const entRow = await this.prisma.tenantEntitlement.findFirst({
+          where: {
+            tenantId: context.tenantId!,
+            entitlementKey: 'CASHIER_DECIDE_BILL_CANCELLATIONS_BY_BRANCH',
+          },
+          orderBy: { createdAt: 'desc' },
+        });
+        const entMap = (entRow?.valueJson as Record<string, boolean> | null) ?? {};
+        cashierSettingEnabled = Boolean(entMap[context.branchId!]);
+      }
+      const canDecide =
+        isManagerOrOwner ||
+        (context.roleCode === 'CASHIER' && cashierSettingEnabled);
+
+      const itemNames = pendingCancelItems
+        .map((i) => `${i.quantity}× ${i.itemNameSnapshot}`)
+        .join(', ');
+
+      throw new ConflictException({
+        status: 409,
+        code: 'PENDING_CANCELLATION_REQUESTS',
+        message: canDecide
+          ? `Resolve pending cancellation request(s) before generating the bill: ${itemNames}.`
+          : `Cannot generate bill while cancellation approval is pending for: ${itemNames}. Manager must Approve or Reject first.`,
+        canDecide,
+        pendingCancellations: pendingCancelItems.map((item) => {
+          const req = pendingRequests.find((r) => r.orderItemId === item.id);
+          return {
+            cancellationRequestId: req?.id ?? null,
+            orderItemId: item.id,
+            expectedOrderItemVersion: item.version,
+            itemName: item.itemNameSnapshot,
+            quantity: item.quantity,
+            unitPrice: money(item.unitPriceSnapshot),
+            lineTotal: money(lineTotal(item)),
+            reason: req?.reason ?? '',
+            requestedByName: req?.requestedBy?.employeeDisplayName ?? 'Waiter',
+            requestedAt: req?.requestedAt ?? null,
+          };
+        }),
+        errors: {
+          items: 'PENDING_CANCELLATION_REQUESTS',
+        },
+      });
+    }
+
     const items = seatingOrders.flatMap((order) =>
       order.items.filter((item) =>
         CHARGEABLE_ITEM(item.state, item.cancelledAt),

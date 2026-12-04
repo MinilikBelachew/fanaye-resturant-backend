@@ -71,6 +71,7 @@ export class StationsController {
       chefAssignmentEnabled?: boolean;
       kitchenOrderSoundEnabled?: boolean;
       kitchenOrderSoundPreset?: string;
+      cashierMayDecideBillCancellations?: boolean;
     },
   ) {
     return this.stationsService.updateChefSettings(
