@@ -38,7 +38,6 @@ const OPEN_KITCHEN_STATES = [
   'IN_PREPARATION',
   'READY',
   'DELAYED',
-  'CANNOT_PREPARE',
 ] as const;
 const DAY_CLOSE_ABANDON_REASON = 'Day closed – abandoned kitchen ticket';
 
@@ -332,9 +331,6 @@ export class DailyCloseService {
       });
     }
 
-    // Drop stale station tickets so they never reappear as New tomorrow.
-    await this.abandonOpenKitchenTickets(context);
-
     const snapshot = await this.buildSnapshot(
       context.branchId!,
       close.businessDate,
@@ -347,6 +343,9 @@ export class DailyCloseService {
         errors: { blockers: blocking },
       });
     }
+
+    // Settle billed kitchen tickets as SERVED and cancel unbilled stale tickets.
+    await this.abandonOpenKitchenTickets(context, close.businessDate);
 
     const now = new Date();
     const payload = await this.prisma.$transaction(async (tx) => {
@@ -503,7 +502,7 @@ export class DailyCloseService {
           branchId,
           status: { not: 'CLOSED' },
           sessionKind: { notIn: ['CALL_PICKUP', 'COUNTER'] },
-          NOT: { businessDate },
+          businessDate: { lt: businessDate },
         },
         include: { table: true },
       }),
@@ -519,13 +518,14 @@ export class DailyCloseService {
         where: {
           branchId,
           status: { not: 'CLOSED' },
-          NOT: { businessDate },
+          businessDate: { lt: businessDate },
         },
         include: { hotelRoom: true },
       }),
       this.prisma.orderItem.findMany({
         where: {
           branchId,
+          businessDate: { lte: businessDate },
           cancelledAt: null,
           state: { in: [...OPEN_KITCHEN_STATES] },
         },
@@ -538,6 +538,7 @@ export class DailyCloseService {
       this.prisma.cashDrop.findMany({
         where: {
           branchId,
+          businessDate: { lte: businessDate },
           status: { in: ['INITIATED', 'DISPUTED'] },
         },
         include: { waiter: true },
@@ -561,6 +562,8 @@ export class DailyCloseService {
           branchId,
           AND: [
             { OR: [{ businessDate }, { clockInAt: duringDay }] },
+            { cashierSession: { is: null } },
+            { NOT: { role: { code: 'CASHIER' } } },
             {
               OR: [
                 { role: { code: 'WAITER' } },
@@ -902,14 +905,25 @@ export class DailyCloseService {
 
   private async sessionExpected(session: {
     id: string;
+    shiftSessionId: string;
     openingFloatAmount: Prisma.Decimal;
   }) {
-    const entries = await this.prisma.cashLedgerEntry.findMany({
-      where: {
-        cashierFinancialSessionId: session.id,
-        holderType: 'CASHIER_SESSION',
-      },
-    });
+    const [entries, directCashPayments] = await Promise.all([
+      this.prisma.cashLedgerEntry.findMany({
+        where: {
+          cashierFinancialSessionId: session.id,
+          holderType: 'CASHIER_SESSION',
+        },
+      }),
+      this.prisma.payment.findMany({
+        where: {
+          collectorShiftSessionId: session.shiftSessionId,
+          method: 'CASH',
+          status: 'SETTLED',
+        },
+        select: { amount: true },
+      }),
+    ]);
     let drops = new Prisma.Decimal(0);
     let other = new Prisma.Decimal(0);
     for (const entry of entries) {
@@ -919,6 +933,10 @@ export class DailyCloseService {
         other = other.plus(entry.amountDelta);
       }
     }
+    const directCash = directCashPayments.reduce(
+      (sum, p) => sum.plus(p.amount),
+      new Prisma.Decimal(0),
+    );
     if (drops.equals(0)) {
       const received = await this.prisma.cashDrop.findMany({
         where: {
@@ -936,6 +954,7 @@ export class DailyCloseService {
     }
     return new Prisma.Decimal(session.openingFloatAmount)
       .plus(drops)
+      .plus(directCash)
       .plus(other);
   }
 
@@ -1198,12 +1217,14 @@ export class DailyCloseService {
    */
   private async abandonOpenKitchenTickets(
     context: AuthContextDto,
+    businessDate?: Date,
   ): Promise<number> {
     if (!context.branchId || !context.staffMembershipId) return 0;
 
     const openItems = await this.prisma.orderItem.findMany({
       where: {
         branchId: context.branchId,
+        ...(businessDate ? { businessDate: { lte: businessDate } } : {}),
         cancelledAt: null,
         state: { in: [...OPEN_KITCHEN_STATES] },
       },
@@ -1212,6 +1233,9 @@ export class DailyCloseService {
         tenantId: true,
         branchId: true,
         tableSessionId: true,
+        tableSession: { select: { bill: { select: { id: true } } } },
+        roomSession: { select: { bill: { select: { id: true } } } },
+        outsideOrder: { select: { bills: { select: { id: true }, take: 1 } } },
       },
       take: 2000,
     });
@@ -1222,6 +1246,23 @@ export class DailyCloseService {
 
     await this.prisma.$transaction(async (tx) => {
       for (const item of openItems) {
+        const isBilled = Boolean(
+          item.tableSession?.bill ||
+            item.roomSession?.bill ||
+            (item.outsideOrder?.bills?.length ?? 0) > 0,
+        );
+        if (isBilled) {
+          await tx.orderItem.update({
+            where: { id: item.id },
+            data: {
+              state: 'SERVED',
+              servedAt: now,
+              version: { increment: 1 },
+            },
+          });
+          continue;
+        }
+
         await tx.orderItem.update({
           where: { id: item.id },
           data: {

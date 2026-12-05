@@ -51,7 +51,7 @@ const REQUESTABLE = ['OPEN', 'ACTIVE_ORDER', 'ATTENTION_REQUIRED'];
 /** Waiter-like roles that own a table session (not a CASL subject — ownership). */
 const SHIFT_OWNER_ROLES = ['WAITER', 'DISPATCHER'];
 const CHARGEABLE_ITEM = (state: string, cancelledAt: Date | null) =>
-  !cancelledAt && state !== 'CANCELLED';
+  !cancelledAt && state !== 'CANCELLED' && state !== 'CANNOT_PREPARE';
 
 @Injectable()
 export class BillingService {
@@ -647,6 +647,9 @@ export class BillingService {
       }
       if (items.some((item) => item.state === 'CANCELLATION_REQUESTED')) {
         warnings.push('PENDING_CANCELLATION');
+      }
+      if (items.some((item) => item.state === 'CHANGE_REQUESTED')) {
+        warnings.push('PENDING_CHANGE');
       }
       const table = request.tableSession?.table;
       const room = request.roomSession?.hotelRoom;
@@ -1281,24 +1284,15 @@ export class BillingService {
     const seatingOrders = (tableSession ?? roomSession ?? outsideOrder)!.orders;
     const businessDate = (tableSession ?? roomSession ?? outsideOrder)!.businessDate;
 
-    const pendingCancelItems = seatingOrders.flatMap((order) =>
+    const pendingApprovalItems = seatingOrders.flatMap((order) =>
       order.items.filter(
-        (item) => !item.cancelledAt && item.state === 'CANCELLATION_REQUESTED',
+        (item) =>
+          !item.cancelledAt &&
+          (item.state === 'CANCELLATION_REQUESTED' ||
+            item.state === 'CHANGE_REQUESTED'),
       ),
     );
-    if (pendingCancelItems.length > 0) {
-      const pendingRequests = await this.prisma.cancellationRequest.findMany({
-        where: {
-          branchId: context.branchId!,
-          orderItemId: { in: pendingCancelItems.map((i) => i.id) },
-          status: 'PENDING',
-        },
-        include: {
-          requestedBy: { select: { employeeDisplayName: true } },
-        },
-        orderBy: { requestedAt: 'asc' },
-      });
-
+    if (pendingApprovalItems.length > 0) {
       const isManagerOrOwner =
         context.roleCode === 'OWNER_ADMIN' || context.roleCode === 'MANAGER';
       let cashierSettingEnabled = false;
@@ -1317,34 +1311,20 @@ export class BillingService {
         isManagerOrOwner ||
         (context.roleCode === 'CASHIER' && cashierSettingEnabled);
 
-      const itemNames = pendingCancelItems
+      const itemNames = pendingApprovalItems
         .map((i) => `${i.quantity}× ${i.itemNameSnapshot}`)
         .join(', ');
 
       throw new ConflictException({
         status: 409,
-        code: 'PENDING_CANCELLATION_REQUESTS',
+        code: 'PENDING_ORDER_APPROVALS',
         message: canDecide
-          ? `Resolve pending cancellation request(s) before generating the bill: ${itemNames}.`
-          : `Cannot generate bill while cancellation approval is pending for: ${itemNames}. Manager must Approve or Reject first.`,
+          ? `Pending cancellation/change request(s) for ${itemNames}. Approve or reject them in Approvals first.`
+          : `Cannot generate bill while cancellation/change approval is pending for: ${itemNames}. Manager must Approve or Reject first.`,
         canDecide,
-        pendingCancellations: pendingCancelItems.map((item) => {
-          const req = pendingRequests.find((r) => r.orderItemId === item.id);
-          return {
-            cancellationRequestId: req?.id ?? null,
-            orderItemId: item.id,
-            expectedOrderItemVersion: item.version,
-            itemName: item.itemNameSnapshot,
-            quantity: item.quantity,
-            unitPrice: money(item.unitPriceSnapshot),
-            lineTotal: money(lineTotal(item)),
-            reason: req?.reason ?? '',
-            requestedByName: req?.requestedBy?.employeeDisplayName ?? 'Waiter',
-            requestedAt: req?.requestedAt ?? null,
-          };
-        }),
+        itemNames,
         errors: {
-          items: 'PENDING_CANCELLATION_REQUESTS',
+          items: 'PENDING_ORDER_APPROVALS',
         },
       });
     }
@@ -2802,7 +2782,27 @@ export class BillingService {
     now: Date,
     opts?: { closeCounter?: boolean },
   ) {
+    const autoServeStates = [
+      'CONFIRMED',
+      'QUEUED',
+      'ACKNOWLEDGED',
+      'IN_PREPARATION',
+      'READY',
+      'DELAYED',
+    ];
     if (bill.tableSessionId) {
+      await tx.orderItem.updateMany({
+        where: {
+          tableSessionId: bill.tableSessionId,
+          cancelledAt: null,
+          state: { in: autoServeStates },
+        },
+        data: {
+          state: 'SERVED',
+          servedAt: now,
+          version: { increment: 1 },
+        },
+      });
       return tx.tableSession.update({
         where: { id: bill.tableSessionId },
         data: opts?.closeCounter
@@ -2819,6 +2819,18 @@ export class BillingService {
       });
     }
     if (bill.roomSessionId) {
+      await tx.orderItem.updateMany({
+        where: {
+          roomSessionId: bill.roomSessionId,
+          cancelledAt: null,
+          state: { in: autoServeStates },
+        },
+        data: {
+          state: 'SERVED',
+          servedAt: now,
+          version: { increment: 1 },
+        },
+      });
       return tx.roomSession.update({
         where: { id: bill.roomSessionId },
         data: {
@@ -2828,6 +2840,18 @@ export class BillingService {
       });
     }
     if (bill.outsideOrderId) {
+      await tx.orderItem.updateMany({
+        where: {
+          outsideOrderId: bill.outsideOrderId,
+          cancelledAt: null,
+          state: { in: autoServeStates },
+        },
+        data: {
+          state: 'SERVED',
+          servedAt: now,
+          version: { increment: 1 },
+        },
+      });
       return tx.outsideOrder.update({
         where: { id: bill.outsideOrderId },
         data: {
