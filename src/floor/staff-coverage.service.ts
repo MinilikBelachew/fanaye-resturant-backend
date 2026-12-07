@@ -1534,10 +1534,14 @@ export class StaffCoverageService {
 
     // Also surface day-plan shifts in shiftCoverages when no table rows yet
     for (const row of dayShifts) {
-      if (!byShift.has(row.shiftDefinitionId)) {
-        byShift.set(row.shiftDefinitionId, {
+      const hasShiftCoverage = Array.from(byShift.values()).some(
+        (v) => v.shiftDefinitionId === row.shiftDefinitionId,
+      );
+      if (!hasShiftCoverage) {
+        byShift.set(`${row.shiftDefinitionId}:${row.dayCode}`, {
           shiftDefinitionId: row.shiftDefinitionId,
           shiftName: row.shiftName,
+          dayCode: row.dayCode,
           startLocalTime: row.startLocalTime,
           endLocalTime: row.endLocalTime,
           tables: [],
