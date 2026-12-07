@@ -1,0 +1,252 @@
+name: Deploy Restaurant Backend to Staging VPS
+
+on:
+  workflow_dispatch:
+    inputs:
+      git_ref:
+        description: 'Commit Hash, Branch, or Tag to deploy'
+        required: true
+        default: 'main'
+
+jobs:
+  build-and-push:
+    name: Build & Push Staging Backend Image (Cloud Runner)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+
+    outputs:
+      image_tag: ${{ steps.meta.outputs.image_tag }}
+      image_name: ${{ steps.meta.outputs.image_name }}
+      commit_sha: ${{ steps.meta.outputs.commit_sha }}
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.git_ref }}
+
+      - name: Resolve Docker Image Name & Dual Tags
+        id: meta
+        run: |
+          COMMIT_SHA=$(git rev-parse --short HEAD)
+          ENV_NAME="staging"
+          IMAGE_BASE="ghcr.io/${{ github.repository }}"
+          IMAGE_BASE_LOWER=$(echo "$IMAGE_BASE" | tr '[:upper:]' '[:lower:]')
+
+          IMAGE_TAG="${ENV_NAME}-${COMMIT_SHA}"
+          IMAGE_NAME="${IMAGE_BASE_LOWER}:${IMAGE_TAG}"
+          TAGS="${IMAGE_NAME},${IMAGE_BASE_LOWER}:${ENV_NAME}"
+
+          echo "image_tag=$IMAGE_TAG" >> $GITHUB_OUTPUT
+          echo "image_name=$IMAGE_NAME" >> $GITHUB_OUTPUT
+          echo "tags=$TAGS" >> $GITHUB_OUTPUT
+          echo "commit_sha=$COMMIT_SHA" >> $GITHUB_OUTPUT
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry (GHCR)
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and Push Docker Image
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: Dockerfile.prod
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  deploy-to-vps:
+    name: Deploy Staging Backend on VPS
+    needs: build-and-push
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Deploy to Staging Server via SSH
+        uses: appleboy/ssh-action@v1.0.3
+        env:
+          STAGE_ENV: ${{ secrets.STAGE_ENV_FILE }}
+          IMAGE_NAME: ${{ needs.build-and-push.outputs.image_name }}
+          GHCR_USER: ${{ github.actor }}
+          GHCR_PAT: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          host: ${{ secrets.STAGE_SSH_HOST || secrets.SSH_HOST }}
+          username: ${{ secrets.STAGE_SSH_USER || secrets.SSH_USER }}
+          key: ${{ secrets.STAGE_SSH_PRIVATE_KEY || secrets.SSH_PRIVATE_KEY }}
+          port: ${{ secrets.STAGE_SSH_PORT || secrets.SSH_PORT || 22 }}
+          envs: STAGE_ENV,IMAGE_NAME,GHCR_USER,GHCR_PAT
+          command_timeout: 10m
+          script: |
+            set -e
+            echo "Starting backend deployment on Staging VPS (Image: $IMAGE_NAME)..."
+
+            ROOT_DIR="/var/www/restaurant-stage"
+            SERVICE_DIR="/var/www/restaurant-stage/backend"
+            PROJECT_NAME="restaurant-stage"
+            ENV_CONTENT="$STAGE_ENV"
+
+            mkdir -p "$SERVICE_DIR"
+            sudo chown -R $USER:$USER "$ROOT_DIR" 2>/dev/null || true
+
+            cd "$SERVICE_DIR"
+
+            cat << 'EOF' > docker-compose.prod.yml
+            services:
+              postgres:
+                image: postgres:17.9-alpine
+                container_name: ${CONTAINER_PREFIX:-restaurant-stage}-postgres
+                restart: always
+                ports:
+                  - "127.0.0.1:${DATABASE_PORT:-5441}:5432"
+                volumes:
+                  - restaurant_stage_postgres_backend_data:/var/lib/postgresql/data
+                environment:
+                  TZ: Africa/Addis_Ababa
+                  PGTZ: Africa/Addis_Ababa
+                  POSTGRES_USER: ${DATABASE_USERNAME:-root}
+                  POSTGRES_PASSWORD: ${DATABASE_PASSWORD:-secret}
+                  POSTGRES_DB: ${DATABASE_NAME:-api}
+                healthcheck:
+                  test:
+                    [
+                      'CMD-SHELL',
+                      'pg_isready -U ${DATABASE_USERNAME:-root} -d ${DATABASE_NAME:-api}',
+                    ]
+                  interval: 5s
+                  timeout: 5s
+                  retries: 12
+                networks:
+                  - restaurant-stage-backend-network
+                labels:
+                  - io.portainer.accesscontrol.teams=restaurant
+
+              redis:
+                image: redis:7-alpine
+                container_name: ${CONTAINER_PREFIX:-restaurant-stage}-redis
+                restart: always
+                ports:
+                  - "127.0.0.1:${REDIS_PORT:-6384}:6379"
+                volumes:
+                  - restaurant_stage_redis_backend_data:/data
+                healthcheck:
+                  test: ['CMD', 'redis-cli', 'ping']
+                  interval: 5s
+                  timeout: 5s
+                  retries: 12
+                networks:
+                  - restaurant-stage-backend-network
+                labels:
+                  - io.portainer.accesscontrol.teams=restaurant
+
+              api:
+                image: ${DOCKER_IMAGE:-ghcr.io/minilikbelachew/fanaye-resturant-backend:staging}
+                container_name: ${CONTAINER_PREFIX:-restaurant-stage}-api
+                restart: always
+                ports:
+                  - "127.0.0.1:${BACKEND_PORT:-6070}:3001"
+                env_file:
+                  - .env
+                environment:
+                  NODE_ENV: production
+                  TZ: Africa/Addis_Ababa
+                  API_PREFIX: backend
+                  DATABASE_HOST: postgres
+                  DATABASE_PORT: 5432
+                  DATABASE_URL: postgresql://${DATABASE_USERNAME:-root}:${DATABASE_PASSWORD:-secret}@postgres:5432/${DATABASE_NAME:-api}?schema=public
+                  WORKER_HOST: redis://redis:6379/1
+                  REDIS_HOST: redis
+                  REDIS_PORT: 6379
+                depends_on:
+                  postgres:
+                    condition: service_healthy
+                  redis:
+                    condition: service_healthy
+                networks:
+                  - restaurant-stage-backend-network
+                labels:
+                  - io.portainer.accesscontrol.teams=restaurant
+
+            volumes:
+              restaurant_stage_postgres_backend_data:
+              restaurant_stage_redis_backend_data:
+
+            networks:
+              restaurant-stage-backend-network:
+                driver: bridge
+            EOF
+
+            if [ -n "$ENV_CONTENT" ]; then
+              echo "Smart merging staging backend .env with GitHub Secrets..."
+              ENV_CONTENT="$ENV_CONTENT" node -e '
+                const fs = require("fs");
+                const path = process.argv[1];
+                const incoming = process.env.ENV_CONTENT || "";
+
+                let lines = [];
+                if (fs.existsSync(path)) {
+                  lines = fs.readFileSync(path, "utf8").split(/\r?\n/);
+                }
+
+                const incomingEntries = incoming.split(/\r?\n/)
+                  .map(line => line.trim())
+                  .filter(line => line && !line.startsWith("#") && line.includes("="));
+
+                const incomingMap = new Map();
+                for (const entry of incomingEntries) {
+                  const idx = entry.indexOf("=");
+                  const key = entry.slice(0, idx).trim();
+                  const val = entry.slice(idx + 1);
+                  if (key) incomingMap.set(key, val);
+                }
+
+                const updatedKeys = new Set();
+                const newLines = lines.map(line => {
+                  const trimmed = line.trim();
+                  if (!trimmed || trimmed.startsWith("#") || !trimmed.includes("=")) {
+                    return line;
+                  }
+                  const idx = trimmed.indexOf("=");
+                  const key = trimmed.slice(0, idx).trim();
+                  if (incomingMap.has(key)) {
+                    updatedKeys.add(key);
+                    return `${key}=${incomingMap.get(key)}`;
+                  }
+                  return line;
+                });
+
+                for (const [key, val] of incomingMap.entries()) {
+                  if (!updatedKeys.has(key)) {
+                    newLines.push(`${key}=${val}`);
+                  }
+                }
+
+                fs.writeFileSync(path, newLines.join("\n").trim() + "\n", { mode: 0o600 });
+                console.log("Successfully merged " + incomingMap.size + " environment variable(s) into " + path);
+              ' "$SERVICE_DIR/.env"
+            fi
+
+            if [ -f "$SERVICE_DIR/.env" ]; then
+              sed -i '/^DOCKER_IMAGE=/d' "$SERVICE_DIR/.env" 2>/dev/null || true
+              echo "DOCKER_IMAGE=$IMAGE_NAME" >> "$SERVICE_DIR/.env"
+            fi
+
+            echo "Pulling pre-built image from GHCR: $IMAGE_NAME..."
+            echo "$GHCR_PAT" | docker login ghcr.io -u "$GHCR_USER" --password-stdin 2>/dev/null || true
+
+            docker rm -f "${CONTAINER_PREFIX:-restaurant-stage}-api" 2>/dev/null || true
+
+            DOCKER_IMAGE="$IMAGE_NAME" docker compose -p "${PROJECT_NAME}-backend" -f docker-compose.prod.yml pull api
+            DOCKER_IMAGE="$IMAGE_NAME" docker compose -p "${PROJECT_NAME}-backend" -f docker-compose.prod.yml up -d
+
+            echo "Pruning unused Docker images..."
+            docker image prune -f
+
+            echo "Staging backend deployment (image: $IMAGE_NAME) completed!"
