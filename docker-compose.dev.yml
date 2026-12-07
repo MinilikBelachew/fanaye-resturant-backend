@@ -13,6 +13,8 @@ services:
       POSTGRES_DB: ${DATABASE_NAME:-api}
     networks:
       - backend-network
+    labels:
+      - io.portainer.accesscontrol.teams=restaurant
 
   redis:
     image: redis:7-alpine
@@ -23,6 +25,8 @@ services:
       - redis_backend_data_dev:/data
     networks:
       - backend-network
+    labels:
+      - io.portainer.accesscontrol.teams=restaurant
 
   maildev:
     image: maildev/maildev:latest
@@ -32,6 +36,8 @@ services:
       - "127.0.0.1:${MAIL_PORT:-1025}:1025"
     networks:
       - backend-network
+    labels:
+      - io.portainer.accesscontrol.teams=restaurant
 
   adminer:
     image: adminer:latest
@@ -40,6 +46,8 @@ services:
       - "127.0.0.1:8080:8080"
     networks:
       - backend-network
+    labels:
+      - io.portainer.accesscontrol.teams=restaurant
 
   api:
     build:
@@ -64,6 +72,8 @@ services:
       - redis
     networks:
       - backend-network
+    labels:
+      - io.portainer.accesscontrol.teams=restaurant
 
 volumes:
   postgres_backend_data_dev:

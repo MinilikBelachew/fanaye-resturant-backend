@@ -25,6 +25,8 @@ services:
       retries: 12
     networks:
       - restaurant-backend-network
+    labels:
+      - io.portainer.accesscontrol.teams=restaurant
 
   redis:
     image: redis:7-alpine
@@ -41,6 +43,8 @@ services:
       retries: 12
     networks:
       - restaurant-backend-network
+    labels:
+      - io.portainer.accesscontrol.teams=restaurant
 
   api:
     build:
@@ -70,6 +74,8 @@ services:
         condition: service_healthy
     networks:
       - restaurant-backend-network
+    labels:
+      - io.portainer.accesscontrol.teams=restaurant
 
 volumes:
   restaurant_postgres_backend_data_prod:
