@@ -23,7 +23,9 @@ import {
   CreateMainLocationDto,
   CreateMaterialDto,
   CreateProductionBatchDto,
+  CreatePurchaseHandoverDto,
   CreatePushDropDto,
+  CreateStationSupplyRequestDto,
   CreateSupplyRequestDto,
   CreateSupplyRequestV2Dto,
   CreateTransferDto,
@@ -36,7 +38,11 @@ import {
   PostYieldTestDto,
   ReceiveStockBatchDto,
   ReceiveStockDto,
+  RejectPurchaseHandoverDto,
+  RejectStationTransferDto,
   RejectTransferDto,
+  SendStationRequestDto,
+  SendStationTransferDto,
   StartCountDto,
   UpdateCategoryDto,
   UpdateCountLinesDto,
@@ -344,6 +350,42 @@ export class InventoryController {
     return this.inventory.receiveBatch(String(req.user.id), dto);
   }
 
+  // ─── Purchase Handovers (Purchaser -> Storekeeper) ────────────────────────
+
+  @Get('purchase-handovers')
+  listPurchaseHandovers(@Request() req, @Query() query: InventoryListQueryDto) {
+    return this.inventory.listPurchaseHandovers(String(req.user.id), query);
+  }
+
+  @Post('purchase-handovers')
+  createPurchaseHandover(
+    @Request() req,
+    @Body() dto: CreatePurchaseHandoverDto,
+  ) {
+    return this.inventory.createPurchaseHandover(String(req.user.id), dto);
+  }
+
+  @Post('purchase-handovers/:id/accept')
+  acceptPurchaseHandover(
+    @Request() req,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.inventory.acceptPurchaseHandover(String(req.user.id), id);
+  }
+
+  @Post('purchase-handovers/:id/reject')
+  rejectPurchaseHandover(
+    @Request() req,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: RejectPurchaseHandoverDto,
+  ) {
+    return this.inventory.rejectPurchaseHandover(
+      String(req.user.id),
+      id,
+      dto ?? {},
+    );
+  }
+
   @Post('waste')
   waste(@Request() req, @Body() dto: WasteStockDto) {
     return this.inventory.waste(String(req.user.id), dto);
@@ -515,5 +557,83 @@ export class InventoryController {
   @Post('transfers/:id/arrived')
   markDriverArrived(@Request() req, @Param('id', ParseUUIDPipe) id: string) {
     return this.inventory.markDriverArrived(String(req.user.id), id);
+  }
+
+  // ─── Station Inventory (Back Store ↔ Station Shelves) ───────────────────────
+
+  @Get('station/my-stock')
+  getMyStationStock(
+    @Request() req,
+    @Query('stationId') stationId?: string,
+  ) {
+    return this.inventory.getMyStationStock(String(req.user.id), stationId);
+  }
+
+  @Post('station/requests')
+  createStationRequest(
+    @Request() req,
+    @Body() dto: CreateStationSupplyRequestDto,
+  ) {
+    return this.inventory.createStationRequest(String(req.user.id), dto);
+  }
+
+  @Get('station/store-queue')
+  getStoreStationQueue(
+    @Request() req,
+    @Query('locationId') locationId?: string,
+  ) {
+    return this.inventory.getStoreStationQueue(String(req.user.id), locationId);
+  }
+
+  @Post('station/requests/:id/send')
+  sendStationRequest(
+    @Request() req,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: SendStationRequestDto,
+  ) {
+    return this.inventory.sendStationRequest(
+      String(req.user.id),
+      id,
+      dto ?? {},
+    );
+  }
+
+  @Post('station/requests/:id/reject')
+  rejectStationRequest(
+    @Request() req,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: RejectStationTransferDto,
+  ) {
+    return this.inventory.rejectStationRequest(
+      String(req.user.id),
+      id,
+      dto ?? {},
+    );
+  }
+
+  @Post('station/send')
+  sendToStationStore(@Request() req, @Body() dto: SendStationTransferDto) {
+    return this.inventory.sendToStationStore(String(req.user.id), dto);
+  }
+
+  @Post('station/transfers/:id/accept')
+  acceptStationTransfer(
+    @Request() req,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.inventory.acceptStationTransfer(String(req.user.id), id);
+  }
+
+  @Post('station/transfers/:id/reject')
+  rejectStationTransfer(
+    @Request() req,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: RejectStationTransferDto,
+  ) {
+    return this.inventory.rejectStationTransfer(
+      String(req.user.id),
+      id,
+      dto ?? {},
+    );
   }
 }

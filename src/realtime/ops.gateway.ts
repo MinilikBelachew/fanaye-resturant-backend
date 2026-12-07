@@ -132,6 +132,9 @@ export class OpsGateway implements OnGatewayConnection, OnGatewayDisconnect {
         await client.join(managerRoom(context.branchId));
         await client.join(cashierRoom(context.branchId));
       }
+      if (context.branchId && context.roleCode === 'FNB_MANAGER') {
+        await client.join(managerRoom(context.branchId));
+      }
       if (context.stationId) {
         await client.join(stationRoom(context.stationId));
       }

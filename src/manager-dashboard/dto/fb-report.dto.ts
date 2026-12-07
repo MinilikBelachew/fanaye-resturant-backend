@@ -184,6 +184,52 @@ export class FbReportDailyVolumeDto {
   totalRevenue: string;
 }
 
+export class FbReportStockVarianceDto {
+  @ApiProperty({ example: 'ing-uuid-1' })
+  ingredientId: string;
+
+  @ApiProperty({ example: 'Coffee Beans' })
+  name: string;
+
+  @ApiProperty({ example: 'kg' })
+  unit: string;
+
+  @ApiProperty({ example: 12.5 })
+  theoreticalQty: number;
+
+  @ApiProperty({ example: 0.5 })
+  wasteQty: number;
+
+  @ApiProperty({ example: -0.4 })
+  countAdjustQty: number;
+
+  @ApiProperty({ example: 13.4 })
+  actualQty: number;
+
+  @ApiProperty({ example: 0.9 })
+  varianceQty: number;
+
+  @ApiProperty({ example: '810.00' })
+  varianceCost: string;
+}
+
+export class FbReportHourlyPointDto {
+  @ApiProperty({ example: '12:00' })
+  hourLabel: string;
+
+  @ApiProperty({ example: 42 })
+  itemCount: number;
+
+  @ApiProperty({ example: '6400.00' })
+  revenue: string;
+
+  @ApiProperty({ example: 3 })
+  delayedCount: number;
+
+  @ApiProperty({ example: 7.4 })
+  avgPrepMinutes: number | null;
+}
+
 export class FbReportItemOrderInstanceDto {
   @ApiProperty({ example: 'order-item-uuid' })
   id: string;
@@ -349,6 +395,20 @@ export class FbReportDataDto {
 
   @ApiProperty({ type: [FbReportItemOrderInstanceDto] })
   orderInstances: FbReportItemOrderInstanceDto[];
+
+  @ApiProperty({ type: [FbReportStockVarianceDto] })
+  stockVariance: FbReportStockVarianceDto[];
+
+  @ApiProperty({ type: [FbReportHourlyPointDto] })
+  hourlyBreakdown: FbReportHourlyPointDto[];
+
+  @ApiProperty({
+    example: { foodCostPctTarget: 32, beverageCostPctTarget: 22 },
+  })
+  targets: {
+    foodCostPctTarget: number;
+    beverageCostPctTarget: number;
+  };
 }
 
 export class FbReportResponseDto {

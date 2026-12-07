@@ -330,6 +330,13 @@ export class WasteStockDto {
   @IsString()
   @MaxLength(255)
   note?: string;
+
+  @ApiPropertyOptional({
+    description: 'Store location to record waste from (defaults to scoped store)',
+  })
+  @IsOptional()
+  @IsUUID()
+  locationId?: string;
 }
 
 /**
@@ -451,6 +458,13 @@ export class StartCountDto {
   @IsString()
   @MaxLength(255)
   notes?: string;
+
+  @ApiPropertyOptional({
+    description: 'Store location to count (defaults to scoped store)',
+  })
+  @IsOptional()
+  @IsUUID()
+  locationId?: string;
 }
 
 export class InventoryListQueryDto {
@@ -1488,4 +1502,137 @@ export class UpsertMaterialBalanceDto {
   @IsOptional()
   @IsUUID()
   locationId?: string;
+}
+
+export class CreatePurchaseHandoverItemDto {
+  @ApiProperty()
+  @IsUUID()
+  ingredientId: string;
+
+  @ApiProperty({ example: 10 })
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0.0001)
+  quantity: number;
+
+  @ApiPropertyOptional({ description: 'Unit entered by purchaser' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(20)
+  unit?: string;
+
+  @ApiPropertyOptional({ example: 120 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  unitCost?: number;
+}
+
+export class CreatePurchaseHandoverDto {
+  @ApiPropertyOptional({ description: 'Vendor (supplier) purchased from' })
+  @IsOptional()
+  @IsUUID()
+  vendorId?: string;
+
+  @ApiPropertyOptional({ description: 'Target store location id' })
+  @IsOptional()
+  @IsUUID()
+  locationId?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  invoiceRef?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(512)
+  receiptUrl?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(255)
+  note?: string;
+
+  @ApiProperty({ type: [CreatePurchaseHandoverItemDto] })
+  @IsArray()
+  @ArrayMinSize(1)
+  @ValidateNested({ each: true })
+  @Type(() => CreatePurchaseHandoverItemDto)
+  items: CreatePurchaseHandoverItemDto[];
+}
+
+export class RejectPurchaseHandoverDto {
+  @ApiPropertyOptional({ example: 'Items spoiled / wrong delivery' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(300)
+  reason?: string;
+}
+
+export class CreateStationSupplyRequestDto {
+  @ApiPropertyOptional({
+    description: 'Station id (required for F&B/Manager; Station Operators use their own station)',
+  })
+  @IsOptional()
+  @IsUUID()
+  stationId?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(255)
+  note?: string;
+
+  @ApiProperty({ type: [TransferLineInputDto] })
+  @IsArray()
+  @ArrayMinSize(1)
+  @ValidateNested({ each: true })
+  @Type(() => TransferLineInputDto)
+  lines: TransferLineInputDto[];
+}
+
+export class SendStationTransferDto {
+  @ApiPropertyOptional({ description: 'Destination station store location id' })
+  @IsOptional()
+  @IsUUID()
+  toLocationId?: string;
+
+  @ApiPropertyOptional({ description: 'Destination preparation station id' })
+  @IsOptional()
+  @IsUUID()
+  stationId?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(255)
+  note?: string;
+
+  @ApiProperty({ type: [TransferLineInputDto] })
+  @IsArray()
+  @ArrayMinSize(1)
+  @ValidateNested({ each: true })
+  @Type(() => TransferLineInputDto)
+  lines: TransferLineInputDto[];
+}
+
+export class SendStationRequestDto {
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(255)
+  note?: string;
+}
+
+export class RejectStationTransferDto {
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(300)
+  reason?: string;
 }

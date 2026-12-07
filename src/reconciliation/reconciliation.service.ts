@@ -639,6 +639,9 @@ export class ReconciliationService {
 
   private async requireReviewer(userId: string): Promise<AuthContextDto> {
     const context = await this.requireBranch(userId);
+    if (context.roleCode === 'FNB_MANAGER') {
+      throw new ForbiddenException('Reconciliation review is for branch managers and owners.');
+    }
     // Managers/owners review; manage Report mirrors prior REVIEWER_ROLES.
     this.casl.assertCan(
       context,

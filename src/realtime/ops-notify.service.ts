@@ -221,4 +221,54 @@ export class OpsNotifyService {
       rooms: [managerRoom(input.branchId)],
     });
   }
+
+  /**
+   * Fan-out to active storekeepers (and managers/owners if branch-scoped) in this branch.
+   */
+  async notifyStorekeepers(
+    input: Omit<OpsNotifyPayload, 'recipientMembershipId' | 'rooms'>,
+  ): Promise<void> {
+    const storekeepers = await this.prisma.tenantStaffMembership.findMany({
+      where: {
+        tenantId: input.tenantId,
+        status: 'ACTIVE',
+        roleAssignments: {
+          some: {
+            status: 'ACTIVE',
+            revokedAt: null,
+            role: { code: 'STORE_MANAGER' },
+          },
+        },
+        ...(input.branchId
+          ? {
+              branchAssignments: {
+                some: { branchId: input.branchId, status: 'ACTIVE' },
+              },
+            }
+          : {}),
+      },
+      select: { id: true },
+      take: 40,
+    });
+
+    if (storekeepers.length === 0) {
+      await this.notifyManagers(input);
+      return;
+    }
+
+    for (const sk of storekeepers) {
+      await this.notify({
+        ...input,
+        recipientMembershipId: sk.id,
+      });
+    }
+
+    if (input.branchId) {
+      this.broadcast({
+        ...input,
+        severity: 'INFO',
+        rooms: [managerRoom(input.branchId)],
+      });
+    }
+  }
 }

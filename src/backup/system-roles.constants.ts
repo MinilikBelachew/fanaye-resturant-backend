@@ -8,7 +8,9 @@ export type SystemRoleCode =
   | 'STORE_MANAGER'
   | 'RECEPTIONIST'
   | 'CHEF'
-  | 'BUTCHER';
+  | 'BUTCHER'
+  | 'FNB_MANAGER'
+  | 'PURCHASER';
 
 export const SYSTEM_ROLES: Array<{ id: number; code: SystemRoleCode; name: string }> = [
   { id: 1, code: 'OWNER_ADMIN', name: 'Owner' },
@@ -21,6 +23,8 @@ export const SYSTEM_ROLES: Array<{ id: number; code: SystemRoleCode; name: strin
   { id: 8, code: 'RECEPTIONIST', name: 'Receptionist' },
   { id: 10, code: 'CHEF', name: 'Chef' },
   { id: 11, code: 'BUTCHER', name: 'Butcher' },
+  { id: 12, code: 'FNB_MANAGER', name: 'F&B Manager' },
+  { id: 13, code: 'PURCHASER', name: 'Purchaser' },
 ];
 
 export const SYSTEM_PERMISSIONS: Array<{ code: string; domain: string }> = [
@@ -75,6 +79,10 @@ export const SYSTEM_PERMISSIONS: Array<{ code: string; domain: string }> = [
   { code: 'market_prices.read', domain: 'MANAGEMENT' },
   { code: 'inventory.manage', domain: 'MANAGEMENT' },
   { code: 'inventory.view', domain: 'INVENTORY' },
+  { code: 'inventory.count', domain: 'INVENTORY' },
+  { code: 'inventory.waste', domain: 'INVENTORY' },
+  { code: 'inventory.catalog', domain: 'INVENTORY' },
+  { code: 'inventory.purchase.submit', domain: 'INVENTORY' },
   { code: 'inventory.receive_purchase', domain: 'INVENTORY' },
   { code: 'inventory.transfer.send', domain: 'INVENTORY' },
   { code: 'inventory.transfer.receive', domain: 'INVENTORY' },
@@ -147,6 +155,10 @@ export const SYSTEM_ROLE_PERMISSIONS: Record<SystemRoleCode, string[] | '*'> = {
     'site.manage',
     'inventory.manage',
     'inventory.view',
+    'inventory.count',
+    'inventory.waste',
+    'inventory.catalog',
+    'inventory.purchase.submit',
     'inventory.receive_purchase',
     'inventory.transfer.receive',
     'inventory.supply.request',
@@ -258,6 +270,8 @@ export const SYSTEM_ROLE_PERMISSIONS: Record<SystemRoleCode, string[] | '*'> = {
   STORE_MANAGER: [
     'inventory.view',
     'inventory.manage',
+    'inventory.catalog',
+    'inventory.purchase.submit',
     'inventory.receive_purchase',
     'inventory.transfer.send',
     'inventory.transfer.receive',
@@ -268,5 +282,45 @@ export const SYSTEM_ROLE_PERMISSIONS: Record<SystemRoleCode, string[] | '*'> = {
   ],
   CHEF: ['station.read'],
   BUTCHER: ['waiter_menu.read'],
+  FNB_MANAGER: [
+    'table.start_session',
+    'table.view_assigned',
+    'table.view_all',
+    'table.reassign',
+    'table.close_paid',
+    'floor.manage',
+    'order.create',
+    'order.confirm',
+    'order.change_eligible',
+    'order.cancel_eligible',
+    'order.request_protected_cancel',
+    'order.serve',
+    'order.send_kitchen',
+    'order.update',
+    'waiter_menu.read',
+    'station.acknowledge',
+    'station.start_preparation',
+    'station.mark_ready',
+    'station.report_cannot_prepare',
+    'station.operate',
+    'station.read',
+    'station.manage',
+    'menu.manage',
+    'catalog.manage',
+    'qr_menu.manage',
+    'approval.manage',
+    'report.manage',
+    'waiter_performance.manage',
+    'inventory.view',
+    'inventory.count',
+    'inventory.waste',
+    'inventory.catalog',
+    'inventory.material.read',
+  ],
+  PURCHASER: [
+    'inventory.view',
+    'inventory.catalog',
+    'inventory.purchase.submit',
+  ],
 };
 

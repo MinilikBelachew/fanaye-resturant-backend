@@ -73,6 +73,7 @@ export class TransferPaymentDto {
       'awash',
       'siinqee',
       'kaafiebirr',
+      'other',
     ],
     description: 'Bank/wallet for Verify.ET. Defaults from transferChannel.',
   })
@@ -87,6 +88,7 @@ export class TransferPaymentDto {
     'awash',
     'siinqee',
     'kaafiebirr',
+    'other',
   ])
   bankProvider?:
     | 'cbe'
@@ -97,7 +99,8 @@ export class TransferPaymentDto {
     | 'dashen'
     | 'awash'
     | 'siinqee'
-    | 'kaafiebirr';
+    | 'kaafiebirr'
+    | 'other';
 
   @ApiPropertyOptional({
     description: 'Required for Bank of Abyssinia (5 digits) and legacy CBE FT.',

@@ -33,6 +33,7 @@ import { IdentityContextService } from '../identity/identity-context.service';
 import { AuthIdentifierLoginDto } from './dto/auth-identifier-login.dto';
 import { AuthPinLoginDto } from './dto/auth-pin-login.dto';
 import { AuthMeResponseDto } from './dto/auth-me-response.dto';
+import { CaslService } from '../casl/casl.service';
 
 @Injectable()
 export class AuthService {
@@ -43,6 +44,7 @@ export class AuthService {
     private readonly mailService: MailService,
     private readonly configService: ConfigService<AllConfigType>,
     private readonly identityContextService: IdentityContextService,
+    private readonly caslService: CaslService,
   ) {}
 
   async validateLogin(
@@ -493,6 +495,17 @@ export class AuthService {
       context.tenantId ?? undefined,
     );
     return { user, context };
+  }
+
+  async getAbility(userJwtPayload: JwtPayloadType) {
+    const { context } = await this.me(userJwtPayload);
+    const ability = this.caslService.abilityFor(context);
+    return {
+      data: {
+        roleCode: context.roleCode,
+        rules: ability.rules,
+      },
+    };
   }
 
   async update(

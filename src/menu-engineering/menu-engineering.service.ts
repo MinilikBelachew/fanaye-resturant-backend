@@ -29,7 +29,7 @@ import {
 } from './dto/menu-engineering.dto';
 
 /** Roles allowed to read menu engineering analytics. */
-const MENU_ENGINEERING_ROLES = ['OWNER_ADMIN', 'MANAGER', PLATFORM_ROLE_CODE];
+const MENU_ENGINEERING_ROLES = ['OWNER_ADMIN', 'MANAGER', 'FNB_MANAGER', PLATFORM_ROLE_CODE];
 
 /** Order item states that should not count as a sale. */
 const NON_SALE_STATES = ['CANCELLED', 'CANNOT_PREPARE'];

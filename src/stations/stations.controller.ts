@@ -34,6 +34,10 @@ import {
   StationDetailResponseDto,
   StationHistoryResponseDto,
 } from './dto/station-detail.dto';
+import {
+  AssignStationDirectWaiterDto,
+  CreateStationDirectOrderDto,
+} from './dto/station-direct-order.dto';
 
 @ApiTags('Stations')
 @ApiBearerAuth()
@@ -69,6 +73,7 @@ export class StationsController {
     body: {
       branchId?: string;
       chefAssignmentEnabled?: boolean;
+      stationInventoryEnabled?: boolean;
       kitchenOrderSoundEnabled?: boolean;
       kitchenOrderSoundPreset?: string;
       cashierMayDecideBillCancellations?: boolean;
@@ -283,6 +288,58 @@ export class StationsController {
       String(request.user.id),
       stationId,
       menuItemId,
+    );
+  }
+
+  @Get(':stationId/direct-context')
+  directContext(
+    @Request() request,
+    @Param('stationId', ParseUUIDPipe) stationId: string,
+  ) {
+    return this.stationsService.getDirectOrderContext(
+      String(request.user.id),
+      stationId,
+    );
+  }
+
+  @Post(':stationId/direct-orders')
+  createDirectOrder(
+    @Request() request,
+    @Param('stationId', ParseUUIDPipe) stationId: string,
+    @Body() dto: CreateStationDirectOrderDto,
+  ) {
+    return this.stationsService.createDirectOrder(
+      String(request.user.id),
+      stationId,
+      dto,
+    );
+  }
+
+  @Post(':stationId/direct-orders/:outsideOrderId/bill')
+  ensureDirectOrderBill(
+    @Request() request,
+    @Param('stationId', ParseUUIDPipe) stationId: string,
+    @Param('outsideOrderId', ParseUUIDPipe) outsideOrderId: string,
+  ) {
+    return this.stationsService.ensureDirectOrderBill(
+      String(request.user.id),
+      stationId,
+      outsideOrderId,
+    );
+  }
+
+  @Post(':stationId/direct-orders/:outsideOrderId/assign-waiter')
+  assignDirectOrderWaiter(
+    @Request() request,
+    @Param('stationId', ParseUUIDPipe) stationId: string,
+    @Param('outsideOrderId', ParseUUIDPipe) outsideOrderId: string,
+    @Body() dto: AssignStationDirectWaiterDto,
+  ) {
+    return this.stationsService.assignDirectOrderToWaiter(
+      String(request.user.id),
+      stationId,
+      outsideOrderId,
+      dto.waiterMembershipId,
     );
   }
 }

@@ -27,6 +27,7 @@ import { CaslService } from '../casl/casl.service';
 import { PrismaService } from '../database/prisma.service';
 import { IdentityContextService } from '../identity/identity-context.service';
 import { AuthContextDto } from '../identity/dto/auth-context.dto';
+import { SYSTEM_ROLE_PERMISSIONS } from '../backup/system-roles.constants';
 import {
   CreateAdminStaffDto,
   CreateShiftDefinitionDto,
@@ -56,13 +57,17 @@ const ROLE_LABELS: Record<string, string> = {
   STATION_OPERATOR: 'Station operator',
   DISPATCHER: 'Dispatcher',
   STORE_MANAGER: 'Store manager',
+  FNB_MANAGER: 'F&B Manager',
   CHEF: 'Chef',
   BUTCHER: 'Butcher',
+  PURCHASER: 'Purchaser',
 };
 
 const UI_ROLE_TO_CODE: Record<string, string> = {
   waiter: 'WAITER',
   manager: 'MANAGER',
+  fnb_manager: 'FNB_MANAGER',
+  fnbManager: 'FNB_MANAGER',
   cashier: 'CASHIER',
   owner: 'OWNER_ADMIN',
   kitchen: 'STATION_OPERATOR',
@@ -81,12 +86,15 @@ const UI_ROLE_TO_CODE: Record<string, string> = {
   STATION_OPERATOR: 'STATION_OPERATOR',
   DISPATCHER: 'DISPATCHER',
   STORE_MANAGER: 'STORE_MANAGER',
+  FNB_MANAGER: 'FNB_MANAGER',
   receptionist: 'RECEPTIONIST',
   RECEPTIONIST: 'RECEPTIONIST',
   chef: 'CHEF',
   CHEF: 'CHEF',
   butcher: 'BUTCHER',
   BUTCHER: 'BUTCHER',
+  purchaser: 'PURCHASER',
+  PURCHASER: 'PURCHASER',
 };
 
 const UI_ROLE_TO_STATION_CODE: Record<string, string> = {
@@ -169,6 +177,13 @@ export class StaffCoverageService {
   ): Promise<AdminStaffListResponseDto> {
     const context = await this.requireAdmin(userId);
     const { branchIds, scopeAll } = await this.resolveStaffScope(context, opts);
+    const centralStoreActive =
+      scopeAll && context.tenantId
+        ? await this.isCentralWarehouseActive(context.tenantId)
+        : false;
+    const crossBranchRoles = centralStoreActive
+      ? ['OWNER_ADMIN', 'STORE_MANAGER', 'PURCHASER']
+      : ['OWNER_ADMIN'];
 
     const membershipWhere = scopeAll
       ? {
@@ -187,7 +202,7 @@ export class StaffCoverageService {
               roleAssignments: {
                 some: {
                   status: 'ACTIVE',
-                  role: { code: { in: ['OWNER_ADMIN', 'STORE_MANAGER'] } },
+                  role: { code: { in: crossBranchRoles } },
                 },
               },
             },
@@ -328,6 +343,12 @@ export class StaffCoverageService {
         create: { id: 10, code: 'CHEF', name: 'Chef' },
       });
     }
+    if (!role && roleCode === 'FNB_MANAGER') {
+      role = await this.ensureFnbManagerRole(this.prisma);
+    }
+    if (!role && roleCode === 'PURCHASER') {
+      role = await this.ensurePurchaserRole(this.prisma);
+    }
     if (!role) {
       throw new UnprocessableEntityException({
         status: 422,
@@ -388,13 +409,17 @@ export class StaffCoverageService {
         : null;
 
     let passwordHash: string;
-    if (['MANAGER', 'OWNER_ADMIN'].includes(roleCode)) {
+    if (
+      ['MANAGER', 'OWNER_ADMIN', 'FNB_MANAGER'].includes(roleCode) ||
+      (roleCode === 'STORE_MANAGER' && Boolean(dto.password?.trim()))
+    ) {
       const rawPassword = dto.password?.trim();
       if (!rawPassword) {
         throw new UnprocessableEntityException({
           status: 422,
           errors: {
-            password: 'A password is required for Manager and Owner accounts.',
+            password:
+              'A password is required for Manager, F&B Manager, and Owner accounts.',
           },
         });
       }
@@ -411,6 +436,15 @@ export class StaffCoverageService {
       await this.verifyPinUniqueInTenant(context.tenantId!, rawPin);
       passwordHash = await bcrypt.hash(rawPin.slice(0, 72), 10);
     }
+
+    const centralStoreActive =
+      roleCode === 'STORE_MANAGER' || roleCode === 'PURCHASER'
+        ? await this.isCentralWarehouseActive(context.tenantId!)
+        : false;
+    const isCrossBranchPurchaser =
+      roleCode === 'PURCHASER' &&
+      centralStoreActive &&
+      context.roleCode === 'OWNER_ADMIN';
 
     const plannedDayShifts =
       dto.dayShifts !== undefined
@@ -452,7 +486,11 @@ export class StaffCoverageService {
         },
       });
 
-      if (roleCode === 'STORE_MANAGER' || roleCode === 'DRIVER') {
+      if (
+        roleCode === 'DRIVER' ||
+        (roleCode === 'STORE_MANAGER' && centralStoreActive) ||
+        isCrossBranchPurchaser
+      ) {
         const allBranches = await tx.branch.findMany({
           where: { tenantId: context.tenantId!, status: 'ACTIVE' },
           select: { id: true },
@@ -494,8 +532,9 @@ export class StaffCoverageService {
           roleId: role.id,
           branchId:
             roleCode === 'OWNER_ADMIN' ||
-            roleCode === 'STORE_MANAGER' ||
-            roleCode === 'DRIVER'
+            roleCode === 'DRIVER' ||
+            (roleCode === 'STORE_MANAGER' && centralStoreActive) ||
+            isCrossBranchPurchaser
               ? null
               : targetBranchId,
           status: 'ACTIVE',
@@ -881,7 +920,10 @@ export class StaffCoverageService {
         });
       }
 
-      if (['MANAGER', 'OWNER_ADMIN'].includes(nextRoleCode)) {
+      if (
+        ['MANAGER', 'OWNER_ADMIN', 'FNB_MANAGER'].includes(nextRoleCode) ||
+        (nextRoleCode === 'STORE_MANAGER' && Boolean(dto.password?.trim()))
+      ) {
         if (dto.password?.trim()) {
           const strongErr = validateStrongPassword(dto.password.trim());
           if (strongErr) {
@@ -944,6 +986,12 @@ export class StaffCoverageService {
             update: {},
             create: { id: 10, code: 'CHEF', name: 'Chef' },
           });
+        }
+        if (!role && nextRoleCode === 'FNB_MANAGER') {
+          role = await this.ensureFnbManagerRole(tx);
+        }
+        if (!role && nextRoleCode === 'PURCHASER') {
+          role = await this.ensurePurchaserRole(tx);
         }
         if (!role) {
           throw new UnprocessableEntityException({
@@ -1422,7 +1470,10 @@ export class StaffCoverageService {
       photoId?: string | null;
       photo?: { id: string; path: string } | null;
     } | null;
-    roleAssignments: Array<{ role: { code: string; name: string } }>;
+    roleAssignments: Array<{
+      branchId?: string | null;
+      role: { code: string; name: string };
+    }>;
     branchAssignments?: Array<{
       branchId: string;
       branch?: { id: string; name: string } | null;
@@ -1465,7 +1516,9 @@ export class StaffCoverageService {
     const branchId =
       primaryBranch?.branchId ?? primaryBranch?.branch?.id ?? null;
     const branchName =
-      roleCode === 'OWNER_ADMIN' || roleCode === 'STORE_MANAGER'
+      roleCode === 'OWNER_ADMIN' ||
+      roleCode === 'STORE_MANAGER' ||
+      (roleCode === 'PURCHASER' && member.roleAssignments[0]?.branchId == null)
         ? 'All branches'
         : (primaryBranch?.branch?.name ?? null);
     const byShift = new Map<
@@ -1685,13 +1738,13 @@ export class StaffCoverageService {
     }
     if (
       membership.roleAssignments.some((ra) =>
-        ['MANAGER', 'OWNER_ADMIN'].includes(ra.role.code),
+        ['MANAGER', 'OWNER_ADMIN', 'FNB_MANAGER'].includes(ra.role.code),
       )
     ) {
       throw new UnprocessableEntityException({
         status: 422,
         errors: {
-          pin: 'PIN login is for floor staff. Managers and Owners must use password.',
+          pin: 'PIN login is for floor staff. Managers, F&B Managers, and Owners must use password.',
         },
       });
     }
@@ -2270,6 +2323,87 @@ export class StaffCoverageService {
         }
       }
     }
+  }
+
+  private async isCentralWarehouseActive(tenantId: string): Promise<boolean> {
+    const [ent, main] = await Promise.all([
+      this.prisma.tenantEntitlement.findFirst({
+        where: {
+          tenantId,
+          entitlementKey: 'TENANT_PROFILE',
+          effectiveTo: null,
+        },
+        select: { valueJson: true },
+      }),
+      this.prisma.inventoryLocation.findFirst({
+        where: {
+          tenantId,
+          type: 'MAIN_WAREHOUSE',
+          status: 'ACTIVE',
+        },
+        select: { id: true },
+      }),
+    ]);
+    if (!main) return false;
+    const val = ent?.valueJson;
+    if (val && typeof val === 'object' && !Array.isArray(val)) {
+      return (val as Record<string, unknown>).featureCentralWarehouse !== false;
+    }
+    return true;
+  }
+
+  private async ensureFnbManagerRole(db: Prisma.TransactionClient | PrismaService) {
+    const role = await db.restaurantRole.upsert({
+      where: { code: 'FNB_MANAGER' },
+      update: {},
+      create: { id: 12, code: 'FNB_MANAGER', name: 'F&B Manager' },
+    });
+    const codes = SYSTEM_ROLE_PERMISSIONS.FNB_MANAGER;
+    if (Array.isArray(codes) && codes.length > 0) {
+      const perms = await db.permission.findMany({
+        where: { code: { in: codes } },
+        select: { id: true },
+      });
+      if (perms.length > 0) {
+        await db.rolePermission.createMany({
+          data: perms.map((p) => ({
+            roleId: role.id,
+            permissionId: p.id,
+            allowed: true,
+          })),
+          skipDuplicates: true,
+        });
+      }
+    }
+    return role;
+  }
+
+  private async ensurePurchaserRole(
+    db: Prisma.TransactionClient | PrismaService,
+  ) {
+    const role = await db.restaurantRole.upsert({
+      where: { code: 'PURCHASER' },
+      update: {},
+      create: { id: 13, code: 'PURCHASER', name: 'Purchaser' },
+    });
+    const codes = SYSTEM_ROLE_PERMISSIONS.PURCHASER;
+    if (Array.isArray(codes) && codes.length > 0) {
+      const perms = await db.permission.findMany({
+        where: { code: { in: codes } },
+        select: { id: true },
+      });
+      if (perms.length > 0) {
+        await db.rolePermission.createMany({
+          data: perms.map((p) => ({
+            roleId: role.id,
+            permissionId: p.id,
+            allowed: true,
+          })),
+          skipDuplicates: true,
+        });
+      }
+    }
+    return role;
   }
 
   private assertCanAssignRole(actorRole: string, targetRole: string): void {

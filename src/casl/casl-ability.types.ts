@@ -31,7 +31,11 @@ export type AppAction =
   | 'override'
   | 'assign'
   | 'issue'
-  | 'return';
+  | 'return'
+  | 'count'
+  | 'waste'
+  | 'catalog'
+  | 'purchase';
 
 /**
  * Domain subjects. Prefer coarse subjects so migration stays readable.

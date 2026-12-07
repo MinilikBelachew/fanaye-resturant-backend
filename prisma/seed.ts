@@ -36,6 +36,7 @@ async function seedRolesAndPlans() {
     { id: 7, code: 'STORE_MANAGER', name: 'Store manager' },
     { id: 8, code: 'RECEPTIONIST', name: 'Receptionist' },
     { id: 11, code: 'BUTCHER', name: 'Butcher' },
+    { id: 12, code: 'FNB_MANAGER', name: 'F&B Manager' },
   ];
 
   for (const role of roles) {
@@ -62,7 +63,7 @@ async function seedRolesAndPlans() {
   for (const role of roles) {
     const granted = ROLE_PERMISSIONS[role.code];
     const codes =
-      granted === '*' ? PERMISSIONS.map((entry) => entry.code) : granted;
+      granted === '*' ? PERMISSIONS.map((entry) => entry.code) : (granted ?? []);
     for (const code of codes) {
       const permissionId = permissionIdByCode.get(code);
       if (!permissionId) continue;

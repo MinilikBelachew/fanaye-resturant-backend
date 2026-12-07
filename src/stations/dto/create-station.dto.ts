@@ -1,5 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
+  IsBoolean,
   IsIn,
   IsInt,
   IsOptional,
@@ -39,6 +40,11 @@ export class CreateStationDto {
   @IsOptional()
   @IsIn(STATION_WORKFLOW_MODES)
   workflowMode?: StationWorkflowMode;
+
+  @ApiPropertyOptional({ example: false })
+  @IsOptional()
+  @IsBoolean()
+  directOrderEnabled?: boolean;
 
   @ApiPropertyOptional({ example: 10 })
   @IsOptional()

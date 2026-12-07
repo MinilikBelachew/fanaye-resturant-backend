@@ -257,8 +257,9 @@ model Tenant {
   customerBiometrics         CustomerBiometricProfile[]
   customerVisits             CustomerVisitLog[]
   marketingCampaigns         MarketingCampaign[]
-  hiredTalents               TalentProfile[]          @relation("TalentHiredByTenant")
+  hiredTalents               TalentProfile[]             @relation("TalentHiredByTenant")
   talentHireRequests         TalentHireRequest[]
+  inventoryPurchaseHandovers InventoryPurchaseHandover[]
 
   @@index([status], map: "ix_tenants__status")
   @@map("tenants")
@@ -457,6 +458,7 @@ model BranchSettings {
   floorKioskViewMode                       String   @default("TABLE_GRID") @map("floor_kiosk_view_mode") @db.VarChar(24)
   chefAssignmentEnabled                    Boolean  @default(false) @map("chef_assignment_enabled")
   butcheryEnabled                          Boolean  @default(false) @map("butchery_enabled")
+  stationInventoryEnabled                  Boolean  @default(false) @map("station_inventory_enabled")
   readyOverdueMinutes                      Int      @default(3) @map("ready_overdue_minutes")
   billUnresolvedProductionPolicyOverride   String?  @map("bill_unresolved_production_policy_override") @db.VarChar(40)
   settingsVersion                          Int      @default(1) @map("settings_version")
@@ -616,8 +618,10 @@ model TenantStaffMembership {
   closedOutsideOrders        OutsideOrder[]                 @relation("OutsideOrderClosedBy")
   issuedMaterialIssues       OrderMaterialIssue[]           @relation("MaterialIssueIssuedBy")
   waiterMaterialIssues       OrderMaterialIssue[]           @relation("MaterialIssueWaiter")
-  approvedMaterialIssues     OrderMaterialIssue[]           @relation("MaterialIssueApprovedBy")
-  createdManualFinanceEntries ManualFinanceEntry[]          @relation("ManualFinanceEntryCreatedBy")
+  approvedMaterialIssues        OrderMaterialIssue[]           @relation("MaterialIssueApprovedBy")
+  createdManualFinanceEntries   ManualFinanceEntry[]           @relation("ManualFinanceEntryCreatedBy")
+  purchaseHandoversSubmitted    InventoryPurchaseHandover[]    @relation("PurchaseHandoverPurchasedBy")
+  purchaseHandoversDecided      InventoryPurchaseHandover[]    @relation("PurchaseHandoverDecidedBy")
 
   @@unique([tenantId, userId], map: "uq_tenant_staff_memberships__tenant_user")
   @@index([tenantId, status], map: "ix_tenant_staff_memberships__tenant_status")
@@ -932,6 +936,7 @@ model PreparationStation {
   status                       String   @default("ACTIVE") @db.VarChar(32)
   /// FULL_PREP | QUICK_SERVE — bar/soft drinks can mark Ready without cooking steps
   workflowMode                 String   @default("FULL_PREP") @map("workflow_mode") @db.VarChar(20)
+  directOrderEnabled           Boolean  @default(false) @map("direct_order_enabled")
   defaultDelayThresholdMinutes Int?     @map("default_delay_threshold_minutes")
   sortOrder                    Int      @default(0) @map("sort_order")
   createdAt                    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
@@ -948,6 +953,8 @@ model PreparationStation {
   fallbackTo           StationFallbackConfiguration[] @relation("StationFallbackTarget")
   dailyCloseLines      DailyCloseStationLine[]
   productionExceptions ProductionException[]
+  inventoryLocations   InventoryLocation[]
+  outsideOrders        OutsideOrder[]
 
   @@unique([branchId, code], map: "uq_preparation_stations__branch_code")
   @@index([tenantId, branchId, status], map: "ix_preparation_stations__branch_status")
@@ -2270,8 +2277,9 @@ model Vendor {
 
   tenant        Tenant                 @relation(fields: [tenantId], references: [id], onDelete: Restrict)
   branch        Branch?                @relation(fields: [branchId], references: [id], onDelete: SetNull)
-  createdBy     TenantStaffMembership? @relation("VendorCreatedBy", fields: [createdByMembershipId], references: [id], onDelete: SetNull)
-  ledgerEntries InventoryLedgerEntry[]
+  createdBy         TenantStaffMembership?      @relation("VendorCreatedBy", fields: [createdByMembershipId], references: [id], onDelete: SetNull)
+  ledgerEntries     InventoryLedgerEntry[]
+  purchaseHandovers InventoryPurchaseHandover[]
 
   @@index([tenantId, status], map: "ix_vendors__tenant_status")
   @@index([tenantId, branchId, status], map: "ix_vendors__tenant_branch_status")
@@ -2320,15 +2328,17 @@ model InventoryUnitConversion {
   @@map("inventory_unit_conversions")
 }
 
-/// Stock location: main warehouse, branch store, or shared store.
+/// Stock location: main warehouse, branch store, shared store, or station store.
 model InventoryLocation {
   id        String   @id @default(uuid()) @db.Uuid
   tenantId  String   @map("tenant_id") @db.Uuid
   /// Branch this store serves (null only for unattached MAIN if needed).
   branchId  String?  @map("branch_id") @db.Uuid
+  /// Preparation station this shelf/store belongs to (set when type = STATION_STORE).
+  stationId String?  @map("station_id") @db.Uuid
   code      String   @db.VarChar(40)
   name      String   @db.VarChar(120)
-  /// MAIN_WAREHOUSE | BRANCH_STORE | SHARED_STORE
+  /// MAIN_WAREHOUSE | BRANCH_STORE | SHARED_STORE | STATION_STORE
   type      String   @db.VarChar(40)
   isDefault Boolean  @default(false) @map("is_default")
   status    String   @default("ACTIVE") @db.VarChar(20)
@@ -2337,6 +2347,7 @@ model InventoryLocation {
 
   tenant             Tenant                     @relation(fields: [tenantId], references: [id], onDelete: Restrict)
   branch             Branch?                    @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  station            PreparationStation?        @relation(fields: [stationId], references: [id], onDelete: SetNull)
   balances           InventoryStockBalance[]
   ledgerEntries      InventoryLedgerEntry[]
   countSessions      InventoryCountSession[]
@@ -2348,10 +2359,12 @@ model InventoryLocation {
   productionBatches  InventoryProductionBatch[]
   yieldTests         InventoryYieldTest[]
   pushDropsFrom      InventoryPushDrop[]
+  purchaseHandovers  InventoryPurchaseHandover[]
 
   @@unique([tenantId, code], map: "uq_inventory_locations__tenant_code")
   @@index([tenantId, type, status], map: "ix_inventory_locations__tenant_type")
   @@index([branchId], map: "ix_inventory_locations__branch")
+  @@index([branchId, stationId], map: "ix_inventory_locations__branch_station")
   @@map("inventory_locations")
 }
 
@@ -2408,8 +2421,9 @@ model InventoryIngredient {
   transferLines      InventoryTransferLine[]
   supplyRequestLines InventorySupplyRequestLine[]
   productionOutputs  InventoryProductionBatch[]   @relation("ProductionOutput")
-  productionInputs   InventoryProductionInput[]
-  yieldTests         InventoryYieldTest[]
+  productionInputs      InventoryProductionInput[]
+  yieldTests            InventoryYieldTest[]
+  purchaseHandoverLines InventoryPurchaseHandoverLine[]
 
   @@unique([tenantId, name], map: "uq_inventory_ingredients__tenant_name")
   @@index([tenantId, status], map: "ix_inventory_ingredients__tenant_status")
@@ -2475,9 +2489,10 @@ model InventoryTransfer {
   tenantId               String    @map("tenant_id") @db.Uuid
   fromLocationId         String    @map("from_location_id") @db.Uuid
   toLocationId           String    @map("to_location_id") @db.Uuid
-  /// DRAFT | PENDING_APPROVAL | APPROVED | IN_TRANSIT | RECEIVED | REJECTED | CANCELLED
+  /// DRAFT | PENDING_APPROVAL | APPROVED | SENT | IN_TRANSIT | ARRIVED | RECEIVED | REJECTED | CANCELLED
   status                 String    @default("DRAFT") @db.VarChar(24)
   note                   String?   @db.VarChar(255)
+  rejectionReason        String?   @map("rejection_reason") @db.VarChar(300)
   supplyRequestId        String?   @unique @map("supply_request_id") @db.Uuid
   pushDropId             String?   @map("push_drop_id") @db.Uuid
   driverId               String?   @map("driver_id") @db.Uuid
@@ -2586,6 +2601,51 @@ model InventoryPushDrop {
 
   @@index([tenantId, status, createdAt], map: "ix_inventory_push_drops__tenant_status")
   @@map("inventory_push_drops")
+}
+
+/// Purchaser-submitted goods handover waiting for Storekeeper Accept / Reject.
+model InventoryPurchaseHandover {
+  id                      String    @id @default(uuid()) @db.Uuid
+  tenantId                String    @map("tenant_id") @db.Uuid
+  locationId              String    @map("location_id") @db.Uuid
+  vendorId                String?   @map("vendor_id") @db.Uuid
+  /// PENDING | ACCEPTED | REJECTED
+  status                  String    @default("PENDING") @db.VarChar(20)
+  invoiceRef              String?   @map("invoice_ref") @db.VarChar(80)
+  receiptUrl              String?   @map("receipt_url") @db.VarChar(512)
+  note                    String?   @db.VarChar(255)
+  rejectionReason         String?   @map("rejection_reason") @db.VarChar(300)
+  purchasedByMembershipId String?   @map("purchased_by_membership_id") @db.Uuid
+  decidedByMembershipId   String?   @map("decided_by_membership_id") @db.Uuid
+  createdAt               DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  decidedAt               DateTime? @map("decided_at") @db.Timestamptz(6)
+
+  tenant      Tenant                          @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  location    InventoryLocation               @relation(fields: [locationId], references: [id], onDelete: Restrict)
+  vendor      Vendor?                         @relation(fields: [vendorId], references: [id], onDelete: SetNull)
+  purchasedBy TenantStaffMembership?          @relation("PurchaseHandoverPurchasedBy", fields: [purchasedByMembershipId], references: [id], onDelete: SetNull)
+  decidedBy   TenantStaffMembership?          @relation("PurchaseHandoverDecidedBy", fields: [decidedByMembershipId], references: [id], onDelete: SetNull)
+  lines       InventoryPurchaseHandoverLine[]
+
+  @@index([tenantId, status, createdAt], map: "ix_inventory_purchase_handovers__tenant_status")
+  @@index([tenantId, locationId, status], map: "ix_inventory_purchase_handovers__location_status")
+  @@index([purchasedByMembershipId, createdAt], map: "ix_inventory_purchase_handovers__purchaser")
+  @@map("inventory_purchase_handovers")
+}
+
+model InventoryPurchaseHandoverLine {
+  id           String   @id @default(uuid()) @db.Uuid
+  handoverId   String   @map("handover_id") @db.Uuid
+  ingredientId String   @map("ingredient_id") @db.Uuid
+  quantity     Decimal  @db.Decimal(19, 4)
+  unit         String?  @db.VarChar(20)
+  unitCost     Decimal? @map("unit_cost") @db.Decimal(19, 4)
+
+  handover   InventoryPurchaseHandover @relation(fields: [handoverId], references: [id], onDelete: Cascade)
+  ingredient InventoryIngredient       @relation(fields: [ingredientId], references: [id], onDelete: Restrict)
+
+  @@index([handoverId], map: "ix_inventory_purchase_handover_lines__handover")
+  @@map("inventory_purchase_handover_lines")
 }
 
 model InventoryProductionBatch {
@@ -2781,8 +2841,9 @@ model OutsideOrder {
   id                     String    @id @default(uuid()) @db.Uuid
   tenantId               String    @map("tenant_id") @db.Uuid
   branchId               String    @map("branch_id") @db.Uuid
+  stationId              String?   @map("station_id") @db.Uuid
   businessDate           DateTime  @map("business_date") @db.Date
-  /// BUILDING | CAFE | KIOSK | OTHER
+  /// BUILDING | CAFE | KIOSK | BAR_COUNTER | OTHER
   destinationType        String    @default("OTHER") @map("destination_type") @db.VarChar(24)
   destinationName        String    @map("destination_name") @db.VarChar(180)
   destinationNote        String?   @map("destination_note") @db.Text
@@ -2803,6 +2864,7 @@ model OutsideOrder {
 
   tenant         Tenant                 @relation(fields: [tenantId], references: [id], onDelete: Restrict)
   branch         Branch                 @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  station        PreparationStation?  @relation(fields: [stationId], references: [id], onDelete: SetNull)
   createdBy      TenantStaffMembership  @relation("OutsideOrderCreatedBy", fields: [createdByMembershipId], references: [id], onDelete: Restrict)
   closedBy       TenantStaffMembership? @relation("OutsideOrderClosedBy", fields: [closedByMembershipId], references: [id], onDelete: SetNull)
   shift          ShiftSession           @relation(fields: [waiterShiftSessionId], references: [id], onDelete: Restrict)
@@ -2814,6 +2876,7 @@ model OutsideOrder {
 
   @@index([tenantId, branchId, businessDate, openedAt], map: "ix_outside_orders__branch_date")
   @@index([branchId, status], map: "ix_outside_orders__branch_status")
+  @@index([stationId, status], map: "ix_outside_orders__station_status")
   @@map("outside_orders")
 }
 

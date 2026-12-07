@@ -24,7 +24,9 @@ import {
   CreateMainLocationDto,
   CreateMaterialDto,
   CreateProductionBatchDto,
+  CreatePurchaseHandoverDto,
   CreatePushDropDto,
+  CreateStationSupplyRequestDto,
   CreateSupplyRequestDto,
   CreateSupplyRequestV2Dto,
   CreateTransferDto,
@@ -38,7 +40,11 @@ import {
   PostYieldTestDto,
   ReceiveStockBatchDto,
   ReceiveStockDto,
+  RejectPurchaseHandoverDto,
+  RejectStationTransferDto,
   RejectTransferDto,
+  SendStationRequestDto,
+  SendStationTransferDto,
   StartCountDto,
   UpdateCategoryDto,
   UpdateCountLinesDto,
@@ -104,10 +110,10 @@ export class InventoryService {
   // ─── Ingredients ───────────────────────────────────────────────────────────
 
   async listUnits(userId: string) {
-    const ctx = await this.requireInventoryAccess(userId, {
-      requireBranch: false,
-      action: 'read',
-    });
+    const ctx = await this.identity.getByUserId(userId);
+    if (!ctx.tenantId) {
+      throw new ForbiddenException('No restaurant on this account.');
+    }
     const units = await this.prisma.inventoryUnit.findMany({
       where: {
         status: 'ACTIVE',
@@ -129,10 +135,10 @@ export class InventoryService {
 
   /** Units that can be converted to the given base unit for this tenant. */
   async listCompatibleUnits(userId: string, baseUnit: string) {
-    const ctx = await this.requireInventoryAccess(userId, {
-      requireBranch: false,
-      action: 'read',
-    });
+    const ctx = await this.identity.getByUserId(userId);
+    if (!ctx.tenantId) {
+      throw new ForbiddenException('No restaurant on this account.');
+    }
     const codes = await compatibleUnitCodes(
       this.prisma,
       ctx.tenantId!,
@@ -258,10 +264,10 @@ export class InventoryService {
   // ─── Unit conversions (tenant pairs) ──────────────────────────────────────
 
   async listUnitConversions(userId: string) {
-    const ctx = await this.requireInventoryAccess(userId, {
-      requireBranch: false,
-      action: 'read',
-    });
+    const ctx = await this.identity.getByUserId(userId);
+    if (!ctx.tenantId) {
+      throw new ForbiddenException('No restaurant on this account.');
+    }
     const rows = await this.prisma.inventoryUnitConversion.findMany({
       where: { tenantId: ctx.tenantId! },
       orderBy: [{ fromUnit: 'asc' }, { toUnit: 'asc' }],
@@ -434,6 +440,7 @@ export class InventoryService {
   async listCategories(userId: string) {
     const ctx = await this.requireInventoryAccess(userId, {
       requireBranch: false,
+      action: 'read',
     });
     const rows = await this.prisma.inventoryCategory.findMany({
       where: {
@@ -477,7 +484,7 @@ export class InventoryService {
   async createCategory(userId: string, dto: CreateCategoryDto) {
     const ctx = await this.requireInventoryAccess(userId, {
       requireBranch: false,
-      action: 'manage',
+      action: 'catalog',
     });
     const name = dto.name.trim();
     const code =
@@ -536,8 +543,9 @@ export class InventoryService {
   async updateCategory(userId: string, id: string, dto: UpdateCategoryDto) {
     const ctx = await this.requireInventoryAccess(userId, {
       requireBranch: false,
-      action: 'manage',
+      action: 'catalog',
     });
+    this.assertNotPurchaserMutation(ctx, 'categories');
     const category = await this.prisma.inventoryCategory.findFirst({
       where: { id, tenantId: ctx.tenantId! },
     });
@@ -605,8 +613,9 @@ export class InventoryService {
   async deleteCategory(userId: string, id: string) {
     const ctx = await this.requireInventoryAccess(userId, {
       requireBranch: false,
-      action: 'manage',
+      action: 'catalog',
     });
+    this.assertNotPurchaserMutation(ctx, 'categories');
     const category = await this.prisma.inventoryCategory.findFirst({
       where: { id, tenantId: ctx.tenantId! },
     });
@@ -690,9 +699,14 @@ export class InventoryService {
   async getNetworkStatus(userId: string) {
     const ctx = await this.requireInventoryAccess(userId, {
       requireBranch: false,
+      action: 'read',
     });
-    const main = await this.findMainWarehouse(ctx.tenantId!);
-    const central = this.isCentralInventoryRole(ctx.roleCode);
+    const [main, featureCentralOn, central] = await Promise.all([
+      this.findMainWarehouse(ctx.tenantId!),
+      this.isCentralWarehouseFeatureEnabled(ctx.tenantId!),
+      this.hasCentralInventoryScope(ctx),
+    ]);
+    const isOwner = ctx.roleCode === 'OWNER_ADMIN';
     let locationCount = 0;
     if (central) {
       locationCount = await this.prisma.inventoryLocation.count({
@@ -709,7 +723,7 @@ export class InventoryService {
         activeLocationCount: locationCount,
         scope: central ? ('TENANT' as const) : ('BRANCH' as const),
         canManageLocations: central,
-        canEnableMain: central && !main,
+        canEnableMain: isOwner && featureCentralOn && !main,
         canDisableMain: central && Boolean(main),
         canOperateCentral: central,
       },
@@ -719,11 +733,15 @@ export class InventoryService {
   async listLocations(userId: string) {
     const ctx = await this.requireInventoryAccess(userId, {
       requireBranch: false,
+      action: 'read',
     });
-    const central = this.isCentralInventoryRole(ctx.roleCode);
-    const main = await this.findMainWarehouse(ctx.tenantId!);
+    const [central, crossBranchPurchaser, main] = await Promise.all([
+      this.hasCentralInventoryScope(ctx),
+      this.isCrossBranchPurchaser(ctx),
+      this.findMainWarehouse(ctx.tenantId!),
+    ]);
 
-    if (!central) {
+    if (!central && !crossBranchPurchaser) {
       if (!ctx.branchId) {
         return {
           data: [],
@@ -732,17 +750,55 @@ export class InventoryService {
             mode: main ? 'NETWORK' : 'SIMPLE',
             scope: 'BRANCH' as const,
             canManageLocations: false,
+            stationInventoryEnabled: false,
           },
         };
       }
+      const stationInvOn = await this.isStationInventoryEnabled(
+        ctx.branchId,
+      );
       const store = await this.ensureDefaultLocation(
         ctx.tenantId!,
         ctx.branchId,
       );
+      if (
+        (ctx.roleCode === 'MANAGER' || ctx.roleCode === 'FNB_MANAGER') &&
+        stationInvOn
+      ) {
+        await this.ensureStationLocationsForBranch(
+          ctx.tenantId!,
+          ctx.branchId,
+        );
+        const branchLocations = await this.prisma.inventoryLocation.findMany({
+          where: {
+            tenantId: ctx.tenantId!,
+            branchId: ctx.branchId,
+            type: { in: ['BRANCH_STORE', 'STATION_STORE'] },
+            status: 'ACTIVE',
+          },
+          orderBy: [{ type: 'asc' }, { name: 'asc' }],
+          include: {
+            branch: { select: { id: true, name: true, displayCode: true } },
+            station: { select: { id: true, name: true, code: true } },
+          },
+        });
+        return {
+          data: branchLocations.map((r) => this.toLocationDto(r)),
+          meta: {
+            hasMainWarehouse: Boolean(main),
+            mode: main ? 'NETWORK' : 'SIMPLE',
+            scope: 'BRANCH' as const,
+            canManageLocations: false,
+            stationInventoryEnabled: true,
+          },
+        };
+      }
+
       const row = await this.prisma.inventoryLocation.findFirst({
         where: { id: store.id },
         include: {
           branch: { select: { id: true, name: true, displayCode: true } },
+          station: { select: { id: true, name: true, code: true } },
         },
       });
       return {
@@ -752,6 +808,7 @@ export class InventoryService {
           mode: main ? 'NETWORK' : 'SIMPLE',
           scope: 'BRANCH' as const,
           canManageLocations: false,
+          stationInventoryEnabled: stationInvOn,
         },
       };
     }
@@ -761,15 +818,20 @@ export class InventoryService {
       orderBy: [{ type: 'asc' }, { name: 'asc' }],
       include: {
         branch: { select: { id: true, name: true, displayCode: true } },
+        station: { select: { id: true, name: true, code: true } },
       },
     });
+    const branchStationInvOn = ctx.branchId
+      ? await this.isStationInventoryEnabled(ctx.branchId)
+      : false;
     return {
       data: rows.map((r) => this.toLocationDto(r)),
       meta: {
         hasMainWarehouse: Boolean(main),
         mode: main ? 'NETWORK' : 'SIMPLE',
-        scope: 'TENANT' as const,
-        canManageLocations: true,
+        scope: central ? ('TENANT' as const) : ('BRANCH' as const),
+        canManageLocations: central,
+        stationInventoryEnabled: branchStationInvOn,
       },
     };
   }
@@ -784,10 +846,16 @@ export class InventoryService {
       action: 'manage',
       message: 'Only owners or store managers can enable the main warehouse.',
     });
-    this.assertCentralInventoryRole(
-      ctx,
-      'Only owners or store managers can enable the main warehouse.',
-    );
+    if (ctx.roleCode !== 'OWNER_ADMIN') {
+      throw new ForbiddenException(
+        'Only the restaurant owner can enable the main warehouse.',
+      );
+    }
+    if (!(await this.isCentralWarehouseFeatureEnabled(ctx.tenantId!))) {
+      throw new ForbiddenException(
+        'Central warehouse feature is disabled for this restaurant.',
+      );
+    }
 
     const existing = await this.findMainWarehouse(ctx.tenantId!);
     if (existing) {
@@ -868,9 +936,9 @@ export class InventoryService {
       action: 'manage',
       message: 'Only owners or store managers can turn off the main warehouse.',
     });
-    this.assertCentralInventoryRole(
+    await this.assertCentralInventoryScope(
       ctx,
-      'Only owners or store managers can turn off the main warehouse.',
+      'Only owners or central store managers can turn off the main warehouse.',
     );
 
     const main = await this.findMainWarehouse(ctx.tenantId!);
@@ -940,9 +1008,9 @@ export class InventoryService {
       action: 'manage',
       message: 'Only owners or store managers can edit stores.',
     });
-    this.assertCentralInventoryRole(
+    await this.assertCentralInventoryScope(
       ctx,
-      'Only owners or store managers can edit stores.',
+      'Only owners or central store managers can edit stores.',
     );
 
     const location = await this.prisma.inventoryLocation.findFirst({
@@ -998,10 +1066,41 @@ export class InventoryService {
     locationId: string | undefined,
     db: Prisma.TransactionClient | PrismaService = this.prisma,
   ) {
-    if (!this.isCentralInventoryRole(ctx.roleCode)) {
+    if (!(await this.hasCentralInventoryScope(ctx))) {
       if (!ctx.branchId) {
         throw new ForbiddenException('No restaurant branch on this account.');
       }
+      const stationInvOn = await this.isStationInventoryEnabled(
+        ctx.branchId,
+        db,
+      );
+      if (
+        (ctx.roleCode === 'MANAGER' || ctx.roleCode === 'FNB_MANAGER') &&
+        stationInvOn &&
+        locationId
+      ) {
+        await this.ensureStationLocationsForBranch(
+          ctx.tenantId!,
+          ctx.branchId,
+          db,
+        );
+        const loc = await db.inventoryLocation.findFirst({
+          where: {
+            id: locationId,
+            tenantId: ctx.tenantId!,
+            branchId: ctx.branchId,
+            type: { in: ['BRANCH_STORE', 'STATION_STORE'] },
+            status: 'ACTIVE',
+          },
+        });
+        if (!loc) {
+          throw new ForbiddenException(
+            'You can only manage stores in your branch.',
+          );
+        }
+        return loc;
+      }
+
       const branchStore = await this.ensureDefaultLocation(
         ctx.tenantId!,
         ctx.branchId,
@@ -1047,16 +1146,43 @@ export class InventoryService {
     return this.ensureDefaultLocation(ctx.tenantId!, ctx.branchId, db);
   }
 
-  /** Force branch managers onto their restaurant store location. */
+  /** Force branch managers onto their restaurant store (or station shelves for F&B). */
   private async resolveScopedLocationId(
     ctx: AuthContextDto,
     requestedLocationId?: string | null,
   ): Promise<string | null> {
-    if (this.isCentralInventoryRole(ctx.roleCode)) {
+    if (
+      (await this.hasCentralInventoryScope(ctx)) ||
+      (await this.isCrossBranchPurchaser(ctx))
+    ) {
       return requestedLocationId || null;
     }
     if (!ctx.branchId) {
       throw new ForbiddenException('No restaurant branch on this account.');
+    }
+    const stationInvOn = await this.isStationInventoryEnabled(ctx.branchId);
+    if (
+      (ctx.roleCode === 'MANAGER' || ctx.roleCode === 'FNB_MANAGER') &&
+      stationInvOn &&
+      requestedLocationId
+    ) {
+      await this.ensureStationLocationsForBranch(ctx.tenantId!, ctx.branchId);
+      const loc = await this.prisma.inventoryLocation.findFirst({
+        where: {
+          id: requestedLocationId,
+          tenantId: ctx.tenantId!,
+          branchId: ctx.branchId,
+          type: { in: ['BRANCH_STORE', 'STATION_STORE'] },
+          status: 'ACTIVE',
+        },
+        select: { id: true },
+      });
+      if (!loc) {
+        throw new ForbiddenException(
+          'You can only view inventory for your restaurant branch.',
+        );
+      }
+      return loc.id;
     }
     const store = await this.ensureDefaultLocation(ctx.tenantId!, ctx.branchId);
     if (requestedLocationId && requestedLocationId !== store.id) {
@@ -1084,6 +1210,7 @@ export class InventoryService {
   async listIngredients(userId: string, query: InventoryListQueryDto) {
     const ctx = await this.requireInventoryAccess(userId, {
       requireBranch: false,
+      action: 'read',
     });
     const locationId = await this.resolveScopedLocationId(
       ctx,
@@ -1122,6 +1249,7 @@ export class InventoryService {
   async createIngredient(userId: string, dto: CreateIngredientDto) {
     const ctx = await this.requireInventoryAccess(userId, {
       requireBranch: false,
+      action: 'catalog',
     });
     const name = dto.name.trim();
     const unit = await this.assertKnownUnit(ctx.tenantId!, dto.unit.trim());
@@ -1138,13 +1266,13 @@ export class InventoryService {
       );
     }
 
-    const initialQty = dto.initialQty ?? 0;
+    const initialQty =
+      ctx.roleCode === 'PURCHASER' ? 0 : (dto.initialQty ?? 0);
     const created = await this.prisma.$transaction(async (tx) => {
-      const location = await this.resolveLocationForWrite(
-        ctx,
-        dto.locationId,
-        tx,
-      );
+      const location =
+        ctx.roleCode === 'PURCHASER'
+          ? await this.resolveLocationForPurchase(ctx, dto.locationId, tx)
+          : await this.resolveLocationForWrite(ctx, dto.locationId, tx);
       const balanceBranchId =
         location.type === 'MAIN_WAREHOUSE'
           ? null
@@ -1205,7 +1333,9 @@ export class InventoryService {
   async updateIngredient(userId: string, id: string, dto: UpdateIngredientDto) {
     const ctx = await this.requireInventoryAccess(userId, {
       requireBranch: false,
+      action: 'catalog',
     });
+    this.assertNotPurchaserMutation(ctx, 'items');
     const ingredient = await this.findIngredient(ctx, id);
     if (dto.name?.trim() && dto.name.trim() !== ingredient.name) {
       const clash = await this.prisma.inventoryIngredient.findFirst({
@@ -1267,7 +1397,9 @@ export class InventoryService {
   async deleteIngredient(userId: string, id: string) {
     const ctx = await this.requireInventoryAccess(userId, {
       requireBranch: false,
+      action: 'catalog',
     });
+    this.assertNotPurchaserMutation(ctx, 'items');
     const ingredient = await this.findIngredient(ctx, id);
     const balances = await this.prisma.inventoryStockBalance.findMany({
       where: { tenantId: ctx.tenantId!, ingredientId: id },
@@ -1292,6 +1424,7 @@ export class InventoryService {
   async listBalances(userId: string, query: InventoryListQueryDto) {
     const ctx = await this.requireInventoryAccess(userId, {
       requireBranch: false,
+      action: 'read',
     });
     const { page, limit, skip } = this.pageOf(query);
     const lowStock = query.lowStock === 'true' || query.lowStock === '1';
@@ -1384,6 +1517,8 @@ export class InventoryService {
   async receive(userId: string, dto: ReceiveStockDto) {
     const ctx = await this.requireInventoryAccess(userId, {
       requireBranch: false,
+      action: 'receive',
+      message: 'Receiving purchases requires receive or inventory management permission.',
     });
     const ingredient = await this.findIngredient(ctx, dto.ingredientId);
     let vendor: any = null;
@@ -1463,6 +1598,8 @@ export class InventoryService {
   async receiveBatch(userId: string, dto: ReceiveStockBatchDto) {
     const ctx = await this.requireInventoryAccess(userId, {
       requireBranch: false,
+      action: 'receive',
+      message: 'Receiving purchases requires receive or inventory management permission.',
     });
     if (!dto.items || dto.items.length === 0) {
       throw new BadRequestException('At least one item must be received.');
@@ -1561,8 +1698,525 @@ export class InventoryService {
     };
   }
 
+  // ─── Purchase Handovers (Purchaser → Storekeeper) ──────────────────────────
+
+  async listPurchaseHandovers(userId: string, query: InventoryListQueryDto) {
+    const ctx = await this.requireInventoryAccess(userId, {
+      requireBranch: false,
+      action: ['purchase', 'receive', 'manage', 'read'],
+      message: 'Purchase handovers require purchase or inventory permission.',
+    });
+    const { page, limit, skip } = this.pageOf(query);
+    const isPurchaser = ctx.roleCode === 'PURCHASER';
+
+    const where: Prisma.InventoryPurchaseHandoverWhereInput = {
+      tenantId: ctx.tenantId!,
+    };
+
+    if (isPurchaser) {
+      if (!ctx.staffMembershipId) {
+        return {
+          data: [],
+          meta: { page, limit, total: 0, totalPages: 1, pendingCount: 0 },
+        };
+      }
+      where.purchasedByMembershipId = ctx.staffMembershipId;
+      if (query.locationId) {
+        where.locationId = query.locationId;
+      }
+    } else {
+      const scopedLocationId = await this.resolveScopedLocationId(
+        ctx,
+        query.locationId,
+      );
+      if (scopedLocationId) {
+        where.locationId = scopedLocationId;
+      }
+    }
+
+    const pendingWhere: Prisma.InventoryPurchaseHandoverWhereInput = {
+      ...where,
+      status: 'PENDING',
+    };
+
+    if (query.status && query.status !== 'ALL') {
+      where.status = query.status.toUpperCase();
+    }
+
+    if (query.q?.trim()) {
+      const q = query.q.trim();
+      where.OR = [
+        { invoiceRef: { contains: q, mode: 'insensitive' } },
+        { note: { contains: q, mode: 'insensitive' } },
+        { vendor: { name: { contains: q, mode: 'insensitive' } } },
+        {
+          lines: {
+            some: {
+              ingredient: { name: { contains: q, mode: 'insensitive' } },
+            },
+          },
+        },
+      ];
+    }
+
+    const [total, pendingCount, rows] = await Promise.all([
+      this.prisma.inventoryPurchaseHandover.count({ where }),
+      this.prisma.inventoryPurchaseHandover.count({ where: pendingWhere }),
+      this.prisma.inventoryPurchaseHandover.findMany({
+        where,
+        include: {
+          location: {
+            select: {
+              id: true,
+              name: true,
+              code: true,
+              type: true,
+              branchId: true,
+              branch: { select: { id: true, name: true, displayCode: true } },
+            },
+          },
+          vendor: {
+            select: { id: true, name: true, type: true, phone: true },
+          },
+          purchasedBy: {
+            select: { id: true, employeeDisplayName: true },
+          },
+          decidedBy: {
+            select: { id: true, employeeDisplayName: true },
+          },
+          lines: {
+            include: {
+              ingredient: {
+                select: {
+                  id: true,
+                  name: true,
+                  unit: true,
+                  imageUrl: true,
+                  itemKind: true,
+                },
+              },
+            },
+          },
+        },
+        orderBy: [{ createdAt: 'desc' }],
+        skip,
+        take: limit,
+      }),
+    ]);
+
+    return {
+      data: rows.map((row) => this.toPurchaseHandoverDto(row)),
+      meta: {
+        page,
+        limit,
+        total,
+        totalPages: Math.ceil(total / limit) || 1,
+        pendingCount,
+      },
+    };
+  }
+
+  async createPurchaseHandover(
+    userId: string,
+    dto: CreatePurchaseHandoverDto,
+  ) {
+    const ctx = await this.requireInventoryAccess(userId, {
+      requireBranch: false,
+      action: ['purchase', 'receive', 'manage'],
+      message: 'Submitting a purchase requires purchase permission.',
+    });
+
+    if (!dto.items || dto.items.length === 0) {
+      throw new BadRequestException('At least one purchased item is required.');
+    }
+
+    let vendor: { id: string; name: string } | null = null;
+    if (dto.vendorId) {
+      const found = await this.prisma.vendor.findFirst({
+        where: {
+          id: dto.vendorId,
+          tenantId: ctx.tenantId!,
+          status: 'ACTIVE',
+        },
+        select: { id: true, name: true },
+      });
+      if (!found) {
+        throw new BadRequestException('Vendor not found or inactive.');
+      }
+      vendor = found;
+    }
+
+    const preparedLines: {
+      ingredientId: string;
+      quantity: Prisma.Decimal;
+      unit: string | null;
+      unitCost: Prisma.Decimal | null;
+    }[] = [];
+
+    for (const item of dto.items) {
+      const ingredient = await this.findIngredient(ctx, item.ingredientId);
+      const unitTrimmed = item.unit?.trim() || null;
+      await toBaseQty(
+        this.prisma,
+        ctx.tenantId!,
+        item.quantity,
+        unitTrimmed ?? undefined,
+        ingredient.unit,
+        ingredient.name,
+      );
+      preparedLines.push({
+        ingredientId: ingredient.id,
+        quantity: dec(item.quantity),
+        unit: unitTrimmed,
+        unitCost: item.unitCost !== undefined ? dec(item.unitCost) : null,
+      });
+    }
+
+    const created = await this.prisma.$transaction(async (tx) => {
+      const location = await this.resolveLocationForPurchase(
+        ctx,
+        dto.locationId,
+        tx,
+      );
+      return tx.inventoryPurchaseHandover.create({
+        data: {
+          tenantId: ctx.tenantId!,
+          locationId: location.id,
+          vendorId: vendor?.id ?? null,
+          status: 'PENDING',
+          invoiceRef: dto.invoiceRef?.trim() || null,
+          receiptUrl: dto.receiptUrl?.trim() || null,
+          note: dto.note?.trim() || null,
+          purchasedByMembershipId: ctx.staffMembershipId ?? null,
+          lines: {
+            create: preparedLines,
+          },
+        },
+        include: {
+          location: {
+            select: {
+              id: true,
+              name: true,
+              code: true,
+              type: true,
+              branchId: true,
+              branch: { select: { id: true, name: true, displayCode: true } },
+            },
+          },
+          vendor: {
+            select: { id: true, name: true, type: true, phone: true },
+          },
+          purchasedBy: {
+            select: { id: true, employeeDisplayName: true },
+          },
+          decidedBy: {
+            select: { id: true, employeeDisplayName: true },
+          },
+          lines: {
+            include: {
+              ingredient: {
+                select: {
+                  id: true,
+                  name: true,
+                  unit: true,
+                  imageUrl: true,
+                  itemKind: true,
+                },
+              },
+            },
+          },
+        },
+      });
+    });
+
+    const handoverBranchId = created.location.branchId ?? ctx.branchId ?? '';
+    this.emitInventoryEvent(
+      ctx.tenantId!,
+      created.location.branchId ?? ctx.branchId,
+      OpsEventType.INVENTORY_PURCHASE_HANDOVER_CREATED,
+      `New purchase handover for ${created.location.name}`,
+      vendor
+        ? `From ${vendor.name} (${preparedLines.length} items)`
+        : `${preparedLines.length} items`,
+      { handoverId: created.id, locationId: created.locationId },
+    );
+    try {
+      await this.opsNotify.notifyStorekeepers({
+        type: OpsEventType.INVENTORY_PURCHASE_HANDOVER_CREATED,
+        tenantId: ctx.tenantId!,
+        branchId: handoverBranchId,
+        severity: 'ATTENTION',
+        relatedEntityType: 'PurchaseHandover',
+        relatedEntityId: created.id,
+        title: `New purchase handover for ${created.location.name}`,
+        body: vendor
+          ? `From ${vendor.name} (${preparedLines.length} items)`
+          : `${preparedLines.length} items`,
+        payload: { handoverId: created.id, locationId: created.locationId },
+      });
+    } catch {
+      // Notification failure must not block purchase submission
+    }
+
+    return { data: this.toPurchaseHandoverDto(created) };
+  }
+
+  async acceptPurchaseHandover(userId: string, handoverId: string) {
+    const ctx = await this.requireInventoryAccess(userId, {
+      requireBranch: false,
+      action: ['receive', 'manage'],
+      message: 'Only storekeepers or managers can accept purchase handovers.',
+    });
+
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const handover = await tx.inventoryPurchaseHandover.findFirst({
+        where: { id: handoverId, tenantId: ctx.tenantId! },
+        include: {
+          location: true,
+          purchasedBy: { select: { id: true, employeeDisplayName: true } },
+          lines: {
+            include: {
+              ingredient: true,
+            },
+          },
+        },
+      });
+      if (!handover) {
+        throw new NotFoundException('Purchase handover not found.');
+      }
+      if (handover.status !== 'PENDING') {
+        throw new ConflictException(
+          `This handover has already been ${handover.status.toLowerCase()}.`,
+        );
+      }
+
+      if (!(await this.hasCentralInventoryScope(ctx))) {
+        const store = await this.ensureDefaultLocation(
+          ctx.tenantId!,
+          ctx.branchId!,
+          tx,
+        );
+        if (handover.locationId !== store.id) {
+          throw new ForbiddenException(
+            'You can only accept handovers for your restaurant store.',
+          );
+        }
+      }
+
+      const claimed = await tx.inventoryPurchaseHandover.updateMany({
+        where: { id: handover.id, status: 'PENDING' },
+        data: {
+          status: 'ACCEPTED',
+          decidedByMembershipId: ctx.staffMembershipId ?? null,
+          decidedAt: new Date(),
+        },
+      });
+      if (claimed.count === 0) {
+        throw new ConflictException('Handover was already processed.');
+      }
+
+      const balanceBranchId =
+        handover.location.type === 'MAIN_WAREHOUSE'
+          ? null
+          : (handover.location.branchId ?? ctx.branchId ?? null);
+      const purchaserLabel = handover.purchasedBy?.employeeDisplayName
+        ? `Purchaser: ${handover.purchasedBy.employeeDisplayName}`
+        : null;
+
+      for (const line of handover.lines) {
+        const lineQty = Number(line.quantity);
+        const baseQty = dec(
+          roundQty(
+            await toBaseQty(
+              tx,
+              ctx.tenantId!,
+              lineQty,
+              line.unit ?? undefined,
+              line.ingredient.unit,
+              line.ingredient.name,
+            ),
+          ),
+        );
+        await this.applyDelta(
+          tx,
+          {
+            tenantId: ctx.tenantId!,
+            branchId: balanceBranchId,
+            locationId: handover.locationId,
+            staffMembershipId: ctx.staffMembershipId,
+          },
+          line.ingredientId,
+          baseQty,
+          {
+            entryType: 'RECEIVE',
+            unitCost:
+              line.unitCost != null ? Number(line.unitCost) : undefined,
+            vendorId: handover.vendorId ?? null,
+            note: this.withConversionNote(
+              handover.note ?? undefined,
+              lineQty,
+              line.unit ?? undefined,
+              baseQty,
+              line.ingredient.unit,
+            ),
+            supplierNote: purchaserLabel ?? undefined,
+            invoiceRef: handover.invoiceRef ?? undefined,
+          },
+        );
+        if (line.unitCost != null) {
+          await tx.inventoryIngredient.update({
+            where: { id: line.ingredientId },
+            data: { unitCost: line.unitCost },
+          });
+        }
+      }
+
+      return tx.inventoryPurchaseHandover.findUniqueOrThrow({
+        where: { id: handover.id },
+        include: {
+          location: {
+            select: {
+              id: true,
+              name: true,
+              code: true,
+              type: true,
+              branchId: true,
+              branch: { select: { id: true, name: true, displayCode: true } },
+            },
+          },
+          vendor: {
+            select: { id: true, name: true, type: true, phone: true },
+          },
+          purchasedBy: {
+            select: { id: true, employeeDisplayName: true },
+          },
+          decidedBy: {
+            select: { id: true, employeeDisplayName: true },
+          },
+          lines: {
+            include: {
+              ingredient: {
+                select: {
+                  id: true,
+                  name: true,
+                  unit: true,
+                  imageUrl: true,
+                  itemKind: true,
+                },
+              },
+            },
+          },
+        },
+      });
+    });
+
+    this.emitInventoryEvent(
+      ctx.tenantId!,
+      updated.location.branchId ?? ctx.branchId,
+      OpsEventType.INVENTORY_PURCHASE_HANDOVER_ACCEPTED,
+      `Purchase handover accepted at ${updated.location.name}`,
+      `${updated.lines.length} items added to stock`,
+      { handoverId: updated.id, locationId: updated.locationId },
+    );
+
+    return { data: this.toPurchaseHandoverDto(updated) };
+  }
+
+  async rejectPurchaseHandover(
+    userId: string,
+    handoverId: string,
+    dto: RejectPurchaseHandoverDto,
+  ) {
+    const ctx = await this.requireInventoryAccess(userId, {
+      requireBranch: false,
+      action: ['receive', 'manage'],
+      message: 'Only storekeepers or managers can reject purchase handovers.',
+    });
+
+    const handover = await this.prisma.inventoryPurchaseHandover.findFirst({
+      where: { id: handoverId, tenantId: ctx.tenantId! },
+      include: { location: true },
+    });
+    if (!handover) {
+      throw new NotFoundException('Purchase handover not found.');
+    }
+    if (handover.status !== 'PENDING') {
+      throw new ConflictException(
+        `This handover has already been ${handover.status.toLowerCase()}.`,
+      );
+    }
+
+    if (!(await this.hasCentralInventoryScope(ctx))) {
+      const store = await this.ensureDefaultLocation(ctx.tenantId!, ctx.branchId!);
+      if (handover.locationId !== store.id) {
+        throw new ForbiddenException(
+          'You can only reject handovers for your restaurant store.',
+        );
+      }
+    }
+
+    const updated = await this.prisma.inventoryPurchaseHandover.update({
+      where: { id: handover.id },
+      data: {
+        status: 'REJECTED',
+        rejectionReason: dto.reason?.trim() || null,
+        decidedByMembershipId: ctx.staffMembershipId ?? null,
+        decidedAt: new Date(),
+      },
+      include: {
+        location: {
+          select: {
+            id: true,
+            name: true,
+            code: true,
+            type: true,
+            branchId: true,
+            branch: { select: { id: true, name: true, displayCode: true } },
+          },
+        },
+        vendor: {
+          select: { id: true, name: true, type: true, phone: true },
+        },
+        purchasedBy: {
+          select: { id: true, employeeDisplayName: true },
+        },
+        decidedBy: {
+          select: { id: true, employeeDisplayName: true },
+        },
+        lines: {
+          include: {
+            ingredient: {
+              select: {
+                id: true,
+                name: true,
+                unit: true,
+                imageUrl: true,
+                itemKind: true,
+              },
+            },
+          },
+        },
+      },
+    });
+
+    this.emitInventoryEvent(
+      ctx.tenantId!,
+      updated.location.branchId ?? ctx.branchId,
+      OpsEventType.INVENTORY_PURCHASE_HANDOVER_REJECTED,
+      `Purchase handover rejected`,
+      updated.rejectionReason || `Rejected by ${ctx.displayName}`,
+      { handoverId: updated.id, locationId: updated.locationId },
+    );
+
+    return { data: this.toPurchaseHandoverDto(updated) };
+  }
+
   async waste(userId: string, dto: WasteStockDto) {
-    const ctx = await this.requireInventoryAccess(userId);
+    const ctx = await this.requireInventoryAccess(userId, {
+      action: 'waste',
+      strictAction: true,
+      message: 'Wastage logging requires wastage permission.',
+    });
     const ingredient = await this.findIngredient(ctx, dto.ingredientId);
     const qty = dec(
       roundQty(
@@ -1576,11 +2230,13 @@ export class InventoryService {
         ),
       ),
     );
+    const location = await this.resolveLocationForWrite(ctx, dto.locationId);
     await this.applyDelta(
       this.prisma,
       {
         tenantId: ctx.tenantId!,
-        branchId: ctx.branchId!,
+        branchId: location.branchId ?? ctx.branchId ?? null,
+        locationId: location.id,
         staffMembershipId: ctx.staffMembershipId,
       },
       ingredient.id,
@@ -1601,7 +2257,7 @@ export class InventoryService {
       where: { id: ingredient.id },
       include: { balances: true },
     });
-    return { data: this.toIngredientDto(refreshed) };
+    return { data: this.toIngredientDto(refreshed, location.id) };
   }
 
   /**
@@ -1983,6 +2639,7 @@ export class InventoryService {
   async listLedger(userId: string, query: InventoryListQueryDto) {
     const ctx = await this.requireInventoryAccess(userId, {
       requireBranch: false,
+      action: 'read',
     });
     const locationId = await this.resolveScopedLocationId(
       ctx,
@@ -2226,9 +2883,9 @@ export class InventoryService {
     const from = new Date(to.getTime() - (days - 1) * 24 * 60 * 60 * 1000);
     from.setHours(0, 0, 0, 0);
 
-    // Restaurant managers see their own branch store; central roles see all branch stores.
+    // Restaurant/branch-scoped managers see their own branch store; central roles see all branch stores.
     let locationIds: string[];
-    if (this.isCentralInventoryRole(ctx.roleCode)) {
+    if (await this.hasCentralInventoryScope(ctx)) {
       const branchLocations = await this.prisma.inventoryLocation.findMany({
         where: {
           tenantId: ctx.tenantId!,
@@ -2246,7 +2903,22 @@ export class InventoryService {
         ctx.tenantId!,
         ctx.branchId,
       );
-      locationIds = [store.id];
+      if (await this.isStationInventoryEnabled(ctx.branchId)) {
+        const branchLocs = await this.prisma.inventoryLocation.findMany({
+          where: {
+            tenantId: ctx.tenantId!,
+            branchId: ctx.branchId,
+            type: { in: ['BRANCH_STORE', 'STATION_STORE'] },
+            status: 'ACTIVE',
+          },
+          select: { id: true },
+        });
+        locationIds = branchLocs.length
+          ? branchLocs.map((l) => l.id)
+          : [store.id];
+      } else {
+        locationIds = [store.id];
+      }
     }
 
     const [entries, balances, incomingTransfers, change24h, ingredients] =
@@ -2629,9 +3301,9 @@ export class InventoryService {
       requireBranch: false,
       action: 'read',
     });
-    this.assertCentralInventoryRole(
+    await this.assertCentralInventoryScope(
       ctx,
-      'Only owners or store managers can view central analytics.',
+      'Only owners or central store managers can view central analytics.',
     );
 
     const range =
@@ -3071,7 +3743,7 @@ export class InventoryService {
     if (!row) {
       throw new NotFoundException('Ledger entry not found.');
     }
-    if (!this.isCentralInventoryRole(ctx.roleCode) && ctx.branchId) {
+    if (!(await this.hasCentralInventoryScope(ctx)) && ctx.branchId) {
       const store = await this.ensureDefaultLocation(
         ctx.tenantId!,
         ctx.branchId,
@@ -3088,11 +3760,20 @@ export class InventoryService {
   // ─── Counts ────────────────────────────────────────────────────────────────
 
   async listCounts(userId: string, query: InventoryListQueryDto) {
-    const ctx = await this.requireInventoryAccess(userId);
+    const ctx = await this.requireInventoryAccess(userId, {
+      action: 'count',
+      strictAction: true,
+      message: 'Viewing stock counts requires inventory count permission.',
+    });
     const { page, limit, skip } = this.pageOf(query);
+    const locationId = await this.resolveScopedLocationId(
+      ctx,
+      query.locationId,
+    );
     const where: Prisma.InventoryCountSessionWhereInput = {
       tenantId: ctx.tenantId!,
       branchId: ctx.branchId!,
+      ...(locationId ? { locationId } : {}),
       ...(query.status ? { status: query.status } : {}),
     };
     const [total, rows] = await Promise.all([
@@ -3108,6 +3789,7 @@ export class InventoryService {
     return {
       data: rows.map((r) => ({
         id: r.id,
+        locationId: r.locationId,
         status: r.status,
         notes: r.notes,
         lineCount: r._count.lines,
@@ -3119,26 +3801,31 @@ export class InventoryService {
   }
 
   async startCount(userId: string, dto: StartCountDto) {
-    const ctx = await this.requireInventoryAccess(userId);
+    const ctx = await this.requireInventoryAccess(userId, {
+      action: 'count',
+      strictAction: true,
+      message: 'Starting stock counts requires inventory count permission.',
+    });
+    const location = await this.resolveLocationForWrite(ctx, dto.locationId);
     const open = await this.prisma.inventoryCountSession.findFirst({
       where: {
-        branchId: ctx.branchId!,
+        branchId: location.branchId ?? ctx.branchId!,
+        locationId: location.id,
         status: 'DRAFT',
       },
     });
     if (open) {
       throw new ConflictException(
-        'A draft count already exists. Finish or use that session.',
+        'A draft count already exists for this store. Finish or use that session.',
       );
     }
 
     const ingredients = await this.prisma.inventoryIngredient.findMany({
       where: {
         tenantId: ctx.tenantId!,
-        branchId: ctx.branchId!,
         status: 'ACTIVE',
       },
-      include: { balances: true },
+      include: { balances: { where: { locationId: location.id } } },
       orderBy: { name: 'asc' },
     });
 
@@ -3146,7 +3833,8 @@ export class InventoryService {
       const created = await tx.inventoryCountSession.create({
         data: {
           tenantId: ctx.tenantId!,
-          branchId: ctx.branchId!,
+          branchId: location.branchId ?? ctx.branchId!,
+          locationId: location.id,
           status: 'DRAFT',
           notes: dto.notes?.trim() || null,
           createdByMembershipId: ctx.staffMembershipId,
@@ -3159,7 +3847,7 @@ export class InventoryService {
             countSessionId: created.id,
             ingredientId: ing.id,
             bookQtySnapshot:
-              this.pickBalance(ing.balances, null)?.onHandQty ?? dec(0),
+              this.pickBalance(ing.balances, location.id)?.onHandQty ?? dec(0),
           })),
         });
       }
@@ -3170,7 +3858,11 @@ export class InventoryService {
   }
 
   async getCount(userId: string, sessionId: string) {
-    const ctx = await this.requireInventoryAccess(userId);
+    const ctx = await this.requireInventoryAccess(userId, {
+      action: 'count',
+      strictAction: true,
+      message: 'Viewing stock counts requires inventory count permission.',
+    });
     const session = await this.prisma.inventoryCountSession.findFirst({
       where: {
         id: sessionId,
@@ -3214,7 +3906,11 @@ export class InventoryService {
     sessionId: string,
     dto: UpdateCountLinesDto,
   ) {
-    const ctx = await this.requireInventoryAccess(userId);
+    const ctx = await this.requireInventoryAccess(userId, {
+      action: 'count',
+      strictAction: true,
+      message: 'Updating stock counts requires inventory count permission.',
+    });
     const session = await this.prisma.inventoryCountSession.findFirst({
       where: {
         id: sessionId,
@@ -3264,7 +3960,11 @@ export class InventoryService {
   }
 
   async postCount(userId: string, sessionId: string) {
-    const ctx = await this.requireInventoryAccess(userId);
+    const ctx = await this.requireInventoryAccess(userId, {
+      action: 'count',
+      strictAction: true,
+      message: 'Posting stock counts requires inventory count permission.',
+    });
     const session = await this.prisma.inventoryCountSession.findFirst({
       where: {
         id: sessionId,
@@ -3295,6 +3995,7 @@ export class InventoryService {
           {
             tenantId: ctx.tenantId!,
             branchId: ctx.branchId!,
+            ...(session.locationId ? { locationId: session.locationId } : {}),
             staffMembershipId: ctx.staffMembershipId,
           },
           line.ingredientId,
@@ -3349,6 +4050,31 @@ export class InventoryService {
     });
     if (recipe.length === 0) return;
 
+    let depleteLocationId: string | undefined;
+    if (await this.isStationInventoryEnabled(orderItem.branchId, tx)) {
+      const orderItemRow = await tx.orderItem.findUnique({
+        where: { id: orderItem.id },
+        select: { currentPreparationStationId: true },
+      });
+      let targetStationId = orderItemRow?.currentPreparationStationId ?? null;
+      if (!targetStationId) {
+        const menuItemRow = await tx.menuItem.findUnique({
+          where: { id: orderItem.menuItemId },
+          select: { preparationStationId: true },
+        });
+        targetStationId = menuItemRow?.preparationStationId ?? null;
+      }
+      if (targetStationId) {
+        const stationStore = await this.findStationStoreForStation(
+          orderItem.tenantId,
+          orderItem.branchId,
+          targetStationId,
+          tx,
+        );
+        depleteLocationId = stationStore?.id;
+      }
+    }
+
     for (const line of recipe) {
       // Recipe qty is editable portion (EP) in the line's typed unit.
       const typedUnit = line.unit ?? line.ingredient.unit;
@@ -3373,6 +4099,7 @@ export class InventoryService {
         {
           tenantId: orderItem.tenantId,
           branchId: orderItem.branchId,
+          ...(depleteLocationId ? { locationId: depleteLocationId } : {}),
           staffMembershipId: membershipId ?? null,
         },
         line.ingredientId,
@@ -3420,6 +4147,7 @@ export class InventoryService {
         {
           tenantId: orderItem.tenantId,
           branchId: orderItem.branchId,
+          ...(entry.locationId ? { locationId: entry.locationId } : {}),
           staffMembershipId: membershipId ?? null,
         },
         entry.ingredientId,
@@ -3457,18 +4185,17 @@ export class InventoryService {
           );
         }
         const typedUnit = l.unit ?? ingredient.unit;
+        await toBaseQty(
+          tx,
+          tenantId,
+          l.quantityPerServing,
+          typedUnit,
+          ingredient.unit,
+          ingredient.name,
+        );
         return {
           ingredientId: l.ingredientId,
-          quantityPerServing: roundQty(
-            await toBaseQty(
-              tx,
-              tenantId,
-              l.quantityPerServing,
-              typedUnit,
-              ingredient.unit,
-              ingredient.name,
-            ),
-          ),
+          quantityPerServing: roundQty(l.quantityPerServing),
           unit: typedUnit,
         };
       }),
@@ -3490,7 +4217,7 @@ export class InventoryService {
   async listTransfers(userId: string, query: InventoryListQueryDto) {
     const ctx = await this.requireInventoryAccess(userId, {
       requireBranch: false,
-      action: 'read',
+      action: ['initiate', 'receive', 'request', 'approve'],
     });
     const { page, limit, skip } = this.pageOf(query);
     const direction = (query.direction || 'all').toLowerCase();
@@ -3503,7 +4230,7 @@ export class InventoryService {
 
     if (direction === 'incoming') {
       where.status = query.status || { in: ['SENT', 'IN_TRANSIT', 'ARRIVED'] };
-      if (ctx.roleCode === 'OWNER_ADMIN' || ctx.roleCode === 'STORE_MANAGER') {
+      if (await this.hasCentralInventoryScope(ctx)) {
         where.toLocation = { type: 'BRANCH_STORE' };
       } else if (ctx.branchId) {
         where.toLocation = {
@@ -3548,9 +4275,9 @@ export class InventoryService {
       action: 'initiate',
       message: 'Not allowed to send inventory transfers.',
     });
-    this.assertCentralInventoryRole(
+    await this.assertCentralInventoryScope(
       ctx,
-      'Only owners or store managers can send from the main warehouse.',
+      'Only owners or central store managers can send from the main warehouse.',
     );
 
     const main = await this.findMainWarehouse(ctx.tenantId!);
@@ -3745,8 +4472,7 @@ export class InventoryService {
 
     const to = transfer.toLocation;
     if (
-      ctx.roleCode !== 'OWNER_ADMIN' &&
-      ctx.roleCode !== 'STORE_MANAGER' &&
+      !(await this.hasCentralInventoryScope(ctx)) &&
       to.branchId &&
       ctx.branchId &&
       to.branchId !== ctx.branchId
@@ -3894,8 +4620,7 @@ export class InventoryService {
 
     const to = transfer.toLocation;
     if (
-      ctx.roleCode !== 'OWNER_ADMIN' &&
-      ctx.roleCode !== 'STORE_MANAGER' &&
+      !(await this.hasCentralInventoryScope(ctx)) &&
       to.branchId &&
       ctx.branchId &&
       to.branchId !== ctx.branchId
@@ -4076,7 +4801,7 @@ export class InventoryService {
   async listSupplyRequests(userId: string, query: InventoryListQueryDto) {
     const ctx = await this.requireInventoryAccess(userId, {
       requireBranch: false,
-      action: 'read',
+      action: ['request', 'approve'],
     });
     const { page, limit, skip } = this.pageOf(query);
     const direction = (query.direction || 'all').toLowerCase();
@@ -4088,7 +4813,7 @@ export class InventoryService {
     };
 
     if (direction === 'pending') {
-      if (!this.isCentralInventoryRole(ctx.roleCode)) {
+      if (!(await this.hasCentralInventoryScope(ctx))) {
         where.id = '00000000-0000-0000-0000-000000000000';
       } else {
         where.status = query.status || {
@@ -4288,9 +5013,9 @@ export class InventoryService {
         'Only the restaurant owner can approve supply requests when Owner Approval is required.',
       );
     }
-    this.assertCentralInventoryRole(
+    await this.assertCentralInventoryScope(
       ctx,
-      'Only owners or store managers can approve supply requests.',
+      'Only owners or central store managers can approve supply requests.',
     );
 
     const request = await this.prisma.inventorySupplyRequest.findFirst({
@@ -4357,9 +5082,9 @@ export class InventoryService {
         'Only the restaurant owner can reject supply requests when Owner Approval is required.',
       );
     }
-    this.assertCentralInventoryRole(
+    await this.assertCentralInventoryScope(
       ctx,
-      'Only owners or store managers can reject supply requests.',
+      'Only owners or central store managers can reject supply requests.',
     );
 
     const request = await this.prisma.inventorySupplyRequest.findFirst({
@@ -4409,9 +5134,9 @@ export class InventoryService {
       action: 'initiate',
       message: 'Not allowed to prepare supply requests.',
     });
-    this.assertCentralInventoryRole(
+    await this.assertCentralInventoryScope(
       ctx,
-      'Only owners or store managers can prepare supply requests.',
+      'Only owners or central store managers can prepare supply requests.',
     );
 
     const request = await this.prisma.inventorySupplyRequest.findFirst({
@@ -4478,9 +5203,9 @@ export class InventoryService {
       action: 'initiate',
       message: 'Not allowed to dispatch supply requests.',
     });
-    this.assertCentralInventoryRole(
+    await this.assertCentralInventoryScope(
       ctx,
-      'Only owners or store managers can dispatch supply requests.',
+      'Only owners or central store managers can dispatch supply requests.',
     );
 
     const request = await this.prisma.inventorySupplyRequest.findFirst({
@@ -4735,9 +5460,9 @@ export class InventoryService {
       );
     }
     if (location.type === 'MAIN_WAREHOUSE') {
-      this.assertCentralInventoryRole(
+      await this.assertCentralInventoryScope(
         ctx,
-        'Only owners or store managers can post production at the main warehouse.',
+        'Only owners or central store managers can post production at the main warehouse.',
       );
     } else if (
       ctx.roleCode !== 'OWNER_ADMIN' &&
@@ -5148,6 +5873,43 @@ export class InventoryService {
     return ingredient;
   }
 
+  private async isCentralWarehouseFeatureEnabled(
+    tenantId: string,
+  ): Promise<boolean> {
+    const ent = await this.prisma.tenantEntitlement.findFirst({
+      where: {
+        tenantId,
+        entitlementKey: 'TENANT_PROFILE',
+        effectiveTo: null,
+      },
+      select: { valueJson: true },
+    });
+    const val = ent?.valueJson;
+    if (val && typeof val === 'object' && !Array.isArray(val)) {
+      return (val as Record<string, unknown>).featureCentralWarehouse !== false;
+    }
+    return true;
+  }
+
+  private async hasCentralInventoryScope(ctx: AuthContextDto): Promise<boolean> {
+    if (ctx.roleCode === 'OWNER_ADMIN') return true;
+    if (ctx.roleCode !== 'STORE_MANAGER' || !ctx.tenantId) return false;
+    const [featureOn, main] = await Promise.all([
+      this.isCentralWarehouseFeatureEnabled(ctx.tenantId),
+      this.findMainWarehouse(ctx.tenantId),
+    ]);
+    return featureOn && Boolean(main);
+  }
+
+  private async assertCentralInventoryScope(
+    ctx: AuthContextDto,
+    message: string,
+  ): Promise<void> {
+    if (!(await this.hasCentralInventoryScope(ctx))) {
+      throw new ForbiddenException(message);
+    }
+  }
+
   private isCentralInventoryRole(roleCode?: string | null): boolean {
     return roleCode === 'OWNER_ADMIN' || roleCode === 'STORE_MANAGER';
   }
@@ -5161,11 +5923,106 @@ export class InventoryService {
     }
   }
 
+  private async isCrossBranchPurchaser(
+    ctx: AuthContextDto,
+  ): Promise<boolean> {
+    if (
+      ctx.roleCode !== 'PURCHASER' ||
+      !ctx.tenantId ||
+      !ctx.staffMembershipId
+    ) {
+      return false;
+    }
+    const [featureOn, main, activeAssignment] = await Promise.all([
+      this.isCentralWarehouseFeatureEnabled(ctx.tenantId),
+      this.findMainWarehouse(ctx.tenantId),
+      this.prisma.staffRoleAssignment.findFirst({
+        where: {
+          staffMembershipId: ctx.staffMembershipId,
+          status: 'ACTIVE',
+          revokedAt: null,
+        },
+        select: { branchId: true },
+      }),
+    ]);
+    return featureOn && Boolean(main) && activeAssignment?.branchId === null;
+  }
+
+  private async resolveLocationForPurchase(
+    ctx: AuthContextDto,
+    locationId: string | undefined,
+    db: Prisma.TransactionClient | PrismaService = this.prisma,
+  ) {
+    const canPickAny =
+      (await this.hasCentralInventoryScope(ctx)) ||
+      (await this.isCrossBranchPurchaser(ctx));
+    if (!canPickAny) {
+      if (!ctx.branchId) {
+        throw new ForbiddenException('No restaurant branch on this account.');
+      }
+      const branchStore = await this.ensureDefaultLocation(
+        ctx.tenantId!,
+        ctx.branchId,
+        db,
+      );
+      if (locationId && locationId !== branchStore.id) {
+        throw new ForbiddenException(
+          'You can only submit purchases for your restaurant store.',
+        );
+      }
+      return branchStore;
+    }
+
+    if (locationId) {
+      const location = await db.inventoryLocation.findFirst({
+        where: {
+          id: locationId,
+          tenantId: ctx.tenantId!,
+          status: 'ACTIVE',
+        },
+      });
+      if (!location) {
+        throw new NotFoundException('Inventory location not found.');
+      }
+      return location;
+    }
+
+    const main = await db.inventoryLocation.findFirst({
+      where: {
+        tenantId: ctx.tenantId!,
+        type: 'MAIN_WAREHOUSE',
+        status: 'ACTIVE',
+      },
+    });
+    if (main) return main;
+
+    if (ctx.branchId) {
+      return this.ensureDefaultLocation(ctx.tenantId!, ctx.branchId, db);
+    }
+    const fallback = await db.inventoryLocation.findFirst({
+      where: { tenantId: ctx.tenantId!, status: 'ACTIVE' },
+      orderBy: [{ type: 'asc' }, { createdAt: 'asc' }],
+    });
+    if (!fallback) {
+      throw new BadRequestException('No active inventory store found.');
+    }
+    return fallback;
+  }
+
+  private assertNotPurchaserMutation(ctx: AuthContextDto, resource: string) {
+    if (ctx.roleCode === 'PURCHASER') {
+      throw new ForbiddenException(
+        `Purchasers can add new ${resource}, but cannot edit or delete existing ones.`,
+      );
+    }
+  }
+
   private canManageVendors(ctx: AuthContextDto): boolean {
     return (
       this.isCentralInventoryRole(ctx.roleCode) ||
       ctx.roleCode === 'BRANCH_MANAGER' ||
       ctx.roleCode === 'MANAGER' ||
+      ctx.roleCode === 'PURCHASER' ||
       this.casl.can(ctx, 'manage', 'Inventory') ||
       this.casl.can(ctx, 'receive', 'Inventory')
     );
@@ -5184,11 +6041,27 @@ export class InventoryService {
    * Inventory access for managers, owners, and store managers.
    * Branch is optional for network/main-warehouse operations.
    */
+  private permissionCodeForInventoryAction(action: AppAction): string | null {
+    switch (action) {
+      case 'count':
+        return 'inventory.count';
+      case 'waste':
+        return 'inventory.waste';
+      case 'read':
+        return 'inventory.view';
+      case 'receive':
+        return 'inventory.receive_purchase';
+      default:
+        return null;
+    }
+  }
+
   private async requireInventoryAccess(
     userId: string,
     opts?: {
       requireBranch?: boolean;
-      action?: AppAction;
+      action?: AppAction | AppAction[];
+      strictAction?: boolean;
       message?: string;
     },
   ): Promise<AuthContextDto> {
@@ -5200,11 +6073,25 @@ export class InventoryService {
     if (requireBranch && !context.branchId) {
       throw new ForbiddenException('No restaurant branch on this account.');
     }
-    const action = opts?.action ?? 'manage';
-    const allowed =
-      this.casl.can(context, action, 'Inventory') ||
-      this.casl.can(context, 'manage', 'Inventory') ||
-      this.casl.can(context, 'manage', 'all');
+    const actions = Array.isArray(opts?.action)
+      ? opts.action
+      : [opts?.action ?? 'manage'];
+    const isElevated = this.casl.can(context, 'manage', 'all');
+    let allowed: boolean;
+    if (opts?.strictAction) {
+      const perms = new Set(context.permissions ?? []);
+      allowed =
+        isElevated ||
+        actions.some((action) => {
+          const code = this.permissionCodeForInventoryAction(action);
+          return code ? perms.has(code) : false;
+        });
+    } else {
+      allowed =
+        actions.some((action) => this.casl.can(context, action, 'Inventory')) ||
+        this.casl.can(context, 'manage', 'Inventory') ||
+        isElevated;
+    }
     if (!allowed) {
       throw new ForbiddenException(
         opts?.message ??
@@ -5338,12 +6225,18 @@ export class InventoryService {
     isDefault?: boolean;
     status?: string;
     branchId: string | null;
+    stationId?: string | null;
     createdAt?: Date;
     updatedAt?: Date;
     branch?: {
       id: string;
       name: string;
       displayCode?: string | null;
+    } | null;
+    station?: {
+      id: string;
+      name: string;
+      code?: string | null;
     } | null;
   }) {
     return {
@@ -5354,6 +6247,14 @@ export class InventoryService {
       isDefault: row.isDefault ?? false,
       status: row.status ?? 'ACTIVE',
       branchId: row.branchId,
+      stationId: row.stationId ?? null,
+      station: row.station
+        ? {
+            id: row.station.id,
+            name: row.station.name,
+            code: row.station.code ?? null,
+          }
+        : null,
       branch: row.branch
         ? {
             id: row.branch.id,
@@ -5474,9 +6375,9 @@ export class InventoryService {
     const ctx = await this.requireInventoryAccess(userId, {
       requireBranch: false,
     });
-    this.assertCentralInventoryRole(
+    await this.assertCentralInventoryScope(
       ctx,
-      'Only owners or store managers can register drivers.',
+      'Only owners or central store managers can register drivers.',
     );
     const driver = await this.prisma.driver.create({
       data: {
@@ -5495,9 +6396,9 @@ export class InventoryService {
     const ctx = await this.requireInventoryAccess(userId, {
       requireBranch: false,
     });
-    this.assertCentralInventoryRole(
+    await this.assertCentralInventoryScope(
       ctx,
-      'Only owners or store managers can update drivers.',
+      'Only owners or central store managers can update drivers.',
     );
     const existing = await this.prisma.driver.findFirst({
       where: { id: driverId, tenantId: ctx.tenantId! },
@@ -5526,9 +6427,9 @@ export class InventoryService {
     const ctx = await this.requireInventoryAccess(userId, {
       requireBranch: false,
     });
-    this.assertCentralInventoryRole(
+    await this.assertCentralInventoryScope(
       ctx,
-      'Only owners or store managers can delete drivers.',
+      'Only owners or central store managers can delete drivers.',
     );
     const existing = await this.prisma.driver.findFirst({
       where: { id: driverId, tenantId: ctx.tenantId! },
@@ -5570,10 +6471,13 @@ export class InventoryService {
     });
     const { page, limit, skip } = this.pageOf(query);
 
+    const centralScope =
+      (await this.hasCentralInventoryScope(ctx)) ||
+      (await this.isCrossBranchPurchaser(ctx));
     let branchFilter: Prisma.VendorWhereInput = {};
     if (query.scope === 'CENTRAL') {
       branchFilter = { branchId: null };
-    } else if (query.branchId) {
+    } else if (query.branchId && centralScope) {
       if (query.scope === 'BRANCH_ONLY') {
         branchFilter = { branchId: query.branchId };
       } else {
@@ -5581,7 +6485,7 @@ export class InventoryService {
           OR: [{ branchId: null }, { branchId: query.branchId }],
         };
       }
-    } else if (!this.isCentralInventoryRole(ctx.roleCode) && ctx.branchId) {
+    } else if (!centralScope && ctx.branchId) {
       branchFilter = {
         OR: [{ branchId: null }, { branchId: ctx.branchId }],
       };
@@ -5626,14 +6530,20 @@ export class InventoryService {
   async createVendor(userId: string, dto: CreateVendorDto) {
     const ctx = await this.requireInventoryAccess(userId, {
       requireBranch: false,
+      action: ['manage', 'receive', 'purchase'],
     });
     this.assertVendorManageAccess(
       ctx,
-      'Only owners, store managers, or managers can register vendors.',
+      'Only owners, store managers, managers, or purchasers can register vendors.',
     );
 
+    const centralScope =
+      (await this.hasCentralInventoryScope(ctx)) ||
+      (await this.isCrossBranchPurchaser(ctx));
     let targetBranchId: string | null = null;
-    if (dto.branchId) {
+    if (!centralScope && ctx.branchId) {
+      targetBranchId = ctx.branchId;
+    } else if (dto.branchId) {
       const branch = await this.prisma.branch.findFirst({
         where: { id: dto.branchId, tenantId: ctx.tenantId! },
       });
@@ -5641,7 +6551,7 @@ export class InventoryService {
       targetBranchId = branch.id;
     } else if (dto.branchId === null) {
       targetBranchId = null;
-    } else if (!this.isCentralInventoryRole(ctx.roleCode) && ctx.branchId) {
+    } else if (!centralScope && ctx.branchId) {
       targetBranchId = ctx.branchId;
     }
 
@@ -5667,6 +6577,7 @@ export class InventoryService {
     const ctx = await this.requireInventoryAccess(userId, {
       requireBranch: false,
     });
+    this.assertNotPurchaserMutation(ctx, 'vendors');
     this.assertVendorManageAccess(
       ctx,
       'Only owners, store managers, or managers can update vendors.',
@@ -5717,6 +6628,7 @@ export class InventoryService {
     const ctx = await this.requireInventoryAccess(userId, {
       requireBranch: false,
     });
+    this.assertNotPurchaserMutation(ctx, 'vendors');
     this.assertVendorManageAccess(
       ctx,
       'Only owners, store managers, or managers can delete vendors.',
@@ -5952,6 +6864,7 @@ export class InventoryService {
   async listPushDrops(userId: string, query: InventoryListQueryDto) {
     const ctx = await this.requireInventoryAccess(userId, {
       requireBranch: false,
+      action: ['initiate', 'receive'],
     });
     const { page, limit, skip } = this.pageOf(query);
     const [rows, total] = await this.prisma.$transaction([
@@ -6005,9 +6918,9 @@ export class InventoryService {
     const ctx = await this.requireInventoryAccess(userId, {
       requireBranch: false,
     });
-    this.assertCentralInventoryRole(
+    await this.assertCentralInventoryScope(
       ctx,
-      'Only owners or store managers can create push drops.',
+      'Only owners or central store managers can create push drops.',
     );
 
     const main = await this.findMainWarehouse(ctx.tenantId!);
@@ -6456,6 +7369,1120 @@ export class InventoryService {
       createdAt: m.createdAt.toISOString(),
       updatedAt: m.updatedAt.toISOString(),
     };
+  }
+
+  private toPurchaseHandoverDto(row: {
+    id: string;
+    tenantId: string;
+    locationId: string;
+    vendorId: string | null;
+    status: string;
+    invoiceRef: string | null;
+    receiptUrl: string | null;
+    note: string | null;
+    rejectionReason: string | null;
+    createdAt: Date;
+    decidedAt: Date | null;
+    location: {
+      id: string;
+      name: string;
+      code: string;
+      type: string;
+      branchId: string | null;
+      branch: { id: string; name: string; displayCode: string | null } | null;
+    };
+    vendor: {
+      id: string;
+      name: string;
+      type: string;
+      phone: string | null;
+    } | null;
+    purchasedBy: { id: string; employeeDisplayName: string } | null;
+    decidedBy: { id: string; employeeDisplayName: string } | null;
+    lines: Array<{
+      id: string;
+      ingredientId: string;
+      quantity: Prisma.Decimal;
+      unit: string | null;
+      unitCost: Prisma.Decimal | null;
+      ingredient: {
+        id: string;
+        name: string;
+        unit: string;
+        imageUrl: string | null;
+        itemKind: string;
+      };
+    }>;
+  }) {
+    const lines = row.lines.map((line) => {
+      const qty = num(line.quantity);
+      const unitCost = line.unitCost != null ? num(line.unitCost) : null;
+      return {
+        id: line.id,
+        ingredientId: line.ingredientId,
+        ingredientName: line.ingredient.name,
+        ingredientUnit: line.ingredient.unit,
+        ingredientImageUrl: line.ingredient.imageUrl,
+        itemKind: line.ingredient.itemKind,
+        quantity: qty,
+        unit: line.unit ?? line.ingredient.unit,
+        unitCost,
+        lineTotal: unitCost != null ? roundMoney(qty * unitCost) : null,
+      };
+    });
+    const totalAmount = lines.reduce((sum, l) => sum + (l.lineTotal ?? 0), 0);
+    return {
+      id: row.id,
+      tenantId: row.tenantId,
+      locationId: row.locationId,
+      location: row.location,
+      vendorId: row.vendorId,
+      vendor: row.vendor,
+      status: row.status,
+      invoiceRef: row.invoiceRef,
+      receiptUrl: row.receiptUrl,
+      note: row.note,
+      rejectionReason: row.rejectionReason,
+      purchasedBy: row.purchasedBy
+        ? {
+            id: row.purchasedBy.id,
+            name: row.purchasedBy.employeeDisplayName,
+          }
+        : null,
+      decidedBy: row.decidedBy
+        ? {
+            id: row.decidedBy.id,
+            name: row.decidedBy.employeeDisplayName,
+          }
+        : null,
+      totalAmount: roundMoney(totalAmount),
+      lines,
+      createdAt: row.createdAt.toISOString(),
+      decidedAt: row.decidedAt ? row.decidedAt.toISOString() : null,
+    };
+  }
+
+  // ─── Station Inventory (Back Store ↔ Station Shelves) ───────────────────────
+
+  private async isStationInventoryEnabled(
+    branchId: string | null | undefined,
+    db: Prisma.TransactionClient | PrismaService = this.prisma,
+  ): Promise<boolean> {
+    if (!branchId) return false;
+    const settings = await db.branchSettings.findUnique({
+      where: { branchId },
+      select: { stationInventoryEnabled: true },
+    });
+    return settings?.stationInventoryEnabled ?? false;
+  }
+
+  private async findStationStoreForStation(
+    tenantId: string,
+    branchId: string,
+    stationId: string,
+    db: Prisma.TransactionClient | PrismaService = this.prisma,
+  ) {
+    const existing = await db.inventoryLocation.findFirst({
+      where: {
+        tenantId,
+        branchId,
+        stationId,
+        type: 'STATION_STORE',
+        status: 'ACTIVE',
+      },
+    });
+    if (existing) return existing;
+
+    const station = await db.preparationStation.findFirst({
+      where: { id: stationId, tenantId, branchId, status: 'ACTIVE' },
+      select: { id: true, name: true },
+    });
+    if (!station) return null;
+
+    const code = `ST_${station.id.replace(/-/g, '').slice(0, 14)}_${branchId.replace(/-/g, '').slice(0, 8)}`.toUpperCase();
+    return db.inventoryLocation.create({
+      data: {
+        tenantId,
+        branchId,
+        stationId: station.id,
+        code: code.slice(0, 40),
+        name: `${station.name} store`.slice(0, 120),
+        type: 'STATION_STORE',
+        isDefault: false,
+        status: 'ACTIVE',
+      },
+    });
+  }
+
+  private async ensureStationLocationsForBranch(
+    tenantId: string,
+    branchId: string,
+    db: Prisma.TransactionClient | PrismaService = this.prisma,
+  ) {
+    await this.ensureDefaultLocation(tenantId, branchId, db);
+    const stations = await db.preparationStation.findMany({
+      where: { tenantId, branchId, status: 'ACTIVE' },
+      select: { id: true, name: true },
+    });
+    for (const st of stations) {
+      await this.findStationStoreForStation(tenantId, branchId, st.id, db);
+    }
+  }
+
+  private async requireStationOrManagerContext(
+    userId: string,
+    requestedStationId?: string,
+  ): Promise<{ ctx: AuthContextDto; stationId: string }> {
+    const ctx = await this.identity.getByUserId(userId);
+    if (!ctx.tenantId || !ctx.branchId) {
+      throw new ForbiddenException('No restaurant branch on this account.');
+    }
+    const isStationOp = ctx.roleCode === 'STATION_OPERATOR';
+    const isManager =
+      ctx.roleCode === 'OWNER_ADMIN' ||
+      ctx.roleCode === 'MANAGER' ||
+      ctx.roleCode === 'FNB_MANAGER';
+
+    if (!isStationOp && !isManager) {
+      throw new ForbiddenException(
+        'Station inventory requires station operator or F&B/manager access.',
+      );
+    }
+
+    if (isStationOp) {
+      if (!ctx.stationId) {
+        throw new ForbiddenException('No station assigned to your account.');
+      }
+      if (requestedStationId && requestedStationId !== ctx.stationId) {
+        throw new ForbiddenException(
+          'You can only access your own station inventory.',
+        );
+      }
+      return { ctx, stationId: ctx.stationId };
+    }
+
+    const stationId =
+      requestedStationId ||
+      (
+        await this.prisma.preparationStation.findFirst({
+          where: {
+            tenantId: ctx.tenantId,
+            branchId: ctx.branchId,
+            status: 'ACTIVE',
+          },
+          orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
+          select: { id: true },
+        })
+      )?.id;
+    if (!stationId) {
+      throw new NotFoundException('No active station found in this branch.');
+    }
+    return { ctx, stationId };
+  }
+
+  async getMyStationStock(userId: string, requestedStationId?: string) {
+    const { ctx, stationId } = await this.requireStationOrManagerContext(
+      userId,
+      requestedStationId,
+    );
+    const stationInventoryEnabled = await this.isStationInventoryEnabled(
+      ctx.branchId,
+    );
+    const station = await this.prisma.preparationStation.findFirst({
+      where: {
+        id: stationId,
+        tenantId: ctx.tenantId!,
+        branchId: ctx.branchId!,
+      },
+      select: { id: true, name: true, code: true },
+    });
+    if (!station) {
+      throw new NotFoundException('Station not found.');
+    }
+
+    if (!stationInventoryEnabled) {
+      return {
+        data: {
+          stationInventoryEnabled: false,
+          station,
+          location: null,
+          items: [],
+          pendingRequests: [],
+          incomingTransfers: [],
+          historyTransfers: [],
+        },
+      };
+    }
+
+    const [stationStore, ingredients, stationMenuRecipes] = await Promise.all([
+      this.findStationStoreForStation(ctx.tenantId!, ctx.branchId!, station.id),
+      this.prisma.inventoryIngredient.findMany({
+        where: { tenantId: ctx.tenantId!, status: 'ACTIVE' },
+        include: {
+          category: { select: { id: true, name: true } },
+        },
+        orderBy: { name: 'asc' },
+      }),
+      this.prisma.menuItemRecipeLine.findMany({
+        where: {
+          tenantId: ctx.tenantId!,
+          menuItem: {
+            preparationStationId: station.id,
+            status: 'ACTIVE',
+          },
+        },
+        select: { ingredientId: true },
+      }),
+    ]);
+
+    if (!stationStore) {
+      throw new NotFoundException('Station store could not be initialized.');
+    }
+
+    const recipeIngredientIds = new Set(
+      stationMenuRecipes.map((r) => r.ingredientId),
+    );
+
+    const [
+      balances,
+      pendingRequests,
+      rejectedRequests,
+      incomingTransfers,
+      historyTransfers,
+    ] = await Promise.all([
+      this.prisma.inventoryStockBalance.findMany({
+        where: { locationId: stationStore.id },
+      }),
+      this.prisma.inventorySupplyRequest.findMany({
+        where: {
+          tenantId: ctx.tenantId!,
+          fromLocationId: stationStore.id,
+          status: { in: ['SUBMITTED', 'APPROVED', 'PREPARING'] },
+        },
+        include: this.supplyInclude(),
+        orderBy: { createdAt: 'desc' },
+        take: 25,
+      }),
+      this.prisma.inventorySupplyRequest.findMany({
+        where: {
+          tenantId: ctx.tenantId!,
+          fromLocationId: stationStore.id,
+          status: 'REJECTED',
+        },
+        include: this.supplyInclude(),
+        orderBy: [{ decidedAt: 'desc' }, { createdAt: 'desc' }],
+        take: 20,
+      }),
+      this.prisma.inventoryTransfer.findMany({
+        where: {
+          tenantId: ctx.tenantId!,
+          toLocationId: stationStore.id,
+          status: { in: ['SENT', 'IN_TRANSIT', 'ARRIVED'] },
+        },
+        include: this.transferInclude(),
+        orderBy: { createdAt: 'desc' },
+        take: 25,
+      }),
+      this.prisma.inventoryTransfer.findMany({
+        where: {
+          tenantId: ctx.tenantId!,
+          toLocationId: stationStore.id,
+          status: { in: ['RECEIVED', 'REJECTED', 'CANCELLED'] },
+        },
+        include: this.transferInclude(),
+        orderBy: { createdAt: 'desc' },
+        take: 20,
+      }),
+    ]);
+
+    const balByIng = new Map(
+      balances.map((b) => [b.ingredientId, num(b.onHandQty)]),
+    );
+
+    return {
+      data: {
+        stationInventoryEnabled: true,
+        station,
+        location: this.toLocationDto(stationStore),
+        items: ingredients.map((ing) => ({
+          ingredientId: ing.id,
+          name: ing.name,
+          unit: ing.unit,
+          itemKind: ing.itemKind,
+          imageUrl: ing.imageUrl,
+          categoryName: ing.category?.name ?? null,
+          onHandQty: balByIng.get(ing.id) ?? 0,
+          usedAtStation: recipeIngredientIds.has(ing.id),
+        })),
+        pendingRequests: pendingRequests.map((r) => this.toSupplyDto(r)),
+        rejectedRequests: rejectedRequests.map((r) => this.toSupplyDto(r)),
+        incomingTransfers: incomingTransfers.map((t) => this.toTransferDto(t)),
+        historyTransfers: historyTransfers.map((t) => this.toTransferDto(t)),
+      },
+    };
+  }
+
+  async createStationRequest(
+    userId: string,
+    dto: CreateStationSupplyRequestDto,
+  ) {
+    const { ctx, stationId } = await this.requireStationOrManagerContext(
+      userId,
+      dto.stationId,
+    );
+    if (!(await this.isStationInventoryEnabled(ctx.branchId))) {
+      throw new ForbiddenException(
+        'Station inventory feature is disabled in branch settings.',
+      );
+    }
+
+    const [backStore, stationStore] = await Promise.all([
+      this.ensureDefaultLocation(ctx.tenantId!, ctx.branchId!),
+      this.findStationStoreForStation(ctx.tenantId!, ctx.branchId!, stationId),
+    ]);
+    if (!stationStore) {
+      throw new NotFoundException('Station store not found.');
+    }
+
+    const baseUnitByIng = new Map<string, string>();
+    const convertedLines = await Promise.all(
+      dto.lines.map(async (l) => {
+        const ingredient = await this.prisma.inventoryIngredient.findFirst({
+          where: { id: l.ingredientId, tenantId: ctx.tenantId! },
+        });
+        if (!ingredient) {
+          throw new NotFoundException(
+            `Ingredient ${l.ingredientId} not found.`,
+          );
+        }
+        baseUnitByIng.set(l.ingredientId, ingredient.unit);
+        const quantity = roundQty(
+          await toBaseQty(
+            this.prisma,
+            ctx.tenantId!,
+            l.quantity,
+            l.unit,
+            ingredient.unit,
+            ingredient.name,
+          ),
+        );
+        return {
+          ingredientId: l.ingredientId,
+          quantity,
+          unit: ingredient.unit,
+        };
+      }),
+    );
+
+    const merged = this.mergeTransferLines(
+      convertedLines.map((l) => ({
+        ingredientId: l.ingredientId,
+        quantity: l.quantity,
+      })),
+    );
+    const unitByIng = baseUnitByIng;
+
+    const created = await this.prisma.inventorySupplyRequest.create({
+      data: {
+        tenantId: ctx.tenantId!,
+        fromLocationId: stationStore.id,
+        toLocationId: backStore.id,
+        status: 'SUBMITTED',
+        autoApprove: true,
+        note: dto.note?.trim() || null,
+        requestedByMembershipId: ctx.staffMembershipId,
+        submittedAt: new Date(),
+        lines: {
+          create: merged.map((line) => ({
+            ingredientId: line.ingredientId,
+            quantityRequested: dec(line.quantity),
+            unit: unitByIng.get(line.ingredientId) ?? null,
+          })),
+        },
+      },
+      include: this.supplyInclude(),
+    });
+
+    this.emitInventoryEvent(
+      ctx.tenantId!,
+      ctx.branchId,
+      OpsEventType.INVENTORY_SUPPLY_REQUEST_CREATED,
+      `Station request from ${stationStore.name}`,
+      `${merged.length} item(s) requested from Back Store`,
+      { supplyRequestId: created.id, locationId: stationStore.id },
+    );
+    if (ctx.branchId) {
+      try {
+        await this.opsNotify.notifyStorekeepers({
+          type: OpsEventType.INVENTORY_SUPPLY_REQUEST_CREATED,
+          tenantId: ctx.tenantId!,
+          branchId: ctx.branchId,
+          severity: 'ATTENTION',
+          relatedEntityType: 'InventorySupplyRequest',
+          relatedEntityId: created.id,
+          title: `Station request from ${stationStore.name}`,
+          body: `${merged.length} item(s) requested from Back Store`,
+          payload: {
+            supplyRequestId: created.id,
+            locationId: stationStore.id,
+            isStationRequest: true,
+          },
+        });
+      } catch {
+        // Notification failure must not block station supply request
+      }
+    }
+
+    return { data: this.toSupplyDto(created) };
+  }
+
+  async getStoreStationQueue(userId: string, locationId?: string) {
+    const ctx = await this.requireInventoryAccess(userId, {
+      requireBranch: false,
+      action: ['receive', 'manage', 'initiate', 'read'],
+    });
+    let targetBranchId = ctx.branchId;
+    if (locationId) {
+      const loc = await this.prisma.inventoryLocation.findFirst({
+        where: { id: locationId, tenantId: ctx.tenantId!, status: 'ACTIVE' },
+        select: { branchId: true },
+      });
+      if (loc?.branchId) targetBranchId = loc.branchId;
+    }
+    if (!targetBranchId) {
+      return {
+        data: {
+          stationInventoryEnabled: false,
+          backStore: null,
+          stationStores: [],
+          pendingRequests: [],
+          rejectedRequests: [],
+          sentTransfers: [],
+          backStoreBalances: {},
+        },
+      };
+    }
+
+    const stationInventoryEnabled =
+      await this.isStationInventoryEnabled(targetBranchId);
+    const backStore = await this.ensureDefaultLocation(
+      ctx.tenantId!,
+      targetBranchId,
+    );
+    if (!stationInventoryEnabled) {
+      return {
+        data: {
+          stationInventoryEnabled: false,
+          backStore: this.toLocationDto(backStore),
+          stationStores: [],
+          pendingRequests: [],
+          rejectedRequests: [],
+          sentTransfers: [],
+          backStoreBalances: {},
+        },
+      };
+    }
+
+    await this.ensureStationLocationsForBranch(ctx.tenantId!, targetBranchId);
+
+    const [
+      stationStores,
+      pendingRequests,
+      rejectedRequests,
+      sentTransfers,
+      backStoreRows,
+    ] = await Promise.all([
+      this.prisma.inventoryLocation.findMany({
+        where: {
+          tenantId: ctx.tenantId!,
+          branchId: targetBranchId,
+          type: 'STATION_STORE',
+          status: 'ACTIVE',
+        },
+        include: {
+          station: { select: { id: true, name: true, code: true } },
+          branch: { select: { id: true, name: true, displayCode: true } },
+        },
+        orderBy: [{ name: 'asc' }],
+      }),
+      this.prisma.inventorySupplyRequest.findMany({
+        where: {
+          tenantId: ctx.tenantId!,
+          toLocationId: backStore.id,
+          fromLocation: { type: 'STATION_STORE' },
+          status: { in: ['SUBMITTED', 'APPROVED', 'PREPARING'] },
+        },
+        include: this.supplyInclude(),
+        orderBy: { createdAt: 'desc' },
+        take: 50,
+      }),
+      this.prisma.inventorySupplyRequest.findMany({
+        where: {
+          tenantId: ctx.tenantId!,
+          toLocationId: backStore.id,
+          fromLocation: { type: 'STATION_STORE' },
+          status: 'REJECTED',
+        },
+        include: this.supplyInclude(),
+        orderBy: [{ decidedAt: 'desc' }, { createdAt: 'desc' }],
+        take: 20,
+      }),
+      this.prisma.inventoryTransfer.findMany({
+        where: {
+          tenantId: ctx.tenantId!,
+          fromLocationId: backStore.id,
+          toLocation: { type: 'STATION_STORE' },
+        },
+        include: this.transferInclude(),
+        orderBy: { createdAt: 'desc' },
+        take: 40,
+      }),
+      this.prisma.inventoryStockBalance.findMany({
+        where: {
+          tenantId: ctx.tenantId!,
+          locationId: backStore.id,
+        },
+        select: { ingredientId: true, onHandQty: true },
+      }),
+    ]);
+
+    const backStoreBalances: Record<string, number> = {};
+    for (const row of backStoreRows) {
+      backStoreBalances[row.ingredientId] = num(row.onHandQty);
+    }
+
+    return {
+      data: {
+        stationInventoryEnabled: true,
+        backStore: this.toLocationDto(backStore),
+        stationStores: stationStores.map((s) => this.toLocationDto(s)),
+        pendingRequests: pendingRequests.map((r) => this.toSupplyDto(r)),
+        rejectedRequests: rejectedRequests.map((r) => this.toSupplyDto(r)),
+        sentTransfers: sentTransfers.map((t) => this.toTransferDto(t)),
+        backStoreBalances,
+      },
+    };
+  }
+
+  private async issueFromBackStoreToStation(
+    ctx: AuthContextDto,
+    fromBackStoreId: string,
+    toStationStoreId: string,
+    lines: Array<{ ingredientId: string; quantity: number; unit?: string }>,
+    note?: string,
+    supplyRequestId?: string,
+  ) {
+    const convertedLines = await Promise.all(
+      lines.map(async (line) => {
+        const ingredient = await this.prisma.inventoryIngredient.findFirst({
+          where: { id: line.ingredientId, tenantId: ctx.tenantId! },
+        });
+        if (!ingredient) {
+          throw new NotFoundException(
+            `Ingredient ${line.ingredientId} not found.`,
+          );
+        }
+        const quantity = roundQty(
+          await toBaseQty(
+            this.prisma,
+            ctx.tenantId!,
+            line.quantity,
+            line.unit,
+            ingredient.unit,
+            ingredient.name,
+          ),
+        );
+        return {
+          ingredientId: line.ingredientId,
+          quantity,
+          unit: line.unit?.trim() || ingredient.unit,
+        };
+      }),
+    );
+
+    const merged = this.mergeTransferLines(
+      convertedLines.map((l) => ({
+        ingredientId: l.ingredientId,
+        quantity: l.quantity,
+      })),
+    );
+    const unitByIng = new Map<string, string | null>();
+    for (const line of merged) {
+      const units = convertedLines
+        .filter((l) => l.ingredientId === line.ingredientId)
+        .map((l) => l.unit);
+      unitByIng.set(
+        line.ingredientId,
+        units.every((u) => u === units[0]) ? units[0] : null,
+      );
+    }
+
+    const transfer = await this.prisma.$transaction(async (tx) => {
+      for (const line of merged) {
+        const ingredient = await tx.inventoryIngredient.findFirstOrThrow({
+          where: { id: line.ingredientId, tenantId: ctx.tenantId! },
+        });
+        const bal = await tx.inventoryStockBalance.findUnique({
+          where: {
+            locationId_ingredientId: {
+              locationId: fromBackStoreId,
+              ingredientId: line.ingredientId,
+            },
+          },
+        });
+        const onHand = num(bal?.onHandQty);
+        if (onHand < line.quantity) {
+          throw new BadRequestException(
+            `Not enough "${ingredient.name}" in Back Store (have ${onHand} ${ingredient.unit}, need ${line.quantity} ${ingredient.unit}).`,
+          );
+        }
+      }
+
+      const created = await tx.inventoryTransfer.create({
+        data: {
+          tenantId: ctx.tenantId!,
+          fromLocationId: fromBackStoreId,
+          toLocationId: toStationStoreId,
+          status: 'SENT',
+          note: note?.trim() || null,
+          supplyRequestId: supplyRequestId ?? null,
+          sentByMembershipId: ctx.staffMembershipId,
+          sentAt: new Date(),
+          lines: {
+            create: merged.map((line) => ({
+              ingredientId: line.ingredientId,
+              quantitySent: dec(line.quantity),
+              unitSent: unitByIng.get(line.ingredientId) ?? null,
+            })),
+          },
+        },
+        include: this.transferInclude(),
+      });
+
+      for (const line of merged) {
+        await this.applyDelta(
+          tx,
+          {
+            tenantId: ctx.tenantId!,
+            branchId: created.fromLocation.branchId,
+            locationId: fromBackStoreId,
+            staffMembershipId: ctx.staffMembershipId,
+          },
+          line.ingredientId,
+          dec(line.quantity).negated(),
+          {
+            entryType: 'TRANSFER_OUT',
+            note: `Sent ${created.id.slice(0, 8)} → ${created.toLocation.name}`,
+          },
+        );
+      }
+
+      if (supplyRequestId) {
+        await tx.inventorySupplyRequest.update({
+          where: { id: supplyRequestId },
+          data: {
+            status: 'FULFILLED',
+            decidedByMembershipId: ctx.staffMembershipId,
+            decidedAt: new Date(),
+            ...(note?.trim() ? { decisionNote: note.trim() } : {}),
+          },
+        });
+      }
+
+      return created;
+    });
+
+    this.emitInventoryEvent(
+      ctx.tenantId!,
+      transfer.toLocation.branchId,
+      OpsEventType.INVENTORY_TRANSFER_SENT,
+      `Stock sent to ${transfer.toLocation.name}`,
+      `${transfer.lines.length} item(s) waiting for station acceptance`,
+      { transferId: transfer.id, toLocationId: transfer.toLocationId },
+    );
+
+    return transfer;
+  }
+
+  async sendStationRequest(
+    userId: string,
+    requestId: string,
+    dto: SendStationRequestDto,
+  ) {
+    const ctx = await this.requireInventoryAccess(userId, {
+      requireBranch: false,
+      action: ['receive', 'manage', 'initiate'],
+      message: 'Only storekeepers or managers can send stock to stations.',
+    });
+    const request = await this.prisma.inventorySupplyRequest.findFirst({
+      where: { id: requestId, tenantId: ctx.tenantId! },
+      include: this.supplyInclude(),
+    });
+    if (!request) {
+      throw new NotFoundException('Station request not found.');
+    }
+    if (
+      request.fromLocation.type !== 'STATION_STORE' ||
+      request.toLocation.type !== 'BRANCH_STORE'
+    ) {
+      throw new BadRequestException('Not an internal station supply request.');
+    }
+    if (
+      !(await this.hasCentralInventoryScope(ctx)) &&
+      request.toLocation.branchId !== ctx.branchId
+    ) {
+      throw new ForbiddenException(
+        'You can only fulfill station requests for your branch store.',
+      );
+    }
+    if (!['SUBMITTED', 'APPROVED', 'PREPARING'].includes(request.status)) {
+      throw new BadRequestException(
+        `Request already ${request.status.toLowerCase()}.`,
+      );
+    }
+
+    const transfer = await this.issueFromBackStoreToStation(
+      ctx,
+      request.toLocationId,
+      request.fromLocationId,
+      request.lines.map((l) => ({
+        ingredientId: l.ingredientId,
+        quantity: num(l.quantityRequested),
+      })),
+      dto.note?.trim() || request.note || undefined,
+      request.id,
+    );
+
+    return { data: this.toTransferDto(transfer) };
+  }
+
+  async rejectStationRequest(
+    userId: string,
+    requestId: string,
+    dto: RejectStationTransferDto,
+  ) {
+    const ctx = await this.requireInventoryAccess(userId, {
+      requireBranch: false,
+      action: ['receive', 'manage', 'initiate'],
+      message: 'Only storekeepers or managers can reject station requests.',
+    });
+    const request = await this.prisma.inventorySupplyRequest.findFirst({
+      where: { id: requestId, tenantId: ctx.tenantId! },
+      include: this.supplyInclude(),
+    });
+    if (!request) {
+      throw new NotFoundException('Station request not found.');
+    }
+    if (
+      request.fromLocation.type !== 'STATION_STORE' ||
+      request.toLocation.type !== 'BRANCH_STORE'
+    ) {
+      throw new BadRequestException('Not an internal station supply request.');
+    }
+    if (
+      !(await this.hasCentralInventoryScope(ctx)) &&
+      request.toLocation.branchId !== ctx.branchId
+    ) {
+      throw new ForbiddenException(
+        'You can only reject station requests for your branch store.',
+      );
+    }
+    if (!['SUBMITTED', 'APPROVED', 'PREPARING'].includes(request.status)) {
+      throw new BadRequestException(
+        `Request already ${request.status.toLowerCase()}.`,
+      );
+    }
+
+    const updated = await this.prisma.inventorySupplyRequest.update({
+      where: { id: request.id },
+      data: {
+        status: 'REJECTED',
+        decidedByMembershipId: ctx.staffMembershipId,
+        decidedAt: new Date(),
+        decisionNote: dto.reason?.trim() || null,
+      },
+      include: this.supplyInclude(),
+    });
+
+    this.emitInventoryEvent(
+      ctx.tenantId!,
+      request.fromLocation.branchId ?? ctx.branchId,
+      OpsEventType.INVENTORY_SUPPLY_REQUEST_REJECTED,
+      `Request rejected for ${request.fromLocation.name}`,
+      dto.reason?.trim() || 'Rejected by Storekeeper',
+      {
+        supplyRequestId: request.id,
+        fromLocationId: request.fromLocationId,
+      },
+    );
+
+    return { data: this.toSupplyDto(updated) };
+  }
+
+  async sendToStationStore(userId: string, dto: SendStationTransferDto) {
+    const ctx = await this.requireInventoryAccess(userId, {
+      requireBranch: false,
+      action: ['receive', 'manage', 'initiate'],
+      message: 'Only storekeepers or managers can send stock to stations.',
+    });
+
+    let destination: Awaited<
+      ReturnType<typeof this.findStationStoreForStation>
+    > = null;
+    if (dto.toLocationId) {
+      destination = await this.prisma.inventoryLocation.findFirst({
+        where: {
+          id: dto.toLocationId,
+          tenantId: ctx.tenantId!,
+          type: 'STATION_STORE',
+          status: 'ACTIVE',
+        },
+      });
+    } else if (dto.stationId && ctx.branchId) {
+      destination = await this.findStationStoreForStation(
+        ctx.tenantId!,
+        ctx.branchId,
+        dto.stationId,
+      );
+    }
+    if (!destination || !destination.branchId) {
+      throw new NotFoundException('Target station store not found.');
+    }
+    if (
+      !(await this.hasCentralInventoryScope(ctx)) &&
+      destination.branchId !== ctx.branchId
+    ) {
+      throw new ForbiddenException(
+        'You can only send stock to stations in your branch.',
+      );
+    }
+    if (!(await this.isStationInventoryEnabled(destination.branchId))) {
+      throw new ForbiddenException(
+        'Station inventory feature is disabled in branch settings.',
+      );
+    }
+
+    const backStore = await this.ensureDefaultLocation(
+      ctx.tenantId!,
+      destination.branchId,
+    );
+    const transfer = await this.issueFromBackStoreToStation(
+      ctx,
+      backStore.id,
+      destination.id,
+      dto.lines,
+      dto.note,
+    );
+    return { data: this.toTransferDto(transfer) };
+  }
+
+  async acceptStationTransfer(userId: string, transferId: string) {
+    const ctx = await this.identity.getByUserId(userId);
+    if (!ctx.tenantId || !ctx.branchId) {
+      throw new ForbiddenException('No restaurant branch on this account.');
+    }
+    const transfer = await this.prisma.inventoryTransfer.findFirst({
+      where: { id: transferId, tenantId: ctx.tenantId },
+      include: this.transferInclude(),
+    });
+    if (!transfer) {
+      throw new NotFoundException('Station transfer not found.');
+    }
+    if (transfer.toLocation.type !== 'STATION_STORE') {
+      throw new BadRequestException('Not a station transfer.');
+    }
+    if (transfer.toLocation.branchId !== ctx.branchId) {
+      throw new ForbiddenException('Transfer belongs to another branch.');
+    }
+
+    const isStationOp = ctx.roleCode === 'STATION_OPERATOR';
+    const isManager =
+      ctx.roleCode === 'OWNER_ADMIN' ||
+      ctx.roleCode === 'MANAGER' ||
+      ctx.roleCode === 'FNB_MANAGER';
+    if (!isStationOp && !isManager) {
+      throw new ForbiddenException(
+        'Only the receiving station operator or F&B/manager can accept.',
+      );
+    }
+    if (isStationOp) {
+      const destStationId = (
+        await this.prisma.inventoryLocation.findUnique({
+          where: { id: transfer.toLocationId },
+          select: { stationId: true },
+        })
+      )?.stationId;
+      if (!ctx.stationId || destStationId !== ctx.stationId) {
+        throw new ForbiddenException(
+          'You can only accept deliveries for your own station.',
+        );
+      }
+    }
+
+    if (transfer.status !== 'SENT' && transfer.status !== 'IN_TRANSIT') {
+      throw new ConflictException(
+        `Transfer already ${transfer.status.toLowerCase()}.`,
+      );
+    }
+
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const claimed = await tx.inventoryTransfer.updateMany({
+        where: { id: transfer.id, status: transfer.status },
+        data: {
+          status: 'RECEIVED',
+          receivedAt: new Date(),
+          receivedByMembershipId: ctx.staffMembershipId,
+        },
+      });
+      if (claimed.count === 0) {
+        throw new ConflictException('Transfer already processed.');
+      }
+
+      for (const line of transfer.lines) {
+        const qty = dec(line.quantitySent);
+        await tx.inventoryTransferLine.update({
+          where: { id: line.id },
+          data: { quantityReceived: qty },
+        });
+        await this.applyDelta(
+          tx,
+          {
+            tenantId: ctx.tenantId!,
+            branchId: transfer.toLocation.branchId,
+            locationId: transfer.toLocationId,
+            staffMembershipId: ctx.staffMembershipId,
+          },
+          line.ingredientId,
+          qty,
+          {
+            entryType: 'TRANSFER_IN',
+            note: `Accepted at ${transfer.toLocation.name}`,
+          },
+        );
+      }
+
+      return tx.inventoryTransfer.findUniqueOrThrow({
+        where: { id: transfer.id },
+        include: this.transferInclude(),
+      });
+    });
+
+    this.emitInventoryEvent(
+      ctx.tenantId,
+      transfer.toLocation.branchId,
+      OpsEventType.INVENTORY_TRANSFER_RECEIVED,
+      `${transfer.toLocation.name} accepted delivery`,
+      `${transfer.lines.length} item(s) added to station shelf`,
+      { transferId: updated.id, locationId: updated.toLocationId },
+    );
+
+    return { data: this.toTransferDto(updated) };
+  }
+
+  async rejectStationTransfer(
+    userId: string,
+    transferId: string,
+    dto: RejectStationTransferDto,
+  ) {
+    const ctx = await this.identity.getByUserId(userId);
+    if (!ctx.tenantId || !ctx.branchId) {
+      throw new ForbiddenException('No restaurant branch on this account.');
+    }
+    const transfer = await this.prisma.inventoryTransfer.findFirst({
+      where: { id: transferId, tenantId: ctx.tenantId },
+      include: this.transferInclude(),
+    });
+    if (!transfer) {
+      throw new NotFoundException('Station transfer not found.');
+    }
+    if (transfer.toLocation.type !== 'STATION_STORE') {
+      throw new BadRequestException('Not a station transfer.');
+    }
+    if (transfer.toLocation.branchId !== ctx.branchId) {
+      throw new ForbiddenException('Transfer belongs to another branch.');
+    }
+
+    const isStationOp = ctx.roleCode === 'STATION_OPERATOR';
+    const isManager =
+      ctx.roleCode === 'OWNER_ADMIN' ||
+      ctx.roleCode === 'MANAGER' ||
+      ctx.roleCode === 'FNB_MANAGER';
+    if (!isStationOp && !isManager) {
+      throw new ForbiddenException(
+        'Only the receiving station operator or F&B/manager can reject.',
+      );
+    }
+    if (isStationOp) {
+      const destStationId = (
+        await this.prisma.inventoryLocation.findUnique({
+          where: { id: transfer.toLocationId },
+          select: { stationId: true },
+        })
+      )?.stationId;
+      if (!ctx.stationId || destStationId !== ctx.stationId) {
+        throw new ForbiddenException(
+          'You can only reject deliveries for your own station.',
+        );
+      }
+    }
+
+    if (transfer.status !== 'SENT' && transfer.status !== 'IN_TRANSIT') {
+      throw new ConflictException(
+        `Transfer already ${transfer.status.toLowerCase()}.`,
+      );
+    }
+
+    const reason = dto.reason?.trim() || null;
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const claimed = await tx.inventoryTransfer.updateMany({
+        where: { id: transfer.id, status: transfer.status },
+        data: {
+          status: 'REJECTED',
+          rejectionReason: reason,
+          receivedAt: new Date(),
+          receivedByMembershipId: ctx.staffMembershipId,
+        },
+      });
+      if (claimed.count === 0) {
+        throw new ConflictException('Transfer already processed.');
+      }
+
+      for (const line of transfer.lines) {
+        await this.applyDelta(
+          tx,
+          {
+            tenantId: ctx.tenantId!,
+            branchId: transfer.fromLocation.branchId,
+            locationId: transfer.fromLocationId,
+            staffMembershipId: ctx.staffMembershipId,
+          },
+          line.ingredientId,
+          dec(line.quantitySent),
+          {
+            entryType: 'TRANSFER_RETURN',
+            note: reason
+              ? `Rejected by ${transfer.toLocation.name}: ${reason}`
+              : `Rejected by ${transfer.toLocation.name} — returned to Back Store`,
+          },
+        );
+      }
+
+      return tx.inventoryTransfer.findUniqueOrThrow({
+        where: { id: transfer.id },
+        include: this.transferInclude(),
+      });
+    });
+
+    this.emitInventoryEvent(
+      ctx.tenantId,
+      transfer.toLocation.branchId,
+      OpsEventType.INVENTORY_TRANSFER_REJECTED,
+      `${transfer.toLocation.name} rejected delivery`,
+      reason || 'Stock returned to Back Store',
+      { transferId: updated.id, locationId: updated.fromLocationId },
+    );
+
+    return { data: this.toTransferDto(updated) };
   }
 }
 

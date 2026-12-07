@@ -20,6 +20,7 @@ import { businessDateUtc } from '../common/business-date';
 import { OpsEventType } from '../realtime/ops-events';
 import { OpsNotifyService } from '../realtime/ops-notify.service';
 import { BankVerifyService } from '../bank-verify/bank-verify.service';
+import { InventoryService } from '../inventory/inventory.service';
 import { VerifyEtBank } from '../verify-et/verify-et.types';
 import {
   ExpectedOutsideOrderVersionDto,
@@ -62,6 +63,7 @@ export class BillingService {
     private readonly dailyClose: DailyCloseService,
     private readonly verifyEt: BankVerifyService,
     private readonly casl: CaslService,
+    private readonly inventory: InventoryService,
   ) {}
 
   async requestBill(
@@ -341,7 +343,7 @@ export class BillingService {
     dto: ExpectedOutsideOrderVersionDto,
     idempotencyKey?: string,
   ): Promise<BillRequestCreatedDto> {
-    const context = await this.requireWaiterOnShift(userId);
+    const context = await this.requireWaiterOnShift(userId, true);
     const key = this.requireIdempotencyKey(idempotencyKey);
     const existing = await this.findIdempotent(context, REQUEST_COMMAND, key, {
       outsideOrderId,
@@ -352,6 +354,7 @@ export class BillingService {
     const order = await this.prisma.outsideOrder.findFirst({
       where: { id: outsideOrderId, branchId: context.branchId! },
       include: {
+        station: { select: { id: true, directOrderEnabled: true } },
         orders: {
           include: {
             items: { include: { modifiers: true } },
@@ -367,9 +370,22 @@ export class BillingService {
     });
     if (!order) throw new NotFoundException('Outside order not found.');
 
-    this.assertPrimaryWaiter(context, {
-      primaryWaiterMembershipId: order.createdByMembershipId,
-    });
+    if (context.roleCode === 'STATION_OPERATOR') {
+      if (
+        !order.stationId ||
+        order.stationId !== context.stationId ||
+        !order.station?.directOrderEnabled ||
+        order.createdByMembershipId !== context.staffMembershipId
+      ) {
+        throw new ForbiddenException(
+          'Only direct counter orders owned by your station can request a bill here.',
+        );
+      }
+    } else {
+      this.assertPrimaryWaiter(context, {
+        primaryWaiterMembershipId: order.createdByMembershipId,
+      });
+    }
     if (order.version !== dto.expectedOutsideOrderVersion) {
       this.staleVersion(order.version);
     }
@@ -469,10 +485,18 @@ export class BillingService {
     userId: string,
     billRequestId: string,
   ): Promise<BillRequestCreatedDto> {
-    const context = await this.requireWaiterOnShift(userId);
+    const context = await this.requireWaiterOnShift(userId, true);
     const request = await this.prisma.billRequest.findFirst({
       where: { id: billRequestId, branchId: context.branchId! },
-      include: { tableSession: true, roomSession: true, outsideOrder: true },
+      include: {
+        tableSession: true,
+        roomSession: true,
+        outsideOrder: {
+          include: {
+            station: { select: { id: true, directOrderEnabled: true } },
+          },
+        },
+      },
     });
     if (!request) throw new NotFoundException('Bill request not found.');
     const seating =
@@ -485,7 +509,20 @@ export class BillingService {
           }
         : null);
     if (!seating) throw new NotFoundException('Bill request seating missing.');
-    this.assertPrimaryWaiter(context, seating);
+    if (context.roleCode === 'STATION_OPERATOR') {
+      if (
+        !request.outsideOrder?.stationId ||
+        request.outsideOrder.stationId !== context.stationId ||
+        !request.outsideOrder.station?.directOrderEnabled ||
+        request.outsideOrder.createdByMembershipId !== context.staffMembershipId
+      ) {
+        throw new ForbiddenException(
+          'Only your station bill requests can be cancelled here.',
+        );
+      }
+    } else {
+      this.assertPrimaryWaiter(context, seating);
+    }
     if (request.status !== 'PENDING') {
       throw new UnprocessableEntityException({
         status: 422,
@@ -664,7 +701,9 @@ export class BillingService {
           : room
             ? `Room ${room.roomNumber}`
             : outside
-              ? `Outside · ${outside.destinationName}`
+              ? outside.destinationType === 'BAR_COUNTER'
+                ? `Counter · ${outside.destinationName}`
+                : `Outside · ${outside.destinationName}`
               : 'Seating',
         waiter: {
           membershipId: request.requestedByMembershipId,
@@ -768,7 +807,9 @@ export class BillingService {
           : room
             ? ('Room ' + room.roomNumber)
             : outside
-              ? ('Outside · ' + outside.destinationName)
+              ? outside.destinationType === 'BAR_COUNTER'
+                ? 'Counter · ' + outside.destinationName
+                : 'Outside · ' + outside.destinationName
               : 'Counter';
 
         return {
@@ -1084,6 +1125,20 @@ export class BillingService {
         include: { items: { include: { modifiers: true } } },
       });
 
+      for (const item of order.items) {
+        await this.inventory.depleteForOrderItem(
+          tx,
+          {
+            id: item.id,
+            tenantId: item.tenantId,
+            branchId: item.branchId,
+            menuItemId: item.menuItemId,
+            quantity: item.quantity,
+          },
+          context.staffMembershipId,
+        );
+      }
+
       const prefix = (branch.displayCode || branch.name || 'BILL')
         .replace(/[^A-Za-z0-9]/g, '')
         .slice(0, 8)
@@ -1360,27 +1415,10 @@ export class BillingService {
 
     const now = new Date();
     const result = await this.prisma.$transaction(async (tx) => {
-      let subtotal = new Prisma.Decimal(0);
-      const lineData = items.map((item, sortOrder) => {
-        const total = lineTotal(item);
-        subtotal = subtotal.plus(total);
-        const modifierTotal = item.modifiers.reduce(
-          (sum, entry) => sum.plus(entry.priceDeltaSnapshot),
-          new Prisma.Decimal(0),
-        );
-        return {
-          tenantId: context.tenantId!,
-          orderItemId: item.id,
-          itemNameSnapshot: item.itemNameSnapshot,
-          quantity: item.quantity,
-          unitPriceSnapshot: item.unitPriceSnapshot,
-          modifierTotalSnapshot: modifierTotal,
-          lineTotal: total,
-          currencyCode: item.currencyCode,
-          chargeStatus: 'CHARGED',
-          sortOrder,
-        };
-      });
+      const { subtotal, lineData } = this.buildBillLineData(
+        context.tenantId!,
+        items,
+      );
 
       const bill = await tx.bill.create({
         data: {
@@ -1459,6 +1497,220 @@ export class BillingService {
     });
 
     return result;
+  }
+
+  private buildBillLineData(
+    tenantId: string,
+    items: Array<{
+      id: string;
+      itemNameSnapshot: string;
+      quantity: number;
+      unitPriceSnapshot: Prisma.Decimal;
+      currencyCode: string;
+      modifiers: Array<{ priceDeltaSnapshot: Prisma.Decimal }>;
+    }>,
+  ) {
+    let subtotal = new Prisma.Decimal(0);
+    const lineData = items.map((item, sortOrder) => {
+      const total = lineTotal(item);
+      subtotal = subtotal.plus(total);
+      const modifierTotal = item.modifiers.reduce(
+        (sum, entry) => sum.plus(entry.priceDeltaSnapshot),
+        new Prisma.Decimal(0),
+      );
+      return {
+        tenantId,
+        orderItemId: item.id,
+        itemNameSnapshot: item.itemNameSnapshot,
+        quantity: item.quantity,
+        unitPriceSnapshot: item.unitPriceSnapshot,
+        modifierTotalSnapshot: modifierTotal,
+        lineTotal: total,
+        currencyCode: item.currencyCode,
+        chargeStatus: 'CHARGED',
+        sortOrder,
+      };
+    });
+    return { subtotal, lineData };
+  }
+
+  /**
+   * Ensure a payable Bill exists for a station direct counter OutsideOrder
+   * (BAR_COUNTER) when direct station billing/collection is enabled.
+   */
+  async ensureDirectStationBill(
+    userId: string,
+    stationId: string,
+    outsideOrderId: string,
+  ): Promise<BillDto> {
+    const context = await this.requireBranch(userId);
+    if (!context.staffMembershipId || !context.shiftSessionId) {
+      throw new ForbiddenException({
+        status: 403,
+        code: 'SHIFT_REQUIRED',
+        message: 'You must clock in to an active shift before collecting payment.',
+        errors: { shift: 'SHIFT_REQUIRED' },
+      });
+    }
+    if (
+      context.roleCode === 'STATION_OPERATOR' &&
+      context.stationId !== stationId
+    ) {
+      throw new ForbiddenException('This is not your station.');
+    }
+
+    const order = await this.prisma.outsideOrder.findFirst({
+      where: {
+        id: outsideOrderId,
+        branchId: context.branchId!,
+        stationId,
+      },
+      include: {
+        station: { select: { id: true, directOrderEnabled: true } },
+        orders: {
+          include: {
+            items: {
+              include: { modifiers: { orderBy: { sortOrder: 'asc' } } },
+              orderBy: { confirmedAt: 'asc' },
+            },
+          },
+          orderBy: { confirmedAt: 'asc' },
+        },
+        bills: {
+          take: 1,
+          include: {
+            lines: { orderBy: { sortOrder: 'asc' } },
+            tenant: {
+              include: {
+                entitlements: { where: { entitlementKey: 'TENANT_PROFILE' } },
+              },
+            },
+            branch: true,
+            generatedBy: { include: { user: true } },
+          },
+        },
+        billRequests: {
+          where: { status: 'PENDING' },
+          orderBy: { requestedAt: 'desc' },
+          take: 1,
+        },
+      },
+    });
+    if (!order || !order.station) {
+      throw new NotFoundException('Station direct order not found.');
+    }
+    if (!order.station.directOrderEnabled) {
+      throw new ForbiddenException({
+        status: 403,
+        code: 'STATION_DIRECT_ORDER_DISABLED',
+        message: 'Direct counter ordering is not enabled for this station.',
+      });
+    }
+    if (
+      context.roleCode === 'STATION_OPERATOR' &&
+      order.createdByMembershipId !== context.staffMembershipId
+    ) {
+      throw new ForbiddenException(
+        'This order is assigned to a waiter. The waiter handles billing and payment.',
+      );
+    }
+
+    if (order.bills[0]) {
+      return toBillDto(order.bills[0], false);
+    }
+    if (order.status === 'CLOSED' || order.status === 'PAID') {
+      throw new UnprocessableEntityException({
+        status: 422,
+        code: 'SESSION_CLOSED',
+        errors: { status: order.status },
+      });
+    }
+
+    await this.dailyClose.assertBusinessDayNotLocked(
+      context.branchId!,
+      order.businessDate,
+    );
+
+    const items = order.orders.flatMap((o) =>
+      o.items.filter((item) => CHARGEABLE_ITEM(item.state, item.cancelledAt)),
+    );
+    if (items.length === 0) {
+      throw new UnprocessableEntityException({
+        status: 422,
+        code: 'BILL_GENERATION_BLOCKED',
+        errors: { items: 'BILL_GENERATION_BLOCKED' },
+      });
+    }
+
+    const branch = await this.prisma.branch.findUnique({
+      where: { id: context.branchId! },
+    });
+    const prefix = (branch?.displayCode || branch?.name || 'BILL')
+      .replace(/[^A-Za-z0-9]/g, '')
+      .slice(0, 8)
+      .toUpperCase();
+    const day = localYmd(order.businessDate);
+    const sequence = await this.prisma.bill.count({
+      where: {
+        branchId: context.branchId!,
+        businessDate: order.businessDate,
+      },
+    });
+    const billNumber = `${prefix}-${day}-${String(sequence + 1).padStart(4, '0')}`;
+    const now = new Date();
+
+    return this.prisma.$transaction(async (tx) => {
+      const { subtotal, lineData } = this.buildBillLineData(
+        context.tenantId!,
+        items,
+      );
+
+      const bill = await tx.bill.create({
+        data: {
+          tenantId: context.tenantId!,
+          branchId: context.branchId!,
+          businessDate: order.businessDate,
+          outsideOrderId: order.id,
+          billNumber,
+          status: 'GENERATED',
+          currencyCode: 'ETB',
+          subtotalAmount: subtotal,
+          cancelledAmount: 0,
+          totalAmount: subtotal,
+          amountPaid: 0,
+          generatedByMembershipId: context.staffMembershipId!,
+          generatedAt: now,
+          lines: { create: lineData },
+        },
+        include: {
+          lines: { orderBy: { sortOrder: 'asc' } },
+          tenant: {
+            include: {
+              entitlements: { where: { entitlementKey: 'TENANT_PROFILE' } },
+            },
+          },
+          branch: true,
+          generatedBy: { include: { user: true } },
+        },
+      });
+
+      if (order.billRequests[0]) {
+        await tx.billRequest.update({
+          where: { id: order.billRequests[0].id },
+          data: { status: 'FULFILLED', fulfilledAt: now },
+        });
+      }
+
+      await tx.outsideOrder.update({
+        where: { id: order.id },
+        data: {
+          status: 'BILL_READY',
+          version: { increment: 1 },
+        },
+      });
+
+      return toBillDto(bill, false);
+    });
   }
 
   async getSessionBill(
@@ -2004,7 +2256,10 @@ export class BillingService {
       let verified: Awaited<
         ReturnType<BankVerifyService['verifyPayment']>
       > | null = null;
-      if (dto.allowUnverifiedFallback && dto.fileId) {
+      if (
+        (dto.allowUnverifiedFallback || dto.bankProvider === 'other') &&
+        dto.fileId
+      ) {
         verified = null;
       } else try {
         verified = await this.verifyEt.verifyPayment({
@@ -2354,6 +2609,7 @@ export class BillingService {
         tableClosed: boolean;
         hasTransferReceipt: boolean;
         receiptImagePath: string | null;
+        bankProvider: string | null;
         verifiedAmount: string | null;
         extraGap: string;
       }
@@ -2428,7 +2684,7 @@ export class BillingService {
     const allTransferIds = allTransferRows.map((p) => p.id);
     const gapByPaymentId = new Map<
       string,
-      { verifiedAmount: string | null; extraGap: string }
+      { bank: string | null; verifiedAmount: string | null; extraGap: string }
     >();
     let totalExtraGapNum = 0;
     if (allTransferIds.length > 0) {
@@ -2444,6 +2700,10 @@ export class BillingService {
       for (const ev of events) {
         if (!ev.entityId) continue;
         const meta = ev.metadataJson as Record<string, unknown> | null;
+        const bank =
+          typeof meta?.bank === 'string' && meta.bank.trim()
+            ? meta.bank.trim().toLowerCase()
+            : null;
         const verifiedAmount =
           typeof meta?.verifiedAmount === 'string'
             ? meta.verifiedAmount
@@ -2454,6 +2714,7 @@ export class BillingService {
         const validGap = Number.isFinite(tipNum) && tipNum > 0 ? tipNum : 0;
         totalExtraGapNum += validGap;
         gapByPaymentId.set(ev.entityId, {
+          bank,
           verifiedAmount,
           extraGap: validGap.toFixed(2),
         });
@@ -2485,6 +2746,7 @@ export class BillingService {
             session?.status === 'CLOSED' || Boolean(session?.closedAt),
           hasTransferReceipt: Boolean(receiptPath),
           receiptImagePath: receiptPath,
+          bankProvider: gapInfo?.bank ?? null,
           verifiedAmount: gapInfo?.verifiedAmount ?? null,
           extraGap: gapInfo?.extraGap ?? '0.00',
         };
@@ -2632,6 +2894,25 @@ export class BillingService {
     const room = payment.bill.roomSession?.hotelRoom;
     const session = payment.bill.tableSession ?? payment.bill.roomSession;
     const receiptPath = payment.receipt?.file?.path ?? null;
+    const transferAudit =
+      payment.method !== 'CASH'
+        ? await this.prisma.auditEvent.findFirst({
+            where: {
+              branchId: context.branchId!,
+              entityType: 'PAYMENT',
+              action: 'TRANSFER_PAYMENT_VERIFIED',
+              entityId: payment.id,
+            },
+            select: { metadataJson: true },
+          })
+        : null;
+    const auditBankRaw = (
+      transferAudit?.metadataJson as Record<string, unknown> | null
+    )?.bank;
+    const bankProvider =
+      typeof auditBankRaw === 'string' && auditBankRaw.trim()
+        ? auditBankRaw.trim().toLowerCase()
+        : null;
 
     return {
       payment: {
@@ -2650,6 +2931,7 @@ export class BillingService {
         hasTransferReceipt: Boolean(receiptPath),
         receiptImagePath: receiptPath,
         receiptCapturedAt: payment.receipt?.capturedAt ?? null,
+        bankProvider,
       },
       bill: toBillDto(payment.bill),
     };
@@ -2658,7 +2940,15 @@ export class BillingService {
   private async loadPayableBill(context: AuthContextDto, billId: string) {
     const bill = await this.prisma.bill.findFirst({
       where: { id: billId, branchId: context.branchId! },
-      include: { tableSession: true, roomSession: true, outsideOrder: true },
+      include: {
+        tableSession: true,
+        roomSession: true,
+        outsideOrder: {
+          include: {
+            station: { select: { id: true, directOrderEnabled: true } },
+          },
+        },
+      },
     });
     if (!bill) throw new NotFoundException('Bill not found.');
     if (!['GENERATED', 'PAYMENT_PENDING'].includes(bill.status)) {
@@ -2852,12 +3142,26 @@ export class BillingService {
           version: { increment: 1 },
         },
       });
+      const existingOutside = await tx.outsideOrder.findUnique({
+        where: { id: bill.outsideOrderId },
+        select: { destinationType: true, requiresMaterialReturn: true },
+      });
+      const autoCloseBar =
+        existingOutside?.destinationType === 'BAR_COUNTER' &&
+        !existingOutside.requiresMaterialReturn;
       return tx.outsideOrder.update({
         where: { id: bill.outsideOrderId },
-        data: {
-          status: 'PAID',
-          version: { increment: 1 },
-        },
+        data: autoCloseBar
+          ? {
+              status: 'CLOSED',
+              closedAt: now,
+              closedByMembershipId: context.staffMembershipId,
+              version: { increment: 1 },
+            }
+          : {
+              status: 'PAID',
+              version: { increment: 1 },
+            },
       });
     }
     throw new UnprocessableEntityException({
@@ -2879,10 +3183,25 @@ export class BillingService {
       } | null;
       outsideOrder?: {
         createdByMembershipId: string;
+        stationId?: string | null;
+        station?: { id: string; directOrderEnabled: boolean } | null;
       } | null;
     },
   ) {
     if (context.roleCode === 'CASHIER') {
+      return;
+    }
+    if (context.roleCode === 'STATION_OPERATOR') {
+      if (
+        !bill.outsideOrder?.stationId ||
+        bill.outsideOrder.stationId !== context.stationId ||
+        !bill.outsideOrder.station?.directOrderEnabled ||
+        bill.outsideOrder.createdByMembershipId !== context.staffMembershipId
+      ) {
+        throw new ForbiddenException(
+          'Only direct counter orders owned by your station can be collected here.',
+        );
+      }
       return;
     }
     if (SHIFT_OWNER_ROLES.includes(context.roleCode)) {
@@ -2917,10 +3236,16 @@ export class BillingService {
     return context;
   }
 
-  private async requireWaiterOnShift(userId: string): Promise<AuthContextDto> {
+  private async requireWaiterOnShift(
+    userId: string,
+    allowDirectStation = false,
+  ): Promise<AuthContextDto> {
     const context = await this.requireBranch(userId);
     // Runtime historically: only WAITER/DISPATCHER (not manager) request bills.
-    if (!SHIFT_OWNER_ROLES.includes(context.roleCode)) {
+    // Station operators on direct-order stations can request bills on their own bar tabs.
+    const isDirectStation =
+      allowDirectStation && context.roleCode === 'STATION_OPERATOR';
+    if (!SHIFT_OWNER_ROLES.includes(context.roleCode) && !isDirectStation) {
       throw new ForbiddenException('Only the waiter can request the bill.');
     }
     if (!context.staffMembershipId || !context.shiftSessionId) {
@@ -2958,8 +3283,9 @@ export class BillingService {
     userId: string,
   ): Promise<AuthContextDto> {
     const context = await this.requireBranch(userId);
-    // Waiter/dispatcher/manager/owner OR cashier (bakery / till collect paths).
+    // Waiter/dispatcher/manager/owner, cashier, or station operator (direct counter orders).
     if (
+      context.roleCode !== 'STATION_OPERATOR' &&
       !this.casl.can(context, 'collect', 'Payment') &&
       !this.casl.can(context, 'read', 'BillQueue')
     ) {
@@ -3079,7 +3405,7 @@ function money(value: Prisma.Decimal | number | string): string {
 }
 
 function resolveVerifyBank(dto: TransferPaymentDto): VerifyEtBank {
-  if (dto.bankProvider) return dto.bankProvider;
+  if (dto.bankProvider && dto.bankProvider !== 'other') return dto.bankProvider;
   if (dto.transferChannel === 'TELEBIRR') return 'telebirr';
   return 'cbe';
 }

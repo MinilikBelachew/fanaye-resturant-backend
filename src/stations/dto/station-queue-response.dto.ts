@@ -141,6 +141,10 @@ export class StationQueueResponseDto {
   @Expose()
   chefAssignmentEnabled?: boolean;
 
+  @ApiPropertyOptional({ example: false })
+  @Expose()
+  directOrderEnabled?: boolean;
+
   @ApiProperty({ type: () => [StationQueueItemDto] })
   @Expose()
   @Type(() => StationQueueItemDto)

@@ -39,6 +39,12 @@ export class ManagerReportsService {
     const context = await this.requireAdmin(userId);
     const period = this.parsePeriod(periodRaw);
     const section = this.parseSection(sectionRaw);
+    const isFnbManager = context.roleCode === 'FNB_MANAGER';
+    if (isFnbManager && (section === 'cash' || section === 'waiters')) {
+      throw new ForbiddenException(
+        `${section === 'cash' ? 'Cash collection' : 'Waiter'} reports are restricted for F&B Manager.`,
+      );
+    }
     const { from, to } = this.rangeFor(period, fromDate, toDate);
     const fromTs = new Date(from);
     const toTs = new Date(to);
@@ -49,7 +55,9 @@ export class ManagerReportsService {
       select: { name: true },
     });
 
-    const include = (key: Section) => section === 'all' || section === key;
+    const include = (key: Section) =>
+      (section === 'all' || section === key) &&
+      !(isFnbManager && (key === 'cash' || key === 'waiters'));
 
     const [waiters, cancels, inventory, cash, stations] = await Promise.all([
       include('waiters') || include('cash')
@@ -143,6 +151,9 @@ export class ManagerReportsService {
     },
   ) {
     const context = await this.requireAdmin(userId);
+    if (context.roleCode === 'FNB_MANAGER') {
+      throw new ForbiddenException('Payment transaction logs are restricted.');
+    }
     const branchId = context.branchId!;
     const period = this.parsePeriod(query.period);
     const { from, to } = this.rangeFor(period, query.from, query.to);
@@ -1006,15 +1017,25 @@ export class ManagerReportsService {
       orderBy: { confirmedAt: 'desc' },
     });
 
-    const wasteEntries = await this.prisma.inventoryLedgerEntry.findMany({
+    const ledgerEntries = await this.prisma.inventoryLedgerEntry.findMany({
       where: {
         tenantId: context.tenantId!,
         branchId: context.branchId!,
-        entryType: { in: ['WASTE', 'YIELD_TRIM'] },
+        entryType: {
+          in: [
+            'SALE_DEPLETE',
+            'PRODUCE_CONSUME',
+            'WASTE',
+            'YIELD_TRIM',
+            'COUNT_ADJUST',
+          ],
+        },
         createdAt: { gte: fromTs, lte: toTs },
       },
       include: {
-        ingredient: { select: { id: true, name: true, unit: true } },
+        ingredient: {
+          select: { id: true, name: true, unit: true, unitCost: true },
+        },
       },
     });
 
@@ -1023,21 +1044,61 @@ export class ManagerReportsService {
       string,
       { name: string; unit: string; qty: number; cost: number; reason: string }
     >();
-    for (const w of wasteEntries) {
-      const qty = Math.abs(Number(w.quantityDelta));
-      const unitCost = Number(w.unitCostSnapshot ?? 0);
-      const cost = qty * unitCost;
-      totalWasteCost += cost;
-      const prev = wasteMap.get(w.ingredientId) ?? {
-        name: w.ingredient?.name ?? 'Unknown',
-        unit: w.ingredient?.unit ?? 'units',
-        qty: 0,
-        cost: 0,
-        reason: w.entryType,
+    const varianceMap = new Map<
+      string,
+      {
+        ingredientId: string;
+        name: string;
+        unit: string;
+        unitCost: number;
+        theoreticalQty: number;
+        wasteQty: number;
+        countAdjustQty: number;
+      }
+    >();
+    for (const entry of ledgerEntries) {
+      const signed = Number(entry.quantityDelta);
+      const absQty = Math.abs(signed);
+      const unitCost = Number(
+        entry.unitCostSnapshot ?? entry.ingredient?.unitCost ?? 0,
+      );
+      const row = varianceMap.get(entry.ingredientId) ?? {
+        ingredientId: entry.ingredientId,
+        name: entry.ingredient?.name ?? 'Unknown',
+        unit: entry.ingredient?.unit ?? 'units',
+        unitCost,
+        theoreticalQty: 0,
+        wasteQty: 0,
+        countAdjustQty: 0,
       };
-      prev.qty += qty;
-      prev.cost += cost;
-      wasteMap.set(w.ingredientId, prev);
+      if (unitCost > 0) row.unitCost = unitCost;
+
+      if (
+        entry.entryType === 'SALE_DEPLETE' ||
+        entry.entryType === 'PRODUCE_CONSUME'
+      ) {
+        row.theoreticalQty += absQty;
+      } else if (
+        entry.entryType === 'WASTE' ||
+        entry.entryType === 'YIELD_TRIM'
+      ) {
+        row.wasteQty += absQty;
+        const cost = absQty * unitCost;
+        totalWasteCost += cost;
+        const prev = wasteMap.get(entry.ingredientId) ?? {
+          name: entry.ingredient?.name ?? 'Unknown',
+          unit: entry.ingredient?.unit ?? 'units',
+          qty: 0,
+          cost: 0,
+          reason: entry.entryType,
+        };
+        prev.qty += absQty;
+        prev.cost += cost;
+        wasteMap.set(entry.ingredientId, prev);
+      } else if (entry.entryType === 'COUNT_ADJUST') {
+        row.countAdjustQty += signed;
+      }
+      varianceMap.set(entry.ingredientId, row);
     }
 
     const topWasteItems = Array.from(wasteMap.values())
@@ -1078,6 +1139,17 @@ export class ManagerReportsService {
         qty: number;
         cost: number;
         unitCost: number;
+      }
+    >();
+    const hourlyMap = new Map<
+      number,
+      {
+        hour: number;
+        itemCount: number;
+        revenue: number;
+        delayedCount: number;
+        prepSumMin: number;
+        prepCount: number;
       }
     >();
     const dailyVolumeMap = new Map<
@@ -1245,6 +1317,33 @@ export class ManagerReportsService {
       const waiterName = item.order?.createdBy?.employeeDisplayName ?? 'Staff';
 
       // Date key: YYYY-MM-DD
+      const hour = item.confirmedAt.getHours();
+      const prevHour = hourlyMap.get(hour) ?? {
+        hour,
+        itemCount: 0,
+        revenue: 0,
+        delayedCount: 0,
+        prepSumMin: 0,
+        prepCount: 0,
+      };
+      prevHour.itemCount += qty;
+      prevHour.revenue += rev;
+      if (item.readyAt) {
+        const prepMin = Math.max(
+          0,
+          (item.readyAt.getTime() - item.confirmedAt.getTime()) / 60000,
+        );
+        prevHour.prepSumMin += prepMin;
+        prevHour.prepCount += 1;
+        if (
+          item.expectedPrepMinutesSnapshot &&
+          prepMin > item.expectedPrepMinutesSnapshot
+        ) {
+          prevHour.delayedCount += 1;
+        }
+      }
+      hourlyMap.set(hour, prevHour);
+
       const dateKey = item.confirmedAt.toISOString().slice(0, 10);
       const displayDate = new Date(item.confirmedAt).toLocaleDateString(
         'en-US',
@@ -1534,6 +1633,47 @@ export class ManagerReportsService {
         dailyVolumes,
         soldItems,
         orderInstances,
+        stockVariance: Array.from(varianceMap.values())
+          .map((v) => {
+            const actualQty = Math.max(
+              0,
+              v.theoreticalQty + v.wasteQty - v.countAdjustQty,
+            );
+            const varianceQty = actualQty - v.theoreticalQty;
+            const round2 = (n: number) => Math.round(n * 100) / 100;
+            return {
+              ingredientId: v.ingredientId,
+              name: v.name,
+              unit: v.unit,
+              theoreticalQty: round2(v.theoreticalQty),
+              wasteQty: round2(v.wasteQty),
+              countAdjustQty: round2(v.countAdjustQty),
+              actualQty: round2(actualQty),
+              varianceQty: round2(varianceQty),
+              varianceCost: (varianceQty * v.unitCost).toFixed(2),
+            };
+          })
+          .sort(
+            (a, b) =>
+              Math.abs(Number(b.varianceCost)) -
+              Math.abs(Number(a.varianceCost)),
+          ),
+        hourlyBreakdown: Array.from(hourlyMap.values())
+          .sort((a, b) => a.hour - b.hour)
+          .map((h) => ({
+            hourLabel: `${String(h.hour).padStart(2, '0')}:00`,
+            itemCount: h.itemCount,
+            revenue: h.revenue.toFixed(2),
+            delayedCount: h.delayedCount,
+            avgPrepMinutes:
+              h.prepCount > 0
+                ? Math.round((h.prepSumMin / h.prepCount) * 10) / 10
+                : null,
+          })),
+        targets: {
+          foodCostPctTarget: 32,
+          beverageCostPctTarget: 22,
+        },
       },
     };
   }

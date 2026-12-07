@@ -76,6 +76,9 @@ export class StationMenuResponseDto {
   @ApiProperty()
   stationName: string;
 
+  @ApiProperty({ example: false })
+  directOrderEnabled: boolean;
+
   @ApiProperty({ type: [StationMenuItemDto] })
   data: StationMenuItemDto[];
 }

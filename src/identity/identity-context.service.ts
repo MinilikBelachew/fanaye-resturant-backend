@@ -114,6 +114,39 @@ export class IdentityContextService {
         ? MARKET_REPORTER_ROLE_CODE
         : (roleAssignment?.role?.code ?? 'NONE');
 
+    let hasMainWarehouse = false;
+    let featureCentralWarehouseOn = true;
+    if (membership?.tenantId) {
+      const [mainWarehouse, profileEnt] = await Promise.all([
+        this.prisma.inventoryLocation.findFirst({
+          where: {
+            tenantId: membership.tenantId,
+            type: 'MAIN_WAREHOUSE',
+            status: 'ACTIVE',
+          },
+          select: { id: true },
+        }),
+        this.prisma.tenantEntitlement.findFirst({
+          where: {
+            tenantId: membership.tenantId,
+            entitlementKey: 'TENANT_PROFILE',
+            effectiveTo: null,
+          },
+          select: { valueJson: true },
+        }),
+      ]);
+      hasMainWarehouse = Boolean(mainWarehouse);
+      const val = profileEnt?.valueJson;
+      if (val && typeof val === 'object' && !Array.isArray(val)) {
+        featureCentralWarehouseOn =
+          (val as Record<string, unknown>).featureCentralWarehouse !== false;
+      }
+    }
+    const isCentralStoreManager =
+      roleCode === 'STORE_MANAGER' &&
+      hasMainWarehouse &&
+      featureCentralWarehouseOn;
+
     let branchId = branchAssignment?.branchId ?? null;
     let branchName =
       branchAssignment?.branch?.name ?? membership?.tenant.displayName ?? null;
@@ -122,7 +155,7 @@ export class IdentityContextService {
     const preferredId = user.preferredBranchId;
     if (preferredId && membership?.tenantId) {
       const preferredOk =
-        roleCode === 'OWNER_ADMIN' || roleCode === 'STORE_MANAGER'
+        roleCode === 'OWNER_ADMIN' || isCentralStoreManager
           ? user.preferredBranch?.tenantId === membership.tenantId &&
             user.preferredBranch?.status === 'ACTIVE'
           : membership.branchAssignments.some(
@@ -133,7 +166,7 @@ export class IdentityContextService {
         branchName = user.preferredBranch.name;
         serviceMode = user.preferredBranch.serviceMode;
       }
-    } else if (roleCode === 'STORE_MANAGER') {
+    } else if (isCentralStoreManager) {
       branchName = 'Central Warehouse';
     }
 
@@ -209,18 +242,6 @@ export class IdentityContextService {
         },
       });
       roomsEnabled = roomCount > 0;
-    }
-
-    let hasMainWarehouse = false;
-    if (membership?.tenantId) {
-      const mainWarehouse = await this.prisma.inventoryLocation.findFirst({
-        where: {
-          tenantId: membership.tenantId,
-          type: 'MAIN_WAREHOUSE',
-          status: 'ACTIVE',
-        },
-      });
-      hasMainWarehouse = Boolean(mainWarehouse);
     }
 
     return {

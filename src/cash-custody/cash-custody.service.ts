@@ -778,12 +778,22 @@ export class CashCustodyService {
 
   private async requireWaiterOnShift(userId: string): Promise<AuthContextDto> {
     const context = await this.requireBranch(userId);
-    this.casl.assertCan(
-      context,
-      'read',
-      'CashPouch',
-      'Cash pouch is for waiters.',
-    );
+    if (context.roleCode === 'STATION_OPERATOR' && context.stationId) {
+      const station = await this.prisma.preparationStation.findFirst({
+        where: { id: context.stationId, branchId: context.branchId! },
+        select: { directOrderEnabled: true },
+      });
+      if (!station?.directOrderEnabled) {
+        throw new ForbiddenException('Cash pouch is not enabled for this station.');
+      }
+    } else {
+      this.casl.assertCan(
+        context,
+        'read',
+        'CashPouch',
+        'Cash pouch is for waiters.',
+      );
+    }
     if (!context.staffMembershipId || !context.shiftSessionId) {
       throw new ForbiddenException({
         status: 403,

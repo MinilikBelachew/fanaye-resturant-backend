@@ -22,6 +22,9 @@ export class StationManagementResponseDto {
   })
   workflowMode: string;
 
+  @ApiProperty({ example: false })
+  directOrderEnabled: boolean;
+
   @ApiPropertyOptional({ example: 10 })
   defaultDelayThresholdMinutes?: number | null;
 

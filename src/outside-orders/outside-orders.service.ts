@@ -107,6 +107,14 @@ export class OutsideOrdersService {
     const where: Prisma.OutsideOrderWhereInput = {
       tenantId: ctx.tenantId!,
       branchId: ctx.branchId!,
+      ...(ctx.roleCode === 'WAITER' && ctx.staffMembershipId
+        ? {
+            OR: [
+              { stationId: null },
+              { createdByMembershipId: ctx.staffMembershipId },
+            ],
+          }
+        : {}),
       ...(query.status ? { status: query.status } : {}),
       ...(query.businessDate
         ? { businessDate: new Date(query.businessDate) }

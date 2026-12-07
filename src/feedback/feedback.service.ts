@@ -21,7 +21,7 @@ import {
 } from './dto/feedback.dto';
 
 /** Roles allowed to read/manage customer feedback. */
-const FEEDBACK_ROLES = ['OWNER_ADMIN', 'MANAGER', PLATFORM_ROLE_CODE];
+const FEEDBACK_ROLES = ['OWNER_ADMIN', 'MANAGER', 'FNB_MANAGER', PLATFORM_ROLE_CODE];
 
 function round1(value: number): number {
   return Number(value.toFixed(1));

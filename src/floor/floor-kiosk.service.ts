@@ -449,7 +449,9 @@ export class FloorKioskService {
     }
 
     const isManagerOrOwner =
-      staffCtx.roleCode === 'OWNER_ADMIN' || staffCtx.roleCode === 'MANAGER';
+      staffCtx.roleCode === 'OWNER_ADMIN' ||
+      staffCtx.roleCode === 'MANAGER' ||
+      staffCtx.roleCode === 'FNB_MANAGER';
 
     const activeSession = table.sessions[0] ?? null;
 

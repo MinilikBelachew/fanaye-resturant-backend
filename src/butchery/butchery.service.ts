@@ -139,9 +139,9 @@ export class ButcheryService {
     },
   ) {
     const ctx = await this.requireContext(userId);
-    if (!['OWNER_ADMIN', 'MANAGER'].includes(ctx.roleCode)) {
+    if (!['OWNER_ADMIN', 'MANAGER', 'FNB_MANAGER'].includes(ctx.roleCode)) {
       throw new ForbiddenException(
-        'Only Owner or Manager can update Butchery settings.',
+        'Only Owner, Manager, or F&B Manager can update Butchery settings.',
       );
     }
     const targetBranchId = dto.branchId || ctx.branchId!;

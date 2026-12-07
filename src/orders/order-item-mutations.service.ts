@@ -1014,7 +1014,8 @@ export class OrderItemMutationsService {
     const context = await this.requireBranch(userId);
     if (
       context.roleCode === 'OWNER_ADMIN' ||
-      context.roleCode === 'MANAGER'
+      context.roleCode === 'MANAGER' ||
+      context.roleCode === 'FNB_MANAGER'
     ) {
       return context;
     }

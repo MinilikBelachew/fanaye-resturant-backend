@@ -63,20 +63,59 @@ export async function toBaseQty(
   if (fromUnit == null || fromUnit === '') return qty;
   if (fromUnit === baseUnit) return qty;
 
-  // Direct: 1 fromUnit = factor baseUnit (e.g. 1 crate = 24 bottle, converting crate -> bottle: multiply)
-  const direct = await db.inventoryUnitConversion.findFirst({
-    where: { tenantId, fromUnit, toUnit: baseUnit, status: 'ACTIVE' },
+  const pairs = await db.inventoryUnitConversion.findMany({
+    where: { tenantId, status: 'ACTIVE' },
   });
-  if (direct) return qty * Number(direct.factor);
 
-  // Reverse: 1 baseUnit = factor fromUnit (e.g. 1 crate = 24 bottle, converting bottle -> crate: divide)
-  const reverse = await db.inventoryUnitConversion.findFirst({
-    where: { tenantId, fromUnit: baseUnit, toUnit: fromUnit, status: 'ACTIVE' },
-  });
-  if (reverse && Number(reverse.factor) !== 0) return qty / Number(reverse.factor);
+  // BFS across tenant custom pairs AND built-in same-family conversions
+  const visited = new Set<string>([baseUnit]);
+  const queue: Array<{ unit: string; factorToBase: number }> = [
+    { unit: baseUnit, factorToBase: 1 },
+  ];
 
-  const builtIn = builtInFactor(fromUnit, baseUnit);
-  if (builtIn != null) return qty * builtIn;
+  // Note: queue runs from baseUnit -> neighbors.
+  // Here factorToBase stores: 1 currentUnit = factorToBase * baseUnit.
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    if (current.unit === fromUnit) {
+      return qty * current.factorToBase;
+    }
+
+    // Check built-in family neighbors (e.g. pcs <-> dozen, kg <-> g)
+    const builtInCurrent = BUILT_IN_UNIT_FACTORS[current.unit];
+    if (builtInCurrent) {
+      for (const [neighbor, entry] of Object.entries(BUILT_IN_UNIT_FACTORS)) {
+        if (entry.family !== builtInCurrent.family || visited.has(neighbor)) {
+          continue;
+        }
+        // 1 neighbor = (entry.toBase / builtInCurrent.toBase) * current.unit
+        const ratio = entry.toBase / builtInCurrent.toBase;
+        visited.add(neighbor);
+        queue.push({ unit: neighbor, factorToBase: current.factorToBase * ratio });
+      }
+    }
+
+    // Check custom conversion neighbors
+    for (const pair of pairs) {
+      const f = Number(pair.factor);
+      if (!(f > 0)) continue;
+      // pair means: 1 pair.fromUnit = f * pair.toUnit
+      if (pair.toUnit === current.unit && !visited.has(pair.fromUnit)) {
+        visited.add(pair.fromUnit);
+        queue.push({
+          unit: pair.fromUnit,
+          factorToBase: current.factorToBase * f,
+        });
+      }
+      if (pair.fromUnit === current.unit && !visited.has(pair.toUnit)) {
+        visited.add(pair.toUnit);
+        queue.push({
+          unit: pair.toUnit,
+          factorToBase: current.factorToBase / f,
+        });
+      }
+    }
+  }
 
   throw new BadRequestException(
     `Cannot convert ${fromUnit} to ${baseUnit}${
@@ -87,30 +126,41 @@ export async function toBaseQty(
 
 /**
  * Unit codes that can be converted to baseUnit:
- * built-in same-family units plus any tenant custom pairs touching baseUnit.
+ * built-in same-family units plus any reachable tenant custom pairs.
  */
 export async function compatibleUnitCodes(
   db: UnitConversionLookupDb,
   tenantId: string,
   baseUnit: string,
 ): Promise<string[]> {
-  const codes = new Set<string>([baseUnit]);
-  const base = BUILT_IN_UNIT_FACTORS[baseUnit];
-  if (base) {
-    for (const [code, entry] of Object.entries(BUILT_IN_UNIT_FACTORS)) {
-      if (entry.family === base.family) codes.add(code);
-    }
-  }
   const pairs = await db.inventoryUnitConversion.findMany({
-    where: {
-      tenantId,
-      status: 'ACTIVE',
-      OR: [{ fromUnit: baseUnit }, { toUnit: baseUnit }],
-    },
+    where: { tenantId, status: 'ACTIVE' },
   });
-  for (const pair of pairs) {
-    codes.add(pair.fromUnit);
-    codes.add(pair.toUnit);
+  const codes = new Set<string>([baseUnit]);
+  const queue: string[] = [baseUnit];
+
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    const base = BUILT_IN_UNIT_FACTORS[current];
+    if (base) {
+      for (const [code, entry] of Object.entries(BUILT_IN_UNIT_FACTORS)) {
+        if (entry.family === base.family && !codes.has(code)) {
+          codes.add(code);
+          queue.push(code);
+        }
+      }
+    }
+    for (const pair of pairs) {
+      if (!(Number(pair.factor) > 0)) continue;
+      if (pair.fromUnit === current && !codes.has(pair.toUnit)) {
+        codes.add(pair.toUnit);
+        queue.push(pair.toUnit);
+      }
+      if (pair.toUnit === current && !codes.has(pair.fromUnit)) {
+        codes.add(pair.fromUnit);
+        queue.push(pair.fromUnit);
+      }
+    }
   }
   return [...codes];
 }

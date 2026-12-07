@@ -30,6 +30,7 @@ import {
   ServiceRequestResponseDto,
 } from './dto/service-request.dto';
 import { SiteService } from '../site/site.service';
+import { InventoryService } from '../inventory/inventory.service';
 
 function money(
   val: Prisma.Decimal | number | string | null | undefined,
@@ -59,6 +60,7 @@ export class QrMenuService {
     private readonly identity: IdentityContextService,
     private readonly opsNotify: OpsNotifyService,
     private readonly sites: SiteService,
+    private readonly inventory: InventoryService,
   ) {}
 
   async getPublicTableMenu(
@@ -631,7 +633,22 @@ export class QrMenuService {
             })),
           },
         },
+        include: { items: true },
       });
+
+      for (const item of order.items) {
+        await this.inventory.depleteForOrderItem(
+          tx,
+          {
+            id: item.id,
+            tenantId: item.tenantId,
+            branchId: item.branchId,
+            menuItemId: item.menuItemId,
+            quantity: item.quantity,
+          },
+          waiterMembershipId ?? null,
+        );
+      }
 
       await tx.tableSession.update({
         where: { id: session.id },

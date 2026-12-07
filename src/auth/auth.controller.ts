@@ -167,6 +167,14 @@ export class AuthController {
     return this.service.me(request.user);
   }
 
+  @ApiBearerAuth()
+  @Get('ability')
+  @UseGuards(AuthGuard('jwt'))
+  @HttpCode(HttpStatus.OK)
+  public ability(@Request() request) {
+    return this.service.getAbility(request.user);
+  }
+
   @ApiOkResponse({
     type: RefreshResponseDto,
   })

@@ -443,11 +443,35 @@ export class BranchesService {
     branchId: string,
   ): Promise<boolean> {
     if (context.roleCode === PLATFORM_ROLE_CODE) return true;
-    if (
-      context.roleCode === 'OWNER_ADMIN' ||
-      context.roleCode === 'STORE_MANAGER'
-    )
-      return true;
+    if (context.roleCode === 'OWNER_ADMIN') return true;
+    if (context.roleCode === 'STORE_MANAGER' && context.tenantId) {
+      const [mainWarehouse, profileEnt] = await Promise.all([
+        this.prisma.inventoryLocation.findFirst({
+          where: {
+            tenantId: context.tenantId,
+            type: 'MAIN_WAREHOUSE',
+            status: 'ACTIVE',
+          },
+          select: { id: true },
+        }),
+        this.prisma.tenantEntitlement.findFirst({
+          where: {
+            tenantId: context.tenantId,
+            entitlementKey: 'TENANT_PROFILE',
+            effectiveTo: null,
+          },
+          select: { valueJson: true },
+        }),
+      ]);
+      const val = profileEnt?.valueJson;
+      const featureCentralOn =
+        val && typeof val === 'object' && !Array.isArray(val)
+          ? (val as Record<string, unknown>).featureCentralWarehouse !== false
+          : true;
+      if (mainWarehouse && featureCentralOn) {
+        return true;
+      }
+    }
 
     if (!context.staffMembershipId) return false;
     const assignment = await this.prisma.branchStaffAssignment.findFirst({
