@@ -6,6 +6,8 @@ services:
     ports:
       - ${MAIL_CLIENT_PORT}:1080
       - ${MAIL_PORT}:1025
+    labels:
+      - io.portainer.accesscontrol.teams=restaurant
 
   mongo:
     image: mongo:8.2.6
@@ -17,6 +19,8 @@ services:
       - boilerplate-mongo-db:/data/db
     ports:
       - ${DATABASE_PORT}:27017
+    labels:
+      - io.portainer.accesscontrol.teams=restaurant
 
   mongo-express:
     image: mongo-express
@@ -27,6 +31,8 @@ services:
       ME_CONFIG_BASICAUTH_USERNAME: ${DATABASE_USERNAME}
       ME_CONFIG_BASICAUTH_PASSWORD: ${DATABASE_PASSWORD}
       ME_CONFIG_MONGODB_URL: mongodb://${DATABASE_USERNAME}:${DATABASE_PASSWORD}@mongo:${DATABASE_PORT}/
+    labels:
+      - io.portainer.accesscontrol.teams=restaurant
 
   # Uncomment to use redis
   # redis:
@@ -40,6 +46,8 @@ services:
       dockerfile: document.Dockerfile
     ports:
       - ${APP_PORT}:${APP_PORT}
+    labels:
+      - io.portainer.accesscontrol.teams=restaurant
 
 volumes:
   boilerplate-mongo-db:

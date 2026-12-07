@@ -7,6 +7,8 @@ services:
       MONGO_INITDB_ROOT_PASSWORD: ${DATABASE_PASSWORD}
     expose:
       - 27017
+    labels:
+      - io.portainer.accesscontrol.teams=restaurant
 
   maildev:
     build:
@@ -15,6 +17,8 @@ services:
     expose:
       - 1080
       - 1025
+    labels:
+      - io.portainer.accesscontrol.teams=restaurant
 
   # Uncomment to use redis
   # redis:
@@ -28,3 +32,5 @@ services:
       dockerfile: document.e2e.Dockerfile
     env_file:
       - env-example-document
+    labels:
+      - io.portainer.accesscontrol.teams=restaurant
