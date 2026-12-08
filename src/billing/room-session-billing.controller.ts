@@ -61,4 +61,25 @@ export class RoomSessionBillingController {
       idempotencyKey,
     );
   }
+
+  @Post(':id/close')
+  @HttpCode(HttpStatus.OK)
+  closeRoomSession(
+    @Request() request,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.billingService.closeRoomSession(String(request.user.id), id);
+  }
+
+  @Post(':id/post-to-room')
+  @HttpCode(HttpStatus.OK)
+  postToRoomFolio(
+    @Request() request,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.billingService.postRoomSessionToFolio(
+      String(request.user.id),
+      id,
+    );
+  }
 }

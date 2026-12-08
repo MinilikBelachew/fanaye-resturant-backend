@@ -104,4 +104,13 @@ export class BillsController {
   sendToWaiter(@Request() request, @Param('id', ParseUUIDPipe) id: string) {
     return this.billingService.sendBillToWaiter(String(request.user.id), id);
   }
+
+  @Post(':id/post-to-room')
+  @ApiOkResponse({
+    description: 'Posts a room-service bill onto the guest hotel stay folio',
+  })
+  @HttpCode(HttpStatus.OK)
+  postToRoom(@Request() request, @Param('id', ParseUUIDPipe) id: string) {
+    return this.billingService.postBillToRoomFolio(String(request.user.id), id);
+  }
 }

@@ -236,14 +236,14 @@ export class TenantRestorerService {
   }
 
   /**
-   * Ensures fixed system roles (1..8), permissions, and role-permission links
-   * exist locally even if the cloud archive omitted them.
+   * Ensures fixed system roles (1..13), permissions, and role-permission links
+   * exist and stay up to date locally even if the cloud archive omitted them.
    */
   async ensureSystemRolesAndPermissions(): Promise<void> {
     for (const role of SYSTEM_ROLES) {
       await this.prisma.restaurantRole.upsert({
         where: { id: role.id },
-        update: {},
+        update: { code: role.code, name: role.name },
         create: role,
       });
     }
@@ -270,7 +270,7 @@ export class TenantRestorerService {
           where: {
             roleId_permissionId: { roleId: role.id, permissionId },
           },
-          update: {},
+          update: { allowed: true },
           create: { roleId: role.id, permissionId, allowed: true },
         });
       }
@@ -365,6 +365,15 @@ function adaptStatementToLocalSchema(
   }
 
   const tableName = insertHeader[1];
+  // Local system roles & permissions are synchronized by code after restore via ensureSystemRolesAndPermissions()
+  // so differing auto-increment IDs between Cloud and Desktop never trigger unique code constraint failures.
+  if (
+    tableName === 'roles' ||
+    tableName === 'permissions' ||
+    tableName === 'role_permissions'
+  ) {
+    return null;
+  }
   const localCols = localColumnsByTable.get(tableName);
   if (!localCols) {
     skippedTables.add(tableName);

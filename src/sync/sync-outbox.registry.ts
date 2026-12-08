@@ -277,6 +277,27 @@ export const SYNC_TABLE_REGISTRY: SyncTableConfig[] = [
     allowPushToCloud: true,
     allowPullToDesktop: true,
   },
+  {
+    table: 'room_folio_charges',
+    pkColumns: ['id'],
+    hasTenantId: true,
+    allowPushToCloud: true,
+    allowPullToDesktop: true,
+  },
+  {
+    table: 'room_stay_payments',
+    pkColumns: ['id'],
+    hasTenantId: true,
+    allowPushToCloud: true,
+    allowPullToDesktop: true,
+  },
+  {
+    table: 'room_cash_handovers',
+    pkColumns: ['id'],
+    hasTenantId: true,
+    allowPushToCloud: true,
+    allowPullToDesktop: true,
+  },
 
   // 6. Drivers, vendors & inventory setup
   {
@@ -390,6 +411,25 @@ export const SYNC_TABLE_REGISTRY: SyncTableConfig[] = [
     allowPullToDesktop: true,
   },
   {
+    table: 'inventory_purchase_handovers',
+    pkColumns: ['id'],
+    hasTenantId: true,
+    allowPushToCloud: true,
+    allowPullToDesktop: true,
+  },
+  {
+    table: 'inventory_purchase_handover_lines',
+    pkColumns: ['id'],
+    hasTenantId: false,
+    allowPushToCloud: true,
+    allowPullToDesktop: true,
+    tenantLookup: {
+      parentTable: 'inventory_purchase_handovers',
+      fkCol: 'handover_id',
+      parentPkCol: 'id',
+    },
+  },
+  {
     table: 'inventory_transfers',
     pkColumns: ['id'],
     hasTenantId: true,
@@ -494,6 +534,13 @@ export const SYNC_TABLE_REGISTRY: SyncTableConfig[] = [
   },
   {
     table: 'outside_orders',
+    pkColumns: ['id'],
+    hasTenantId: true,
+    allowPushToCloud: true,
+    allowPullToDesktop: true,
+  },
+  {
+    table: 'butchery_sales',
     pkColumns: ['id'],
     hasTenantId: true,
     allowPushToCloud: true,

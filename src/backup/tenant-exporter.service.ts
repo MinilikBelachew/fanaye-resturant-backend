@@ -151,7 +151,7 @@ export class TenantExporterService {
 
     // 0. Export System Roles, Permissions & Subscription Plans (required by memberships & subscriptions)
     for (const sysTable of [
-      'restaurant_roles',
+      'roles',
       'permissions',
       'role_permissions',
       'subscription_plans',
@@ -225,7 +225,7 @@ export class TenantExporterService {
           WHEN table_name = 'tenant_settings' THEN 1
           WHEN table_name = 'tenant_entitlements' THEN 2
           WHEN table_name = 'tenant_staff_memberships' THEN 3
-          WHEN table_name = 'branch_staff_memberships' THEN 4
+          WHEN table_name = 'branch_staff_assignments' THEN 4
           WHEN table_name = 'menus' THEN 5
           WHEN table_name = 'menu_categories' THEN 6
           WHEN table_name = 'preparation_stations' THEN 7
@@ -255,6 +255,40 @@ export class TenantExporterService {
         }
       } catch (err: any) {
         this.logger.warn(`Skipping table ${table_name}: ${err.message}`);
+      }
+    }
+
+    // 6. Export child tables without direct tenant_id column (lookup through parent)
+    const childExports: Array<{ table: string; sql: string }> = [
+      {
+        table: 'menu_item_period_assignments',
+        sql: `SELECT mipa.* FROM public.menu_item_period_assignments mipa JOIN public.menu_items mi ON mi.id = mipa.menu_item_id WHERE mi.tenant_id = '${tenantId}'::uuid;`,
+      },
+      {
+        table: 'inventory_transfer_lines',
+        sql: `SELECT l.* FROM public.inventory_transfer_lines l JOIN public.inventory_transfers t ON t.id = l.transfer_id WHERE t.tenant_id = '${tenantId}'::uuid;`,
+      },
+      {
+        table: 'inventory_supply_request_lines',
+        sql: `SELECT l.* FROM public.inventory_supply_request_lines l JOIN public.inventory_supply_requests r ON r.id = l.request_id WHERE r.tenant_id = '${tenantId}'::uuid;`,
+      },
+      {
+        table: 'inventory_purchase_handover_lines',
+        sql: `SELECT l.* FROM public.inventory_purchase_handover_lines l JOIN public.inventory_purchase_handovers h ON h.id = l.handover_id WHERE h.tenant_id = '${tenantId}'::uuid;`,
+      },
+      {
+        table: 'inventory_production_inputs',
+        sql: `SELECT i.* FROM public.inventory_production_inputs i JOIN public.inventory_production_batches b ON b.id = i.batch_id WHERE b.tenant_id = '${tenantId}'::uuid;`,
+      },
+    ];
+    for (const child of childExports) {
+      try {
+        const rows: any[] = await this.prisma.$queryRawUnsafe(child.sql);
+        if (rows && rows.length > 0) {
+          appendTableInserts(child.table, rows);
+        }
+      } catch (err: any) {
+        this.logger.warn(`Skipping child table ${child.table}: ${err.message}`);
       }
     }
 

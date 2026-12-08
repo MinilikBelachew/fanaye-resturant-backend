@@ -7,6 +7,7 @@ export type SystemRoleCode =
   | 'DISPATCHER'
   | 'STORE_MANAGER'
   | 'RECEPTIONIST'
+  | 'DRIVER'
   | 'CHEF'
   | 'BUTCHER'
   | 'FNB_MANAGER'
@@ -21,6 +22,7 @@ export const SYSTEM_ROLES: Array<{ id: number; code: SystemRoleCode; name: strin
   { id: 6, code: 'DISPATCHER', name: 'Dispatcher' },
   { id: 7, code: 'STORE_MANAGER', name: 'Store manager' },
   { id: 8, code: 'RECEPTIONIST', name: 'Receptionist' },
+  { id: 9, code: 'DRIVER', name: 'Driver' },
   { id: 10, code: 'CHEF', name: 'Chef' },
   { id: 11, code: 'BUTCHER', name: 'Butcher' },
   { id: 12, code: 'FNB_MANAGER', name: 'F&B Manager' },
@@ -213,7 +215,8 @@ export const SYSTEM_ROLE_PERMISSIONS: Record<SystemRoleCode, string[] | '*'> = {
     'cash_pouch.read',
     'inventory.material.return',
   ],
-  RECEPTIONIST: ['rooms.read', 'rooms.operate'],
+  RECEPTIONIST: ['rooms.read', 'rooms.operate', 'rooms.admin'],
+  DRIVER: [],
   DISPATCHER: [
     'table.start_session',
     'table.view_assigned',

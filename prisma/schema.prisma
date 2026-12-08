@@ -202,6 +202,9 @@ model Tenant {
   roomStays                  RoomStay[]
   roomSessions               RoomSession[]
   stayMealEntitlements       StayMealEntitlement[]
+  roomFolioCharges           RoomFolioCharge[]
+  roomStayPayments           RoomStayPayment[]
+  roomCashHandovers          RoomCashHandover[]
   roomFloorCoverages         RoomFloorCoverage[]
   orders                     Order[]
   orderItems                 OrderItem[]
@@ -396,6 +399,9 @@ model Branch {
   roomStays                 RoomStay[]
   roomSessions              RoomSession[]
   stayMealEntitlements      StayMealEntitlement[]
+  roomFolioCharges          RoomFolioCharge[]
+  roomStayPayments          RoomStayPayment[]
+  roomCashHandovers         RoomCashHandover[]
   roomFloorCoverages        RoomFloorCoverage[]
   orders                    Order[]
   orderItems                OrderItem[]
@@ -563,6 +569,10 @@ model TenantStaffMembership {
   checkedOutRoomStays        RoomStay[]                     @relation("RoomStayCheckedOutBy")
   primaryRoomSessions        RoomSession[]                  @relation("RoomSessionWaiter")
   closedRoomSessions         RoomSession[]                  @relation("RoomSessionClosedBy")
+  createdRoomFolioCharges    RoomFolioCharge[]              @relation("RoomFolioChargeCreatedBy")
+  collectedRoomStayPayments  RoomStayPayment[]              @relation("RoomStayPaymentCollectedBy")
+  roomCashHandoversSent      RoomCashHandover[]             @relation("RoomCashHandoverSentBy")
+  roomCashHandoversReceived  RoomCashHandover[]             @relation("RoomCashHandoverReceivedBy")
   roomFloorCoverages         RoomFloorCoverage[]            @relation("RoomFloorCoverageWaiter")
   createdOrders              Order[]
   cancelledOrderItems        OrderItem[]                    @relation("OrderItemCancelledBy")
@@ -1344,9 +1354,14 @@ model HotelRoom {
   tenantId                  String    @map("tenant_id") @db.Uuid
   branchId                  String    @map("branch_id") @db.Uuid
   roomNumber                String    @map("room_number") @db.VarChar(40)
+  roomType                  String    @default("STANDARD") @map("room_type") @db.VarChar(40)
   floor                     String?   @db.VarChar(40)
   wing                      String?   @db.VarChar(40)
-  /// AVAILABLE | OCCUPIED | OOO
+  pricePerNight             Decimal   @default(0) @map("price_per_night") @db.Decimal(19, 2)
+  breakfastRatePerNight     Decimal   @default(0) @map("breakfast_rate_per_night") @db.Decimal(19, 2)
+  maxGuests                 Int       @default(2) @map("max_guests")
+  notes                     String?   @db.VarChar(300)
+  /// AVAILABLE | OCCUPIED | CLEANING | OOO
   status                    String    @default("AVAILABLE") @db.VarChar(20)
   defaultWaiterMembershipId String?   @map("default_waiter_membership_id") @db.Uuid
   sortOrder                 Int       @default(0) @map("sort_order")
@@ -1376,12 +1391,21 @@ model RoomStay {
   kids                     Int       @default(0)
   /// NONE | BREAKFAST
   mealPlan                 String    @default("NONE") @map("meal_plan") @db.VarChar(24)
-  /// IN_HOUSE | CHECKED_OUT | CANCELLED
-  status                   String    @default("IN_HOUSE") @db.VarChar(24)
+  /// RESERVED | IN_HOUSE | CHECKED_OUT | CANCELLED | NO_SHOW
+  status                   String    @default("IN_HOUSE") @map("status") @db.VarChar(24)
+  reservationCode          String?   @map("reservation_code") @db.VarChar(32)
   guestIdImageUrl          String?   @map("guest_id_image_url") @db.VarChar(500)
+  plannedCheckInAt         DateTime? @map("planned_check_in_at") @db.Timestamptz(6)
   checkInAt                DateTime  @map("check_in_at") @db.Timestamptz(6)
   plannedCheckOutAt        DateTime  @map("planned_check_out_at") @db.Timestamptz(6)
   checkedOutAt             DateTime? @map("checked_out_at") @db.Timestamptz(6)
+  ratePerNightSnapshot     Decimal   @default(0) @map("rate_per_night_snapshot") @db.Decimal(19, 2)
+  breakfastRateSnapshot    Decimal   @default(0) @map("breakfast_rate_snapshot") @db.Decimal(19, 2)
+  nights                   Int       @default(1)
+  discountAmount           Decimal   @default(0) @map("discount_amount") @db.Decimal(19, 2)
+  notes                    String?   @db.VarChar(400)
+  cancelledAt              DateTime? @map("cancelled_at") @db.Timestamptz(6)
+  cancelReason             String?   @map("cancel_reason") @db.VarChar(300)
   checkedInByMembershipId  String    @map("checked_in_by_membership_id") @db.Uuid
   checkedOutByMembershipId String?   @map("checked_out_by_membership_id") @db.Uuid
   createdAt                DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
@@ -1394,10 +1418,100 @@ model RoomStay {
   checkedOutBy TenantStaffMembership? @relation("RoomStayCheckedOutBy", fields: [checkedOutByMembershipId], references: [id], onDelete: SetNull)
   entitlements StayMealEntitlement[]
   sessions     RoomSession[]
+  folioCharges RoomFolioCharge[]
+  payments     RoomStayPayment[]
 
   @@index([tenantId, branchId, status, checkInAt], map: "ix_room_stays__branch_status")
   @@index([hotelRoomId, status], map: "ix_room_stays__room_status")
   @@map("room_stays")
+}
+
+model RoomFolioCharge {
+  id                    String    @id @default(uuid()) @db.Uuid
+  tenantId              String    @map("tenant_id") @db.Uuid
+  branchId              String    @map("branch_id") @db.Uuid
+  roomStayId            String    @map("room_stay_id") @db.Uuid
+  /// ROOM_SERVICE | EXTRA | LATE_CHECKOUT | DISCOUNT
+  chargeType            String    @default("EXTRA") @map("charge_type") @db.VarChar(32)
+  description           String    @db.VarChar(240)
+  quantity              Decimal   @default(1) @db.Decimal(12, 2)
+  unitAmount            Decimal   @map("unit_amount") @db.Decimal(19, 2)
+  totalAmount           Decimal   @map("total_amount") @db.Decimal(19, 2)
+  billId                String?   @unique @map("bill_id") @db.Uuid
+  businessDate          DateTime  @map("business_date") @db.Date
+  createdByMembershipId String?   @map("created_by_membership_id") @db.Uuid
+  voidedAt              DateTime? @map("voided_at") @db.Timestamptz(6)
+  voidReason            String?   @map("void_reason") @db.VarChar(240)
+  createdAt             DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt             DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant    Tenant                 @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  branch    Branch                 @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  roomStay  RoomStay               @relation(fields: [roomStayId], references: [id], onDelete: Cascade)
+  bill      Bill?                  @relation(fields: [billId], references: [id], onDelete: SetNull)
+  createdBy TenantStaffMembership? @relation("RoomFolioChargeCreatedBy", fields: [createdByMembershipId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, branchId, businessDate], map: "ix_room_folio_charges__branch_date")
+  @@index([roomStayId], map: "ix_room_folio_charges__stay")
+  @@map("room_folio_charges")
+}
+
+model RoomStayPayment {
+  id                      String    @id @default(uuid()) @db.Uuid
+  tenantId                String    @map("tenant_id") @db.Uuid
+  branchId                String    @map("branch_id") @db.Uuid
+  roomStayId              String    @map("room_stay_id") @db.Uuid
+  businessDate            DateTime  @map("business_date") @db.Date
+  /// DEPOSIT | CHECK_IN | PARTIAL | CHECK_OUT | REFUND
+  paymentStage            String    @default("CHECK_IN") @map("payment_stage") @db.VarChar(24)
+  /// CASH | TRANSFER | CARD
+  method                  String    @db.VarChar(20)
+  /// CBE | TELEBIRR | DASHEN | AWASH | BOA | CBEBIRR | OTHER
+  bankProvider            String?   @map("bank_provider") @db.VarChar(32)
+  referenceNumber         String?   @map("reference_number") @db.VarChar(120)
+  receiptImageUrl         String?   @map("receipt_image_url") @db.VarChar(500)
+  amount                  Decimal   @db.Decimal(19, 2)
+  note                    String?   @db.VarChar(240)
+  collectedByMembershipId String?   @map("collected_by_membership_id") @db.Uuid
+  voidedAt                DateTime? @map("voided_at") @db.Timestamptz(6)
+  voidReason              String?   @map("void_reason") @db.VarChar(240)
+  paidAt                  DateTime  @default(now()) @map("paid_at") @db.Timestamptz(6)
+  createdAt               DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt               DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant      Tenant                 @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  branch      Branch                 @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  roomStay    RoomStay               @relation(fields: [roomStayId], references: [id], onDelete: Cascade)
+  collectedBy TenantStaffMembership? @relation("RoomStayPaymentCollectedBy", fields: [collectedByMembershipId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, branchId, businessDate], map: "ix_room_stay_payments__branch_date")
+  @@index([roomStayId], map: "ix_room_stay_payments__stay")
+  @@map("room_stay_payments")
+}
+
+model RoomCashHandover {
+  id                       String    @id @default(uuid()) @db.Uuid
+  tenantId                 String    @map("tenant_id") @db.Uuid
+  branchId                 String    @map("branch_id") @db.Uuid
+  businessDate             DateTime  @map("business_date") @db.Date
+  amount                   Decimal   @db.Decimal(19, 2)
+  note                     String?   @db.VarChar(300)
+  /// PENDING | CONFIRMED
+  status                   String    @default("PENDING") @db.VarChar(20)
+  handedOverByMembershipId String?   @map("handed_over_by_membership_id") @db.Uuid
+  receivedByMembershipId   String?   @map("received_by_membership_id") @db.Uuid
+  handedOverAt             DateTime  @default(now()) @map("handed_over_at") @db.Timestamptz(6)
+  confirmedAt              DateTime? @map("confirmed_at") @db.Timestamptz(6)
+  createdAt                DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt                DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant       Tenant                 @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  branch       Branch                 @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  handedOverBy TenantStaffMembership? @relation("RoomCashHandoverSentBy", fields: [handedOverByMembershipId], references: [id], onDelete: SetNull)
+  receivedBy   TenantStaffMembership? @relation("RoomCashHandoverReceivedBy", fields: [receivedByMembershipId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, branchId, businessDate], map: "ix_room_cash_handovers__branch_date")
+  @@map("room_cash_handovers")
 }
 
 model RoomSession {
@@ -1736,9 +1850,10 @@ model Bill {
   outsideOrder   OutsideOrder?          @relation(fields: [outsideOrderId], references: [id], onDelete: Restrict)
   generatedBy    TenantStaffMembership  @relation("BillGeneratedBy", fields: [generatedByMembershipId], references: [id], onDelete: Restrict)
   closedBy       TenantStaffMembership? @relation("BillClosedBy", fields: [closedByMembershipId], references: [id], onDelete: SetNull)
-  lines          BillLine[]
-  reopenRequests BillReopenRequest[]
-  payments       Payment[]
+  lines           BillLine[]
+  reopenRequests  BillReopenRequest[]
+  payments        Payment[]
+  roomFolioCharge RoomFolioCharge?
 
   @@index([tenantId, branchId, businessDate], map: "ix_bills__branch_date")
   @@unique([branchId, billNumber], map: "uq_bills__branch_number")
