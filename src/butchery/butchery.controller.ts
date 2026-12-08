@@ -153,4 +153,29 @@ export class ButcheryController {
       body.tableSessionId,
     );
   }
+
+  @Get('cash-summary')
+  getCashSummary(
+    @Request() req,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+  ) {
+    return this.service.getCashSummary(String(req.user.id), { from, to });
+  }
+
+  @Post('cash-handovers')
+  createCashHandover(
+    @Request() req,
+    @Body() body: { amount: number; note?: string },
+  ) {
+    return this.service.createCashHandover(String(req.user.id), body);
+  }
+
+  @Post('cash-handovers/:id/confirm')
+  confirmCashHandover(
+    @Request() req,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.service.confirmCashHandover(String(req.user.id), id);
+  }
 }

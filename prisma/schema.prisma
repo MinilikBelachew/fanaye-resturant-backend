@@ -205,6 +205,7 @@ model Tenant {
   roomFolioCharges           RoomFolioCharge[]
   roomStayPayments           RoomStayPayment[]
   roomCashHandovers          RoomCashHandover[]
+  butcheryCashHandovers      ButcheryCashHandover[]
   roomFloorCoverages         RoomFloorCoverage[]
   orders                     Order[]
   orderItems                 OrderItem[]
@@ -402,6 +403,7 @@ model Branch {
   roomFolioCharges          RoomFolioCharge[]
   roomStayPayments          RoomStayPayment[]
   roomCashHandovers         RoomCashHandover[]
+  butcheryCashHandovers     ButcheryCashHandover[]
   roomFloorCoverages        RoomFloorCoverage[]
   orders                    Order[]
   orderItems                OrderItem[]
@@ -573,6 +575,8 @@ model TenantStaffMembership {
   collectedRoomStayPayments  RoomStayPayment[]              @relation("RoomStayPaymentCollectedBy")
   roomCashHandoversSent      RoomCashHandover[]             @relation("RoomCashHandoverSentBy")
   roomCashHandoversReceived  RoomCashHandover[]             @relation("RoomCashHandoverReceivedBy")
+  butcheryCashHandoversSent  ButcheryCashHandover[]         @relation("ButcheryCashHandoverSentBy")
+  butcheryCashHandoversRecv  ButcheryCashHandover[]         @relation("ButcheryCashHandoverReceivedBy")
   roomFloorCoverages         RoomFloorCoverage[]            @relation("RoomFloorCoverageWaiter")
   createdOrders              Order[]
   cancelledOrderItems        OrderItem[]                    @relation("OrderItemCancelledBy")
@@ -3540,6 +3544,31 @@ model ButcherySale {
 
   @@index([tenantId, branchId, businessDate, status], map: "ix_butchery_sales__branch_date_status")
   @@map("butchery_sales")
+}
+
+model ButcheryCashHandover {
+  id                       String    @id @default(uuid()) @db.Uuid
+  tenantId                 String    @map("tenant_id") @db.Uuid
+  branchId                 String    @map("branch_id") @db.Uuid
+  businessDate             DateTime  @map("business_date") @db.Date
+  amount                   Decimal   @db.Decimal(19, 2)
+  note                     String?   @db.VarChar(300)
+  /// PENDING | CONFIRMED
+  status                   String    @default("PENDING") @db.VarChar(20)
+  handedOverByMembershipId String?   @map("handed_over_by_membership_id") @db.Uuid
+  receivedByMembershipId   String?   @map("received_by_membership_id") @db.Uuid
+  handedOverAt             DateTime  @default(now()) @map("handed_over_at") @db.Timestamptz(6)
+  confirmedAt              DateTime? @map("confirmed_at") @db.Timestamptz(6)
+  createdAt                DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt                DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant       Tenant                 @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  branch       Branch                 @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  handedOverBy TenantStaffMembership? @relation("ButcheryCashHandoverSentBy", fields: [handedOverByMembershipId], references: [id], onDelete: SetNull)
+  receivedBy   TenantStaffMembership? @relation("ButcheryCashHandoverReceivedBy", fields: [receivedByMembershipId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, branchId, businessDate], map: "ix_butchery_cash_handovers__branch_date")
+  @@map("butchery_cash_handovers")
 }
 
 model SystemErrorEvent {

@@ -939,4 +939,298 @@ export class ButcheryService {
       },
     };
   }
+
+  // ---------------------------------------------------------------------------
+  // Flow 3: Butchery Cash Drawer & Handover to Manager / Owner
+  // ---------------------------------------------------------------------------
+
+  private formatHandoverRow(h: {
+    id: string;
+    businessDate: Date;
+    amount: Prisma.Decimal | number | string;
+    note: string | null;
+    status: string;
+    handedOverAt: Date;
+    confirmedAt: Date | null;
+    handedOverBy: { employeeDisplayName: string } | null;
+    receivedBy: { employeeDisplayName: string } | null;
+  }) {
+    return {
+      id: h.id,
+      businessDate: h.businessDate.toISOString().slice(0, 10),
+      amount: Math.round(Number(h.amount || 0) * 100) / 100,
+      note: h.note,
+      status: h.status,
+      handedOverByName: h.handedOverBy?.employeeDisplayName ?? null,
+      receivedByName: h.receivedBy?.employeeDisplayName ?? null,
+      handedOverAt: h.handedOverAt.toISOString(),
+      confirmedAt: h.confirmedAt ? h.confirmedAt.toISOString() : null,
+    };
+  }
+
+  async getCashSummary(
+    userId: string,
+    query?: { from?: string; to?: string },
+  ) {
+    const ctx = await this.requireContext(userId);
+    const settings = await this.prisma.branchSettings.findUnique({
+      where: { branchId: ctx.branchId! },
+      select: { butcheryEnabled: true },
+    });
+    const enabled = Boolean(settings?.butcheryEnabled);
+    const tz = await this.getBranchTimezone(ctx.branchId!);
+    const defaultDay = businessDateUtc(new Date(), tz);
+    const defaultYmd = defaultDay.toISOString().slice(0, 10);
+
+    const fromYmd =
+      query?.from && /^\d{4}-\d{2}-\d{2}$/.test(query.from.trim())
+        ? query.from.trim()
+        : defaultYmd;
+    const toYmd =
+      query?.to && /^\d{4}-\d{2}-\d{2}$/.test(query.to.trim())
+        ? query.to.trim()
+        : fromYmd;
+
+    const fromDate = new Date(`${fromYmd}T00:00:00.000Z`);
+    const toDate = new Date(`${toYmd}T00:00:00.000Z`);
+    const rangeStart = fromDate <= toDate ? fromDate : toDate;
+    const rangeEnd = fromDate <= toDate ? toDate : fromDate;
+
+    if (!enabled) {
+      return {
+        data: {
+          enabled: false,
+          range: {
+            from: rangeStart.toISOString().slice(0, 10),
+            to: rangeEnd.toISOString().slice(0, 10),
+            approvedCash: 0,
+            approvedTransfer: 0,
+            approvedCount: 0,
+            pendingCount: 0,
+            rejectedCount: 0,
+            transferByChannel: [],
+          },
+          drawer: {
+            allTimeApprovedCash: 0,
+            confirmedHandoverTotal: 0,
+            pendingHandoverTotal: 0,
+            cashInDrawer: 0,
+          },
+          handovers: [],
+        },
+      };
+    }
+
+    const [rangeSales, allApprovedCashAgg, allHandovers, visibleHandovers] =
+      await Promise.all([
+        this.prisma.butcherySale.findMany({
+          where: {
+            tenantId: ctx.tenantId!,
+            branchId: ctx.branchId!,
+            businessDate: { gte: rangeStart, lte: rangeEnd },
+          },
+          select: {
+            status: true,
+            paymentMethod: true,
+            transferChannel: true,
+            totalAmount: true,
+          },
+        }),
+        this.prisma.butcherySale.aggregate({
+          where: {
+            tenantId: ctx.tenantId!,
+            branchId: ctx.branchId!,
+            status: 'APPROVED',
+            paymentMethod: 'CASH',
+          },
+          _sum: { totalAmount: true },
+        }),
+        this.prisma.butcheryCashHandover.findMany({
+          where: {
+            tenantId: ctx.tenantId!,
+            branchId: ctx.branchId!,
+          },
+          select: { status: true, amount: true },
+        }),
+        this.prisma.butcheryCashHandover.findMany({
+          where: {
+            tenantId: ctx.tenantId!,
+            branchId: ctx.branchId!,
+            OR: [
+              { businessDate: { gte: rangeStart, lte: rangeEnd } },
+              { status: 'PENDING' },
+            ],
+          },
+          include: {
+            handedOverBy: { select: { employeeDisplayName: true } },
+            receivedBy: { select: { employeeDisplayName: true } },
+          },
+          orderBy: { handedOverAt: 'desc' },
+          take: 50,
+        }),
+      ]);
+
+    let approvedCash = 0;
+    let approvedTransfer = 0;
+    let approvedCount = 0;
+    let pendingCount = 0;
+    let rejectedCount = 0;
+    const channelMap = new Map<string, { channel: string; count: number; total: number }>();
+
+    for (const s of rangeSales) {
+      const amt = Number(s.totalAmount || 0);
+      if (s.status === 'APPROVED') {
+        approvedCount++;
+        if (s.paymentMethod === 'CASH') {
+          approvedCash += amt;
+        } else {
+          approvedTransfer += amt;
+          const ch = (s.transferChannel || 'BANK').toUpperCase();
+          const prev = channelMap.get(ch) ?? { channel: ch, count: 0, total: 0 };
+          prev.count += 1;
+          prev.total = Math.round((prev.total + amt) * 100) / 100;
+          channelMap.set(ch, prev);
+        }
+      } else if (s.status === 'PENDING_APPROVAL') {
+        pendingCount++;
+      } else if (s.status === 'REJECTED') {
+        rejectedCount++;
+      }
+    }
+
+    const allTimeApprovedCash = Number(allApprovedCashAgg._sum.totalAmount || 0);
+    const confirmedHandoverTotal = allHandovers
+      .filter((h) => h.status === 'CONFIRMED')
+      .reduce((sum, h) => sum + Number(h.amount || 0), 0);
+    const pendingHandoverTotal = allHandovers
+      .filter((h) => h.status === 'PENDING')
+      .reduce((sum, h) => sum + Number(h.amount || 0), 0);
+    const cashInDrawer = Math.max(
+      0,
+      allTimeApprovedCash - confirmedHandoverTotal - pendingHandoverTotal,
+    );
+
+    const round2 = (n: number) => Math.round(n * 100) / 100;
+
+    return {
+      data: {
+        enabled: true,
+        range: {
+          from: rangeStart.toISOString().slice(0, 10),
+          to: rangeEnd.toISOString().slice(0, 10),
+          approvedCash: round2(approvedCash),
+          approvedTransfer: round2(approvedTransfer),
+          approvedCount,
+          pendingCount,
+          rejectedCount,
+          transferByChannel: Array.from(channelMap.values()),
+        },
+        drawer: {
+          allTimeApprovedCash: round2(allTimeApprovedCash),
+          confirmedHandoverTotal: round2(confirmedHandoverTotal),
+          pendingHandoverTotal: round2(pendingHandoverTotal),
+          cashInDrawer: round2(cashInDrawer),
+        },
+        handovers: visibleHandovers.map((h) => this.formatHandoverRow(h)),
+      },
+    };
+  }
+
+  async createCashHandover(
+    userId: string,
+    dto: { amount: number; note?: string },
+  ) {
+    const ctx = await this.requireContext(userId);
+    await this.assertButcheryEnabled(ctx.branchId!);
+    this.assertCanOperateButchery(ctx);
+
+    const amount = Math.round(Number(dto.amount) * 100) / 100;
+    if (!Number.isFinite(amount) || amount <= 0) {
+      throw new BadRequestException('Handover amount must be greater than 0.');
+    }
+
+    const tz = await this.getBranchTimezone(ctx.branchId!);
+    const today = businessDateUtc(new Date(), tz);
+
+    const created = await this.prisma.butcheryCashHandover.create({
+      data: {
+        tenantId: ctx.tenantId!,
+        branchId: ctx.branchId!,
+        businessDate: today,
+        amount: new Prisma.Decimal(amount.toFixed(2)),
+        note: dto.note?.trim() || null,
+        status: 'PENDING',
+        handedOverByMembershipId: ctx.staffMembershipId!,
+      },
+      include: {
+        handedOverBy: { select: { employeeDisplayName: true } },
+        receivedBy: { select: { employeeDisplayName: true } },
+      },
+    });
+
+    this.opsNotify.broadcast({
+      type: OpsEventType.CASH_DROP_PENDING,
+      tenantId: ctx.tenantId!,
+      branchId: ctx.branchId!,
+      severity: 'ATTENTION',
+      title: 'Butchery Cash Handover Pending',
+      body: `${created.handedOverBy?.employeeDisplayName || 'Butcher'} handed over ETB ${amount.toFixed(2)} for manager confirmation.`,
+      relatedEntityType: 'ButcheryCashHandover',
+      relatedEntityId: created.id,
+      payload: { handoverId: created.id, amount },
+    });
+
+    return { data: this.formatHandoverRow(created) };
+  }
+
+  async confirmCashHandover(userId: string, handoverId: string) {
+    const ctx = await this.requireContext(userId);
+    await this.assertButcheryEnabled(ctx.branchId!);
+    if (!['OWNER_ADMIN', 'MANAGER'].includes(ctx.roleCode)) {
+      throw new ForbiddenException(
+        'Only Owner or Branch Manager can confirm butchery cash handovers.',
+      );
+    }
+
+    const existing = await this.prisma.butcheryCashHandover.findFirst({
+      where: {
+        id: handoverId,
+        tenantId: ctx.tenantId!,
+        branchId: ctx.branchId!,
+      },
+    });
+    if (!existing) {
+      throw new NotFoundException('Butchery cash handover not found.');
+    }
+    if (existing.status === 'CONFIRMED') {
+      throw new ConflictException('Butchery cash handover already confirmed.');
+    }
+
+    const updated = await this.prisma.butcheryCashHandover.update({
+      where: { id: existing.id },
+      data: {
+        status: 'CONFIRMED',
+        confirmedAt: new Date(),
+        receivedByMembershipId: ctx.staffMembershipId ?? null,
+      },
+      include: {
+        handedOverBy: { select: { employeeDisplayName: true } },
+        receivedBy: { select: { employeeDisplayName: true } },
+      },
+    });
+
+    this.opsNotify.broadcast({
+      type: OpsEventType.CASH_DROP_RESOLVED,
+      tenantId: ctx.tenantId!,
+      branchId: ctx.branchId!,
+      severity: 'INFO',
+      title: 'Butchery Cash Handover Confirmed',
+      body: `Confirmed receipt of ETB ${Number(updated.amount).toFixed(2)}.`,
+      relatedEntityType: 'ButcheryCashHandover',
+      relatedEntityId: updated.id,
+      payload: { handoverId: updated.id, status: 'CONFIRMED' },
+    });
+
+    return { data: this.formatHandoverRow(updated) };
+  }
 }

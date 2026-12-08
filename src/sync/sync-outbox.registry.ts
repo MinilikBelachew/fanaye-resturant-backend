@@ -546,6 +546,13 @@ export const SYNC_TABLE_REGISTRY: SyncTableConfig[] = [
     allowPushToCloud: true,
     allowPullToDesktop: true,
   },
+  {
+    table: 'butchery_cash_handovers',
+    pkColumns: ['id'],
+    hasTenantId: true,
+    allowPushToCloud: true,
+    allowPullToDesktop: true,
+  },
 
   // 8. Orders & kitchen execution
   {
