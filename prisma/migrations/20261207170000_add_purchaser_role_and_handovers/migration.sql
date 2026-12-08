@@ -23,6 +23,18 @@ ON CONFLICT ("id") DO UPDATE
 SET "code" = EXCLUDED."code",
     "name" = EXCLUDED."name";
 
+SELECT setval(
+  pg_get_serial_sequence('roles', 'id'),
+  COALESCE((SELECT MAX("id") FROM "roles"), 1),
+  (SELECT COUNT(*) > 0 FROM "roles")
+);
+
+SELECT setval(
+  pg_get_serial_sequence('permissions', 'id'),
+  COALESCE((SELECT MAX("id") FROM "permissions"), 1),
+  (SELECT COUNT(*) > 0 FROM "permissions")
+);
+
 INSERT INTO "permissions" ("code", "domain")
 VALUES ('inventory.purchase.submit', 'INVENTORY')
 ON CONFLICT ("code") DO UPDATE

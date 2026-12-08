@@ -208,6 +208,8 @@ export class RoomsService {
           floor: dto.floor?.trim() || null,
           wing: dto.wing?.trim() || null,
           pricePerNight: round2(dto.pricePerNight ?? 0),
+          dayUseRate: round2(dto.dayUseRate ?? 0),
+          hourlyRate: round2(dto.hourlyRate ?? 0),
           breakfastRatePerNight: round2(dto.breakfastRatePerNight ?? 0),
           maxGuests: dto.maxGuests ?? 2,
           notes: dto.notes?.trim() || null,
@@ -271,6 +273,12 @@ export class RoomsService {
           ...(dto.wing !== undefined ? { wing: dto.wing?.trim() || null } : {}),
           ...(dto.pricePerNight !== undefined
             ? { pricePerNight: round2(dto.pricePerNight) }
+            : {}),
+          ...(dto.dayUseRate !== undefined
+            ? { dayUseRate: round2(dto.dayUseRate) }
+            : {}),
+          ...(dto.hourlyRate !== undefined
+            ? { hourlyRate: round2(dto.hourlyRate) }
             : {}),
           ...(dto.breakfastRatePerNight !== undefined
             ? { breakfastRatePerNight: round2(dto.breakfastRatePerNight) }
@@ -511,6 +519,7 @@ export class RoomsService {
     }
 
     const nights = computeNights(startAt, endAt);
+    const hours = computeHours(startAt, endAt);
     const rooms = await this.prisma.hotelRoom.findMany({
       where: { branchId: context.branchId!, archivedAt: null },
       include: {
@@ -523,6 +532,7 @@ export class RoomsService {
           select: {
             id: true,
             status: true,
+            stayMode: true,
             guestName: true,
             reservationCode: true,
             checkInAt: true,
@@ -542,14 +552,25 @@ export class RoomsService {
         return startAt < sEnd && endAt > sStart;
       });
       const available = room.status !== 'OOO' && conflicts.length === 0;
+      const hourlyRate = num(room.hourlyRate);
+      const dayUseRate = num(room.dayUseRate);
+      const estimatedDayUseTotal =
+        hourlyRate > 0
+          ? round2(hours * hourlyRate)
+          : dayUseRate > 0
+            ? round2(dayUseRate)
+            : round2(num(room.pricePerNight));
       return {
         ...this.toRoomDto(room),
         availableForDates: available,
         estimatedNights: nights,
+        estimatedHours: hours,
         estimatedRoomTotal: round2(nights * num(room.pricePerNight)),
+        estimatedDayUseTotal,
         conflicts: conflicts.map((c) => ({
           id: c.id,
           status: c.status,
+          stayMode: c.stayMode,
           guestName: c.guestName,
           reservationCode: c.reservationCode,
           checkInAt: c.plannedCheckInAt ?? c.checkInAt,
@@ -558,7 +579,7 @@ export class RoomsService {
       };
     });
 
-    return { data, meta: { from: startAt, to: endAt, nights } };
+    return { data, meta: { from: startAt, to: endAt, nights, hours } };
   }
 
   async createReservation(userId: string, dto: CreateReservationDto) {
@@ -602,13 +623,34 @@ export class RoomsService {
       plannedCheckOutAt,
     );
 
+    const stayMode = dto.stayMode === 'DAY_USE' ? 'DAY_USE' : 'OVERNIGHT';
     const mealPlan =
       dto.mealPlan === 'BREAKFAST' && settings.breakfastEntitlementEnabled
         ? 'BREAKFAST'
         : 'NONE';
-    const nights = computeNights(plannedCheckInAt, plannedCheckOutAt);
+    const isDayUse = stayMode === 'DAY_USE';
+    const nights = isDayUse
+      ? 0
+      : computeNights(plannedCheckInAt, plannedCheckOutAt);
+    const hours = isDayUse
+      ? computeHours(plannedCheckInAt, plannedCheckOutAt)
+      : 0;
+    const hourlyBilling =
+      isDayUse &&
+      (dto.hourlyBilling !== undefined
+        ? dto.hourlyBilling
+        : num(room.hourlyRate) > 0);
+    const defaultDayRate = hourlyBilling
+      ? num(room.hourlyRate)
+      : num(room.dayUseRate) > 0
+        ? num(room.dayUseRate)
+        : num(room.pricePerNight);
     const ratePerNightSnapshot = round2(
-      dto.ratePerNight !== undefined ? dto.ratePerNight : num(room.pricePerNight),
+      dto.ratePerNight !== undefined
+        ? dto.ratePerNight
+        : isDayUse
+          ? defaultDayRate
+          : num(room.pricePerNight),
     );
     const breakfastRateSnapshot = round2(
       dto.breakfastRatePerNight !== undefined
@@ -628,6 +670,7 @@ export class RoomsService {
           guestPhone: dto.guestPhone?.trim() || null,
           adults: dto.adults ?? 1,
           kids: dto.kids ?? 0,
+          stayMode,
           mealPlan,
           status: 'RESERVED',
           reservationCode,
@@ -637,6 +680,8 @@ export class RoomsService {
           ratePerNightSnapshot,
           breakfastRateSnapshot,
           nights,
+          hours,
+          hourlyBilling,
           discountAmount,
           notes: dto.notes?.trim() || null,
           guestIdImageUrl: dto.guestIdImageUrl?.trim() || null,
@@ -699,11 +744,16 @@ export class RoomsService {
       throw new ConflictException('Room already has an in-house guest.');
     }
 
+    const stayMode = dto.stayMode === 'DAY_USE' ? 'DAY_USE' : 'OVERNIGHT';
+    const isDayUse = stayMode === 'DAY_USE';
     const mealPlan =
       dto.mealPlan === 'BREAKFAST' && settings.breakfastEntitlementEnabled
         ? 'BREAKFAST'
         : 'NONE';
-    const checkInAt = new Date();
+    const checkInAt =
+      isDayUse && dto.plannedCheckInAt
+        ? parseCheckIn(dto.plannedCheckInAt)
+        : new Date();
     const plannedCheckOutAt = parseCheckout(dto.plannedCheckOutAt);
     if (plannedCheckOutAt <= checkInAt) {
       throw new UnprocessableEntityException(
@@ -720,9 +770,24 @@ export class RoomsService {
 
     const adults = dto.adults ?? 1;
     const kids = dto.kids ?? 0;
-    const nights = computeNights(checkInAt, plannedCheckOutAt);
+    const nights = isDayUse ? 0 : computeNights(checkInAt, plannedCheckOutAt);
+    const hours = isDayUse ? computeHours(checkInAt, plannedCheckOutAt) : 0;
+    const hourlyBilling =
+      isDayUse &&
+      (dto.hourlyBilling !== undefined
+        ? dto.hourlyBilling
+        : num(room.hourlyRate) > 0);
+    const defaultDayRate = hourlyBilling
+      ? num(room.hourlyRate)
+      : num(room.dayUseRate) > 0
+        ? num(room.dayUseRate)
+        : num(room.pricePerNight);
     const ratePerNightSnapshot = round2(
-      dto.ratePerNight !== undefined ? dto.ratePerNight : num(room.pricePerNight),
+      dto.ratePerNight !== undefined
+        ? dto.ratePerNight
+        : isDayUse
+          ? defaultDayRate
+          : num(room.pricePerNight),
     );
     const breakfastRateSnapshot = round2(
       dto.breakfastRatePerNight !== undefined
@@ -742,6 +807,7 @@ export class RoomsService {
           guestPhone: dto.guestPhone?.trim() || null,
           adults,
           kids,
+          stayMode,
           mealPlan,
           status: 'IN_HOUSE',
           reservationCode,
@@ -751,6 +817,8 @@ export class RoomsService {
           ratePerNightSnapshot,
           breakfastRateSnapshot,
           nights,
+          hours,
+          hourlyBilling,
           discountAmount,
           notes: dto.notes?.trim() || null,
           guestIdImageUrl: dto.guestIdImageUrl?.trim() || null,
@@ -853,7 +921,13 @@ export class RoomsService {
       stay.id,
     );
 
-    const nights = computeNights(now, plannedCheckOutAt);
+    const isDayUse = stay.stayMode === 'DAY_USE';
+    const nights = isDayUse ? 0 : computeNights(now, plannedCheckOutAt);
+    const hours = isDayUse
+      ? dto?.plannedCheckOutAt
+        ? computeHours(now, plannedCheckOutAt)
+        : stay.hours || computeHours(stay.plannedCheckInAt ?? stay.checkInAt, plannedCheckOutAt)
+      : 0;
     const updated = await this.prisma.$transaction(async (tx) => {
       await tx.roomStay.update({
         where: { id: stay.id },
@@ -862,6 +936,7 @@ export class RoomsService {
           checkInAt: now,
           plannedCheckOutAt,
           nights,
+          hours,
           ...(dto?.guestIdImageUrl !== undefined
             ? { guestIdImageUrl: dto.guestIdImageUrl.trim() || null }
             : {}),
@@ -976,10 +1051,18 @@ export class RoomsService {
           ? 'BREAKFAST'
           : 'NONE'
         : stay.mealPlan;
-    const nights = computeNights(
-      stay.status === 'IN_HOUSE' ? stay.checkInAt : nextStart,
-      nextEnd,
-    );
+    const nextStayMode = dto.stayMode ?? stay.stayMode ?? 'OVERNIGHT';
+    const isDayUse = nextStayMode === 'DAY_USE';
+    const effectiveStart =
+      stay.status === 'IN_HOUSE' ? stay.checkInAt : nextStart;
+    const nights = isDayUse ? 0 : computeNights(effectiveStart, nextEnd);
+    const hours = isDayUse ? computeHours(effectiveStart, nextEnd) : 0;
+    const hourlyBilling =
+      dto.hourlyBilling !== undefined
+        ? dto.hourlyBilling
+        : isDayUse
+          ? stay.hourlyBilling
+          : false;
 
     const updated = await this.prisma.$transaction(async (tx) => {
       await tx.roomStay.update({
@@ -994,12 +1077,15 @@ export class RoomsService {
             : {}),
           adults: nextAdults,
           ...(dto.kids !== undefined ? { kids: dto.kids } : {}),
+          stayMode: nextStayMode,
           mealPlan: nextMealPlan,
           ...(stay.status === 'RESERVED'
             ? { plannedCheckInAt: nextStart, checkInAt: nextStart }
             : {}),
           plannedCheckOutAt: nextEnd,
           nights,
+          hours,
+          hourlyBilling,
           ...(dto.ratePerNight !== undefined
             ? { ratePerNightSnapshot: round2(dto.ratePerNight) }
             : {}),
@@ -1243,6 +1329,9 @@ export class RoomsService {
 
     const totals = computeFolioTotals({
       nights: stay.nights,
+      hours: stay.hours,
+      hourlyBilling: stay.hourlyBilling,
+      stayMode: stay.stayMode,
       mealPlan: stay.mealPlan,
       ratePerNightSnapshot: stay.ratePerNightSnapshot,
       breakfastRateSnapshot: stay.breakfastRateSnapshot,
@@ -2460,6 +2549,8 @@ export class RoomsService {
     floor: string | null;
     wing: string | null;
     pricePerNight: Prisma.Decimal | number;
+    dayUseRate: Prisma.Decimal | number;
+    hourlyRate: Prisma.Decimal | number;
     breakfastRatePerNight: Prisma.Decimal | number;
     maxGuests: number;
     notes: string | null;
@@ -2495,6 +2586,8 @@ export class RoomsService {
       floor: row.floor,
       wing: row.wing,
       pricePerNight: num(row.pricePerNight),
+      dayUseRate: num(row.dayUseRate),
+      hourlyRate: num(row.hourlyRate),
       breakfastRatePerNight: num(row.breakfastRatePerNight),
       maxGuests: row.maxGuests,
       notes: row.notes,
@@ -2525,6 +2618,7 @@ export class RoomsService {
     guestPhone: string | null;
     adults: number;
     kids: number;
+    stayMode: string;
     mealPlan: string;
     status: string;
     reservationCode: string | null;
@@ -2536,6 +2630,8 @@ export class RoomsService {
     ratePerNightSnapshot: Prisma.Decimal | number;
     breakfastRateSnapshot: Prisma.Decimal | number;
     nights: number;
+    hours: number;
+    hourlyBilling: boolean;
     discountAmount: Prisma.Decimal | number;
     notes: string | null;
     cancelledAt: Date | null;
@@ -2583,6 +2679,7 @@ export class RoomsService {
       guestPhone: row.guestPhone,
       adults: row.adults,
       kids: row.kids,
+      stayMode: row.stayMode || 'OVERNIGHT',
       mealPlan: row.mealPlan,
       status: row.status,
       plannedCheckInAt: row.plannedCheckInAt ?? row.checkInAt,
@@ -2594,6 +2691,8 @@ export class RoomsService {
       guestIdImageUrl: row.guestIdImageUrl ?? null,
       notes: row.notes,
       nights: row.nights,
+      hours: row.hours,
+      hourlyBilling: row.hourlyBilling,
       ratePerNight: num(row.ratePerNightSnapshot),
       breakfastRatePerNight: num(row.breakfastRateSnapshot),
       discountAmount: num(row.discountAmount),
@@ -2630,7 +2729,10 @@ function generateReservationCode(): string {
 }
 
 export function computeFolioTotals(row: {
+  stayMode?: string;
   nights: number;
+  hours?: number;
+  hourlyBilling?: boolean;
   mealPlan: string;
   ratePerNightSnapshot: Prisma.Decimal | number;
   breakfastRateSnapshot: Prisma.Decimal | number;
@@ -2644,11 +2746,18 @@ export function computeFolioTotals(row: {
     amount: Prisma.Decimal | number;
   }>;
 }) {
+  const isDayUse = row.stayMode === 'DAY_USE';
   const nights = Math.max(1, row.nights || 1);
-  const roomChargesTotal = round2(nights * num(row.ratePerNightSnapshot));
+  const hours = Math.max(1, row.hours || 1);
+  const rate = num(row.ratePerNightSnapshot);
+  const roomChargesTotal = isDayUse
+    ? row.hourlyBilling
+      ? round2(hours * rate)
+      : round2(rate)
+    : round2(nights * rate);
   const breakfastChargesTotal =
     row.mealPlan === 'BREAKFAST'
-      ? round2(nights * num(row.breakfastRateSnapshot))
+      ? round2((isDayUse ? 1 : nights) * num(row.breakfastRateSnapshot))
       : 0;
 
   let foodChargesTotal = 0;
@@ -2746,6 +2855,11 @@ function computeNights(startAt: Date, endAt: Date): number {
   const e = startOfLocalDay(endAt).getTime();
   const diffDays = Math.round((e - s) / (24 * 60 * 60 * 1000));
   return Math.max(1, diffDays);
+}
+
+function computeHours(startAt: Date, endAt: Date): number {
+  const diffMs = Math.max(0, endAt.getTime() - startAt.getTime());
+  return Math.max(1, Math.ceil(diffMs / (60 * 60 * 1000)));
 }
 
 /** Nights from check-in calendar day through the day before planned checkout. */

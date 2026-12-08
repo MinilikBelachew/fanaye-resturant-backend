@@ -126,6 +126,7 @@ export class TenantRestorerService {
         );
       }
 
+      await this.syncPublicSequences();
       await this.ensureSystemRolesAndPermissions();
 
       this.logger.log(
@@ -235,11 +236,44 @@ export class TenantRestorerService {
     return map;
   }
 
+  async syncPublicSequences(): Promise<void> {
+    await this.prisma.$executeRawUnsafe(`
+      DO $$
+      DECLARE
+        rec RECORD;
+      BEGIN
+        FOR rec IN
+          SELECT
+            n.nspname AS schema_name,
+            c.relname AS table_name,
+            a.attname AS column_name,
+            pg_get_serial_sequence(format('%I.%I', n.nspname, c.relname), a.attname) AS seq_name
+          FROM pg_class c
+          JOIN pg_namespace n ON n.oid = c.relnamespace
+          JOIN pg_attribute a ON a.attrelid = c.oid
+          WHERE n.nspname = 'public'
+            AND c.relkind = 'r'
+            AND a.attnum > 0
+            AND NOT a.attisdropped
+            AND pg_get_serial_sequence(format('%I.%I', n.nspname, c.relname), a.attname) IS NOT NULL
+        LOOP
+          EXECUTE format(
+            'SELECT setval(%L, COALESCE((SELECT MAX(%I) FROM %I.%I), 1), (SELECT COUNT(*) > 0 FROM %I.%I))',
+            rec.seq_name,
+            rec.column_name, rec.schema_name, rec.table_name,
+            rec.schema_name, rec.table_name
+          );
+        END LOOP;
+      END $$;
+    `);
+  }
+
   /**
    * Ensures fixed system roles (1..13), permissions, and role-permission links
    * exist and stay up to date locally even if the cloud archive omitted them.
    */
   async ensureSystemRolesAndPermissions(): Promise<void> {
+    await this.syncPublicSequences();
     for (const role of SYSTEM_ROLES) {
       await this.prisma.restaurantRole.upsert({
         where: { id: role.id },

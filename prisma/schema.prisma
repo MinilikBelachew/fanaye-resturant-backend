@@ -1358,6 +1358,8 @@ model HotelRoom {
   floor                     String?   @db.VarChar(40)
   wing                      String?   @db.VarChar(40)
   pricePerNight             Decimal   @default(0) @map("price_per_night") @db.Decimal(19, 2)
+  dayUseRate                Decimal   @default(0) @map("day_use_rate") @db.Decimal(19, 2)
+  hourlyRate                Decimal   @default(0) @map("hourly_rate") @db.Decimal(19, 2)
   breakfastRatePerNight     Decimal   @default(0) @map("breakfast_rate_per_night") @db.Decimal(19, 2)
   maxGuests                 Int       @default(2) @map("max_guests")
   notes                     String?   @db.VarChar(300)
@@ -1389,6 +1391,8 @@ model RoomStay {
   guestPhone               String?   @map("guest_phone") @db.VarChar(40)
   adults                   Int       @default(1)
   kids                     Int       @default(0)
+  /// OVERNIGHT | DAY_USE
+  stayMode                 String    @default("OVERNIGHT") @map("stay_mode") @db.VarChar(20)
   /// NONE | BREAKFAST
   mealPlan                 String    @default("NONE") @map("meal_plan") @db.VarChar(24)
   /// RESERVED | IN_HOUSE | CHECKED_OUT | CANCELLED | NO_SHOW
@@ -1402,6 +1406,8 @@ model RoomStay {
   ratePerNightSnapshot     Decimal   @default(0) @map("rate_per_night_snapshot") @db.Decimal(19, 2)
   breakfastRateSnapshot    Decimal   @default(0) @map("breakfast_rate_snapshot") @db.Decimal(19, 2)
   nights                   Int       @default(1)
+  hours                    Int       @default(0)
+  hourlyBilling            Boolean   @default(false) @map("hourly_billing")
   discountAmount           Decimal   @default(0) @map("discount_amount") @db.Decimal(19, 2)
   notes                    String?   @db.VarChar(400)
   cancelledAt              DateTime? @map("cancelled_at") @db.Timestamptz(6)

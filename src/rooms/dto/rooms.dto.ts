@@ -15,6 +15,8 @@ import {
   ValidateNested,
 } from 'class-validator';
 
+export const STAY_MODES = ['OVERNIGHT', 'DAY_USE'] as const;
+
 export const ROOM_TYPES = [
   'STANDARD',
   'SINGLE',
@@ -130,6 +132,20 @@ export class CreateHotelRoomDto {
   @Min(0)
   pricePerNight?: number;
 
+  @ApiPropertyOptional({ example: 1000 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  dayUseRate?: number;
+
+  @ApiPropertyOptional({ example: 300 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  hourlyRate?: number;
+
   @ApiPropertyOptional({ example: 350 })
   @IsOptional()
   @Type(() => Number)
@@ -196,6 +212,20 @@ export class UpdateHotelRoomDto {
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)
   pricePerNight?: number;
+
+  @ApiPropertyOptional({ example: 1000 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  dayUseRate?: number;
+
+  @ApiPropertyOptional({ example: 300 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  hourlyRate?: number;
 
   @ApiPropertyOptional({ example: 350 })
   @IsOptional()
@@ -266,6 +296,23 @@ export class CheckInRoomStayDto {
   @IsInt()
   @Min(0)
   kids?: number;
+
+  @ApiPropertyOptional({ enum: STAY_MODES, default: 'OVERNIGHT' })
+  @IsOptional()
+  @IsIn(STAY_MODES)
+  stayMode?: (typeof STAY_MODES)[number];
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  hourlyBilling?: boolean;
+
+  @ApiPropertyOptional({
+    description: 'Optional check-in time for day-use stays',
+  })
+  @IsOptional()
+  @IsString()
+  plannedCheckInAt?: string;
 
   @ApiPropertyOptional({ enum: ['NONE', 'BREAKFAST'], default: 'NONE' })
   @IsOptional()
@@ -351,6 +398,16 @@ export class CreateReservationDto {
   @IsInt()
   @Min(0)
   kids?: number;
+
+  @ApiPropertyOptional({ enum: STAY_MODES, default: 'OVERNIGHT' })
+  @IsOptional()
+  @IsIn(STAY_MODES)
+  stayMode?: (typeof STAY_MODES)[number];
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  hourlyBilling?: boolean;
 
   @ApiPropertyOptional({ enum: ['NONE', 'BREAKFAST'], default: 'NONE' })
   @IsOptional()
@@ -443,6 +500,16 @@ export class UpdateRoomStayDto {
   @IsInt()
   @Min(0)
   kids?: number;
+
+  @ApiPropertyOptional({ enum: STAY_MODES })
+  @IsOptional()
+  @IsIn(STAY_MODES)
+  stayMode?: (typeof STAY_MODES)[number];
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  hourlyBilling?: boolean;
 
   @ApiPropertyOptional({ enum: ['NONE', 'BREAKFAST'] })
   @IsOptional()

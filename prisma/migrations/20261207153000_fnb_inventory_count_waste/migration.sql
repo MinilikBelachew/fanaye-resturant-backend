@@ -1,4 +1,10 @@
 -- Add granular inventory.count and inventory.waste permissions and update FNB_MANAGER role permissions
+SELECT setval(
+  pg_get_serial_sequence('permissions', 'id'),
+  COALESCE((SELECT MAX("id") FROM "permissions"), 1),
+  (SELECT COUNT(*) > 0 FROM "permissions")
+);
+
 INSERT INTO "permissions" ("code", "domain")
 VALUES
   ('inventory.count', 'INVENTORY'),
