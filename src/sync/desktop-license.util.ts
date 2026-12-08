@@ -5,7 +5,7 @@ import * as os from 'os';
 import * as path from 'path';
 
 export const DESKTOP_DEVICE_LICENSE_KEY = 'DESKTOP_DEVICE_LICENSE';
-export const DEFAULT_OFFLINE_LEASE_DAYS = 30;
+export const DEFAULT_OFFLINE_LEASE_DAYS = 90;
 
 export const EMBEDDED_DESKTOP_PUBLIC_KEY = [
   '-----BEGIN PUBLIC KEY-----',
@@ -225,7 +225,7 @@ export function verifyDesktopLicense(
       return {
         valid: false,
         reason:
-          'Offline desktop license lease expired after 30 days offline. Connect to the internet to renew.',
+          'Offline desktop license lease expired after 90 days offline. Connect to the internet to renew.',
       };
     }
   }
