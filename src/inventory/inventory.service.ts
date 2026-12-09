@@ -1240,8 +1240,28 @@ export class InventoryService {
         take: limit,
       }),
     ]);
+    const ingredientIds = rows.map((r) => r.id);
+    const openingGroups =
+      ingredientIds.length > 0
+        ? await this.prisma.inventoryLedgerEntry.groupBy({
+            by: ['ingredientId'],
+            where: {
+              tenantId: ctx.tenantId!,
+              entryType: 'OPENING',
+              ingredientId: { in: ingredientIds },
+              ...(locationId ? { locationId } : {}),
+            },
+            _sum: { quantityDelta: true },
+          })
+        : [];
+    const openingByIngredient = new Map<string, number>();
+    for (const g of openingGroups) {
+      openingByIngredient.set(g.ingredientId, num(g._sum.quantityDelta));
+    }
     return {
-      data: rows.map((r) => this.toIngredientDto(r, locationId)),
+      data: rows.map((r) =>
+        this.toIngredientDto(r, locationId, openingByIngredient.get(r.id) ?? 0),
+      ),
       meta: { page, limit, total, totalPages: Math.ceil(total / limit) || 1 },
     };
   }
@@ -1327,7 +1347,7 @@ export class InventoryService {
         },
       });
     });
-    return { data: this.toIngredientDto(created) };
+    return { data: this.toIngredientDto(created, undefined, initialQty) };
   }
 
   async updateIngredient(userId: string, id: string, dto: UpdateIngredientDto) {
@@ -1336,6 +1356,14 @@ export class InventoryService {
       action: 'catalog',
     });
     this.assertNotPurchaserMutation(ctx, 'items');
+    if (dto.openingQty !== undefined) {
+      this.casl.assertCan(
+        ctx,
+        'manage',
+        'Inventory',
+        'Only managers or storekeepers can edit opening stock.',
+      );
+    }
     const ingredient = await this.findIngredient(ctx, id);
     if (dto.name?.trim() && dto.name.trim() !== ingredient.name) {
       const clash = await this.prisma.inventoryIngredient.findFirst({
@@ -1359,38 +1387,197 @@ export class InventoryService {
       dto.itemKind !== undefined
         ? this.assertItemKind(dto.itemKind)
         : undefined;
-    const updated = await this.prisma.inventoryIngredient.update({
-      where: { id },
-      data: {
-        ...(dto.name?.trim() ? { name: dto.name.trim() } : {}),
-        ...(unit ? { unit } : {}),
-        ...(itemKind ? { itemKind } : {}),
-        ...(dto.unitCost !== undefined ? { unitCost: dec(dto.unitCost) } : {}),
-        ...(dto.standardYieldPercent !== undefined
-          ? {
-              standardYieldPercent:
-                dto.standardYieldPercent == null
-                  ? null
-                  : dec(dto.standardYieldPercent),
+
+    const { updated, targetLocationId, resolvedOpeningQty } =
+      await this.prisma.$transaction(async (tx) => {
+        const updatedIngredient = await tx.inventoryIngredient.update({
+          where: { id },
+          data: {
+            ...(dto.name?.trim() ? { name: dto.name.trim() } : {}),
+            ...(unit ? { unit } : {}),
+            ...(itemKind ? { itemKind } : {}),
+            ...(dto.unitCost !== undefined
+              ? { unitCost: dec(dto.unitCost) }
+              : {}),
+            ...(dto.standardYieldPercent !== undefined
+              ? {
+                  standardYieldPercent:
+                    dto.standardYieldPercent == null
+                      ? null
+                      : dec(dto.standardYieldPercent),
+                }
+              : {}),
+            ...(dto.parLevel !== undefined
+              ? { parLevel: dec(dto.parLevel) }
+              : {}),
+            ...(dto.status?.trim() ? { status: dto.status.trim() } : {}),
+            ...(dto.imageUrl !== undefined
+              ? { imageUrl: dto.imageUrl?.trim() || null }
+              : {}),
+            ...(dto.categoryId !== undefined
+              ? { categoryId: dto.categoryId || null }
+              : {}),
+          },
+        });
+
+        let resolvedLocId: string | null = dto.locationId ?? null;
+        let finalOpeningQty: number | undefined = undefined;
+
+        if (dto.openingQty !== undefined) {
+          const location = await this.resolveLocationForWrite(
+            ctx,
+            dto.locationId,
+            tx,
+          );
+          resolvedLocId = location.id;
+          const balanceBranchId =
+            location.type === 'MAIN_WAREHOUSE'
+              ? null
+              : (location.branchId ?? ctx.branchId ?? null);
+
+          const existingOpeningEntries =
+            await tx.inventoryLedgerEntry.findMany({
+              where: {
+                tenantId: ctx.tenantId!,
+                ingredientId: id,
+                locationId: location.id,
+                entryType: 'OPENING',
+              },
+              orderBy: { createdAt: 'asc' },
+            });
+
+          const oldOpening = existingOpeningEntries.reduce(
+            (sum, entry) => sum.plus(entry.quantityDelta),
+            dec(0),
+          );
+          const nextOpening = dec(dto.openingQty);
+          const delta = nextOpening.minus(oldOpening);
+          finalOpeningQty = num(nextOpening);
+
+          if (!delta.isZero()) {
+            const balance = await tx.inventoryStockBalance.findUnique({
+              where: {
+                locationId_ingredientId: {
+                  locationId: location.id,
+                  ingredientId: id,
+                },
+              },
+            });
+            const currentOnHand = balance ? dec(balance.onHandQty) : dec(0);
+            const nextOnHand = currentOnHand.plus(delta);
+            if (nextOnHand.isNegative()) {
+              throw new BadRequestException(
+                `Cannot set opening stock to ${nextOpening.toString()} because current on-hand at ${location.name} is ${currentOnHand.toString()}.`,
+              );
             }
-          : {}),
-        ...(dto.parLevel !== undefined ? { parLevel: dec(dto.parLevel) } : {}),
-        ...(dto.status?.trim() ? { status: dto.status.trim() } : {}),
-        ...(dto.imageUrl !== undefined
-          ? { imageUrl: dto.imageUrl?.trim() || null }
-          : {}),
-        ...(dto.categoryId !== undefined
-          ? { categoryId: dto.categoryId || null }
-          : {}),
-      },
-      include: {
-        balances: true,
-        category: {
-          select: { id: true, name: true, amharicName: true, code: true },
-        },
-      },
-    });
-    return { data: this.toIngredientDto(updated) };
+
+            if (balance) {
+              await tx.inventoryStockBalance.update({
+                where: { id: balance.id },
+                data: { onHandQty: nextOnHand },
+              });
+            } else {
+              await tx.inventoryStockBalance.create({
+                data: {
+                  tenantId: ctx.tenantId!,
+                  branchId: balanceBranchId,
+                  locationId: location.id,
+                  ingredientId: id,
+                  onHandQty: nextOnHand,
+                },
+              });
+            }
+
+            const costSnapshot = dec(
+              dto.unitCost !== undefined
+                ? dto.unitCost
+                : updatedIngredient.unitCost,
+            );
+
+            if (existingOpeningEntries.length > 0) {
+              if (nextOpening.gt(0)) {
+                await tx.inventoryLedgerEntry.update({
+                  where: { id: existingOpeningEntries[0].id },
+                  data: {
+                    quantityDelta: nextOpening,
+                    unitCostSnapshot: costSnapshot,
+                    note: existingOpeningEntries[0].note || 'Opening stock',
+                  },
+                });
+                if (existingOpeningEntries.length > 1) {
+                  await tx.inventoryLedgerEntry.deleteMany({
+                    where: {
+                      id: {
+                        in: existingOpeningEntries.slice(1).map((e) => e.id),
+                      },
+                    },
+                  });
+                }
+              } else {
+                await tx.inventoryLedgerEntry.deleteMany({
+                  where: {
+                    id: { in: existingOpeningEntries.map((e) => e.id) },
+                  },
+                });
+              }
+            } else if (nextOpening.gt(0)) {
+              await tx.inventoryLedgerEntry.create({
+                data: {
+                  tenantId: ctx.tenantId!,
+                  branchId: balanceBranchId,
+                  locationId: location.id,
+                  ingredientId: id,
+                  entryType: 'OPENING',
+                  quantityDelta: nextOpening,
+                  unitCostSnapshot: costSnapshot,
+                  note: 'Opening stock',
+                  createdByMembershipId: ctx.staffMembershipId,
+                },
+              });
+            }
+
+            await tx.auditEvent.create({
+              data: {
+                tenantId: ctx.tenantId!,
+                branchId: balanceBranchId,
+                actorUserId: userId,
+                actorStaffMembershipId: ctx.staffMembershipId ?? null,
+                action: 'OPENING_STOCK_UPDATED',
+                entityType: 'INVENTORY_INGREDIENT',
+                entityId: id,
+                metadataJson: {
+                  locationId: location.id,
+                  locationName: location.name,
+                  ingredientName: updatedIngredient.name,
+                  previousOpeningQty: oldOpening.toString(),
+                  newOpeningQty: nextOpening.toString(),
+                  delta: delta.toString(),
+                },
+              },
+            });
+          }
+        }
+
+        const refreshed = await tx.inventoryIngredient.findUniqueOrThrow({
+          where: { id },
+          include: {
+            balances: resolvedLocId
+              ? { where: { locationId: resolvedLocId } }
+              : true,
+            category: {
+              select: { id: true, name: true, amharicName: true, code: true },
+            },
+          },
+        });
+        return {
+          updated: refreshed,
+          targetLocationId: resolvedLocId,
+          resolvedOpeningQty: finalOpeningQty,
+        };
+      });
+    return {
+      data: this.toIngredientDto(updated, targetLocationId, resolvedOpeningQty),
+    };
   }
 
   /** Soft-delete: hide from catalog. Blocks if any location still has on-hand qty. */
@@ -6300,6 +6487,7 @@ export class InventoryService {
       }>;
     },
     locationId?: string | null,
+    openingQty?: number,
   ) {
     const bal = this.pickBalance(row.balances, locationId ?? null);
     const onHand = num(bal?.onHandQty);
@@ -6318,6 +6506,7 @@ export class InventoryService {
       stockValue: roundMoney(onHand * unitCost),
       parLevel: par,
       onHandQty: onHand,
+      ...(openingQty !== undefined ? { openingQty } : {}),
       isLowStock: onHand <= par,
       status: row.status,
       imageUrl: row.imageUrl ?? null,

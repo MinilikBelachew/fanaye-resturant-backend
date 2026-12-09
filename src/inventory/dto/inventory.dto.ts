@@ -143,6 +143,23 @@ export class UpdateIngredientDto {
   @IsOptional()
   @IsString()
   imageUrl?: string | null;
+
+  @ApiPropertyOptional({
+    example: 9,
+    description: 'Updated opening stock quantity at the target location',
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  openingQty?: number;
+
+  @ApiPropertyOptional({
+    description: 'Stock location for openingQty edit (defaults to branch store)',
+  })
+  @IsOptional()
+  @IsUUID()
+  locationId?: string;
 }
 
 export class CreateMainLocationDto {
