@@ -1356,7 +1356,7 @@ export class InventoryService {
       action: 'catalog',
     });
     this.assertNotPurchaserMutation(ctx, 'items');
-    if (dto.openingQty !== undefined) {
+    if (dto.openingQty !== undefined && ctx.roleCode !== 'FNB_MANAGER') {
       this.casl.assertCan(
         ctx,
         'manage',
