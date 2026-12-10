@@ -693,9 +693,23 @@ export class DailyCloseService {
         businessDate,
         duringDay,
       );
+      // Only list waiters with real activity for this day (not empty shifts).
+      const hasActivity =
+        line.ordersCreatedCount > 0 ||
+        line.tablesServedCount > 0 ||
+        new Prisma.Decimal(line.cashCollected).gt(0) ||
+        new Prisma.Decimal(line.cashDropped).gt(0) ||
+        new Prisma.Decimal(line.undroppedCash).gt(0) ||
+        new Prisma.Decimal(line.verifiedTransferAmount).gt(0);
+      if (!hasActivity) continue;
       waiters.push(line);
       undroppedWaiterCash = undroppedWaiterCash.plus(line.undroppedCash);
     }
+    waiters.sort(
+      (a, b) =>
+        Number(b.undroppedCash) - Number(a.undroppedCash) ||
+        Number(b.cashCollected) - Number(a.cashCollected),
+    );
 
     const stationsOut: DailyCloseStationLineDto[] = stations.map((station) => {
       const items = dayItems.filter(
@@ -804,6 +818,7 @@ export class DailyCloseService {
       });
     }
 
+    const flaggedReconIds = new Set<string>();
     for (const session of cashierSessions) {
       if (!session.reconciliation) {
         const expected =
@@ -816,10 +831,8 @@ export class DailyCloseService {
           message: `${session.cashier.employeeDisplayName} has not submitted reconciliation.`,
           entityId: session.id,
         });
-      } else if (
-        !['APPROVED', 'SUBMITTED'].includes(session.reconciliation.status) &&
-        session.reconciliation.status === 'FLAGGED'
-      ) {
+      } else if (session.reconciliation.status === 'FLAGGED') {
+        flaggedReconIds.add(session.reconciliation.id);
         blockers.push({
           code: 'CASHIER_RECONCILIATION_FLAGGED',
           message: `${session.cashier.employeeDisplayName} reconciliation is flagged.`,
@@ -828,17 +841,14 @@ export class DailyCloseService {
       }
     }
 
-    // Require zero variance or approved recon — FLAGGED already blocked.
-    // SUBMITTED with variance is OK for lock if manager approved? Seed treats missing only.
-    // For lock readiness: require recon exists and not FLAGGED.
+    // Catch orphan FLAGGED rows once (avoid duplicate generic "A cashier…" blocker).
     for (const recon of reconciliations) {
-      if (recon.status === 'FLAGGED') {
-        blockers.push({
-          code: 'CASHIER_RECONCILIATION_FLAGGED',
-          message: 'A cashier reconciliation is flagged.',
-          entityId: recon.id,
-        });
-      }
+      if (recon.status !== 'FLAGGED' || flaggedReconIds.has(recon.id)) continue;
+      blockers.push({
+        code: 'CASHIER_RECONCILIATION_FLAGGED',
+        message: 'Cashier reconciliation is flagged.',
+        entityId: recon.id,
+      });
     }
 
     for (const waiter of waiters) {

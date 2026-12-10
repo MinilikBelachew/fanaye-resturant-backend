@@ -61,7 +61,7 @@ export class ManagerReportsService {
 
     const [waiters, cancels, inventory, cash, stations] = await Promise.all([
       include('waiters') || include('cash')
-        ? this.buildWaiters(userId, period)
+        ? this.buildWaiters(userId, period, fromDate, toDate)
         : Promise.resolve(undefined),
       include('cancels')
         ? this.buildCancels(context.branchId!, fromTs, toTs)
@@ -85,16 +85,29 @@ export class ManagerReportsService {
     // cash needs waiter undropped; rebuild cash.byWaiter from waiters if both loaded
     let cashOut = cash;
     if (cash && waiters) {
-      cashOut = {
-        ...cash,
-        undroppedCashTotal: waiters.totalUndroppedCash,
-        byWaiter: waiters.rows.map((w) => ({
+      const byWaiter = waiters.rows
+        .map((w) => ({
           waiterMembershipId: w.waiterMembershipId,
           waiterName: w.waiterName,
           dropped: w.cashDropped,
           undropped: w.undroppedCash,
           collected: w.cashCollected,
-        })),
+        }))
+        .filter(
+          (w) =>
+            Number(w.collected) > 0 ||
+            Number(w.dropped) > 0 ||
+            Number(w.undropped) > 0,
+        )
+        .sort(
+          (a, b) =>
+            Number(b.undropped) - Number(a.undropped) ||
+            Number(b.dropped) - Number(a.dropped),
+        );
+      cashOut = {
+        ...cash,
+        undroppedCashTotal: waiters.totalUndroppedCash,
+        byWaiter,
       };
     }
 
@@ -381,8 +394,19 @@ export class ManagerReportsService {
     };
   }
 
-  private async buildWaiters(userId: string, period: Period) {
-    const res = await this.waiters.list(userId, period);
+  private async buildWaiters(
+    userId: string,
+    period: Period,
+    fromDate?: string,
+    toDate?: string,
+  ) {
+    // Pass the same from/to as cash drops so undropped/chart match the selected dates.
+    const res = await this.waiters.list(
+      userId,
+      fromDate && toDate ? 'custom' : period,
+      fromDate,
+      toDate,
+    );
     const rows = res.data.map((row) => {
       const sales = Number(row.netAttributedSales) || 0;
       const hours = row.hoursWorked || 0;

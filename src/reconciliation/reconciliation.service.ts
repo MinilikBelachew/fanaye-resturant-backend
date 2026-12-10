@@ -366,6 +366,16 @@ export class ReconciliationService {
             version: { increment: 1 },
           },
         });
+      } else if (status === 'FLAGGED') {
+        // Send drawer back for recount — Flag must reopen the cashier session.
+        await tx.cashierFinancialSession.update({
+          where: { id: row.cashierFinancialSessionId },
+          data: {
+            status: 'RECONCILIATION_PENDING',
+            closedAt: null,
+            version: { increment: 1 },
+          },
+        });
       }
       return next;
     });

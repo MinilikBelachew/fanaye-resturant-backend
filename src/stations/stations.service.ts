@@ -880,6 +880,7 @@ export class StationsService {
         select: {
           chefAssignmentEnabled: true,
           stationInventoryEnabled: true,
+          waiterCanGenerateBill: true,
         },
       }),
       this.getKitchenSoundEnabled(context.tenantId!, targetBranchId),
@@ -893,6 +894,7 @@ export class StationsService {
       branchId: targetBranchId,
       chefAssignmentEnabled: settings?.chefAssignmentEnabled ?? false,
       stationInventoryEnabled: settings?.stationInventoryEnabled ?? false,
+      waiterCanGenerateBill: settings?.waiterCanGenerateBill ?? false,
       kitchenOrderSoundEnabled,
       kitchenOrderSoundPreset,
       cashierMayDecideBillCancellations,
@@ -908,6 +910,7 @@ export class StationsService {
       kitchenOrderSoundEnabled?: boolean;
       kitchenOrderSoundPreset?: string;
       cashierMayDecideBillCancellations?: boolean;
+      waiterCanGenerateBill?: boolean;
     },
   ) {
     const context = await this.requireBranch(userId);
@@ -915,22 +918,35 @@ export class StationsService {
       throw new ForbiddenException('Manager or Owner access required.');
     }
     const targetBranchId = dto.branchId || context.branchId!;
+    if (dto.branchId && dto.branchId !== context.branchId) {
+      const targetBranch = await this.prisma.branch.findFirst({
+        where: { id: dto.branchId, tenantId: context.tenantId! },
+        select: { id: true },
+      });
+      if (!targetBranch) {
+        throw new ForbiddenException('Branch does not belong to your restaurant.');
+      }
+    }
 
     const existingSettings = await this.prisma.branchSettings.findUnique({
       where: { branchId: targetBranchId },
       select: {
         chefAssignmentEnabled: true,
         stationInventoryEnabled: true,
+        waiterCanGenerateBill: true,
       },
     });
     let chefAssignmentEnabled =
       existingSettings?.chefAssignmentEnabled ?? false;
     let stationInventoryEnabled =
       existingSettings?.stationInventoryEnabled ?? false;
+    let waiterCanGenerateBill =
+      existingSettings?.waiterCanGenerateBill ?? false;
 
     if (
       dto.chefAssignmentEnabled !== undefined ||
-      dto.stationInventoryEnabled !== undefined
+      dto.stationInventoryEnabled !== undefined ||
+      dto.waiterCanGenerateBill !== undefined
     ) {
       const updated = await this.prisma.branchSettings.upsert({
         where: { branchId: targetBranchId },
@@ -939,6 +955,7 @@ export class StationsService {
           tenantId: context.tenantId!,
           chefAssignmentEnabled: Boolean(dto.chefAssignmentEnabled),
           stationInventoryEnabled: Boolean(dto.stationInventoryEnabled),
+          waiterCanGenerateBill: Boolean(dto.waiterCanGenerateBill),
         },
         update: {
           ...(dto.chefAssignmentEnabled !== undefined
@@ -949,14 +966,21 @@ export class StationsService {
                 stationInventoryEnabled: Boolean(dto.stationInventoryEnabled),
               }
             : {}),
+          ...(dto.waiterCanGenerateBill !== undefined
+            ? {
+                waiterCanGenerateBill: Boolean(dto.waiterCanGenerateBill),
+              }
+            : {}),
         },
         select: {
           chefAssignmentEnabled: true,
           stationInventoryEnabled: true,
+          waiterCanGenerateBill: true,
         },
       });
       chefAssignmentEnabled = updated.chefAssignmentEnabled;
       stationInventoryEnabled = updated.stationInventoryEnabled;
+      waiterCanGenerateBill = updated.waiterCanGenerateBill;
     }
 
     if (stationInventoryEnabled) {
@@ -1090,6 +1114,7 @@ export class StationsService {
       branchId: targetBranchId,
       chefAssignmentEnabled,
       stationInventoryEnabled,
+      waiterCanGenerateBill,
       kitchenOrderSoundEnabled,
       kitchenOrderSoundPreset,
       cashierMayDecideBillCancellations,

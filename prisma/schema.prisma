@@ -468,6 +468,7 @@ model BranchSettings {
   butcheryEnabled                          Boolean  @default(false) @map("butchery_enabled")
   stationInventoryEnabled                  Boolean  @default(false) @map("station_inventory_enabled")
   readyOverdueMinutes                      Int      @default(3) @map("ready_overdue_minutes")
+  waiterCanGenerateBill                    Boolean  @default(false) @map("waiter_can_generate_bill")
   billUnresolvedProductionPolicyOverride   String?  @map("bill_unresolved_production_policy_override") @db.VarChar(40)
   settingsVersion                          Int      @default(1) @map("settings_version")
   updatedByMembershipId                    String?  @map("updated_by_membership_id") @db.Uuid

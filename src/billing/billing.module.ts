@@ -11,7 +11,10 @@ import {
   CashierBillingController,
 } from './bill-requests.controller';
 import { BillsController } from './bills.controller';
-import { CashierPaymentsController } from './payments.controller';
+import {
+  CashierPaymentsController,
+  WaiterPaymentsController,
+} from './payments.controller';
 import { PublicReceiptsController } from './public-receipts.controller';
 import { ReceiptExtractController } from './receipt-extract.controller';
 import { ReceiptExtractService } from './receipt-extract.service';
@@ -38,6 +41,7 @@ import { TableSessionBillingController } from './table-session-billing.controlle
     CashierBillingController,
     BillsController,
     CashierPaymentsController,
+    WaiterPaymentsController,
     PublicReceiptsController,
     ReceiptExtractController,
   ],

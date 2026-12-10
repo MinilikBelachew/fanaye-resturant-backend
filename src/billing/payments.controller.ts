@@ -17,6 +17,37 @@ import { BillingService } from './billing.service';
 @ApiBearerAuth()
 @UseGuards(AuthGuard('jwt'))
 @Controller({
+  path: 'waiter',
+  version: '1',
+})
+export class WaiterPaymentsController {
+  constructor(private readonly billingService: BillingService) {}
+
+  @Get('payments')
+  @ApiQuery({ name: 'from', required: false })
+  @ApiQuery({ name: 'to', required: false })
+  @ApiQuery({ name: 'page', required: false, type: Number })
+  @ApiQuery({ name: 'limit', required: false, type: Number })
+  listMine(
+    @Request() request,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+  ) {
+    return this.billingService.listMyPayments(String(request.user.id), {
+      from,
+      to,
+      page: page ? Number(page) : undefined,
+      limit: limit ? Number(limit) : undefined,
+    });
+  }
+}
+
+@ApiTags('Billing')
+@ApiBearerAuth()
+@UseGuards(AuthGuard('jwt'))
+@Controller({
   path: 'cashier',
   version: '1',
 })

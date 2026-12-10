@@ -45,6 +45,7 @@ import {
 
 const REQUEST_COMMAND = 'bill.request';
 const GENERATE_COMMAND = 'bill.generate';
+const WAITER_GENERATE_COMMAND = 'bill.waiter_generate_table';
 const CASH_COMMAND = 'payment.cash';
 const TRANSFER_COMMAND = 'payment.transfer';
 
@@ -1339,50 +1340,7 @@ export class BillingService {
     const seatingOrders = (tableSession ?? roomSession ?? outsideOrder)!.orders;
     const businessDate = (tableSession ?? roomSession ?? outsideOrder)!.businessDate;
 
-    const pendingApprovalItems = seatingOrders.flatMap((order) =>
-      order.items.filter(
-        (item) =>
-          !item.cancelledAt &&
-          (item.state === 'CANCELLATION_REQUESTED' ||
-            item.state === 'CHANGE_REQUESTED'),
-      ),
-    );
-    if (pendingApprovalItems.length > 0) {
-      const isManagerOrOwner =
-        context.roleCode === 'OWNER_ADMIN' || context.roleCode === 'MANAGER';
-      let cashierSettingEnabled = false;
-      if (!isManagerOrOwner && context.roleCode === 'CASHIER') {
-        const entRow = await this.prisma.tenantEntitlement.findFirst({
-          where: {
-            tenantId: context.tenantId!,
-            entitlementKey: 'CASHIER_DECIDE_BILL_CANCELLATIONS_BY_BRANCH',
-          },
-          orderBy: { createdAt: 'desc' },
-        });
-        const entMap = (entRow?.valueJson as Record<string, boolean> | null) ?? {};
-        cashierSettingEnabled = Boolean(entMap[context.branchId!]);
-      }
-      const canDecide =
-        isManagerOrOwner ||
-        (context.roleCode === 'CASHIER' && cashierSettingEnabled);
-
-      const itemNames = pendingApprovalItems
-        .map((i) => `${i.quantity}× ${i.itemNameSnapshot}`)
-        .join(', ');
-
-      throw new ConflictException({
-        status: 409,
-        code: 'PENDING_ORDER_APPROVALS',
-        message: canDecide
-          ? `Pending cancellation/change request(s) for ${itemNames}. Approve or reject them in Approvals first.`
-          : `Cannot generate bill while cancellation/change approval is pending for: ${itemNames}. Manager must Approve or Reject first.`,
-        canDecide,
-        itemNames,
-        errors: {
-          items: 'PENDING_ORDER_APPROVALS',
-        },
-      });
-    }
+    await this.assertNoPendingOrderApprovals(context, seatingOrders);
 
     const items = seatingOrders.flatMap((order) =>
       order.items.filter((item) =>
@@ -1397,21 +1355,7 @@ export class BillingService {
       });
     }
 
-    const branch = await this.prisma.branch.findUnique({
-      where: { id: context.branchId! },
-    });
-    const prefix = (branch?.displayCode || branch?.name || 'BILL')
-      .replace(/[^A-Za-z0-9]/g, '')
-      .slice(0, 8)
-      .toUpperCase();
-    const day = localYmd(businessDate);
-    const sequence = await this.prisma.bill.count({
-      where: {
-        branchId: context.branchId!,
-        businessDate,
-      },
-    });
-    const billNumber = `${prefix}-${day}-${String(sequence + 1).padStart(4, '0')}`;
+    const billNumber = await this.nextBillNumber(context.branchId!, businessDate);
 
     const now = new Date();
     const result = await this.prisma.$transaction(async (tx) => {
@@ -1497,6 +1441,260 @@ export class BillingService {
     });
 
     return result;
+  }
+
+  /**
+   * One-tap waiter bill generation for branches with `waiterCanGenerateBill` enabled.
+   * Reuses or creates a BillRequest and produces the Bill in one transaction.
+   */
+  async generateTableBillForWaiter(
+    userId: string,
+    tableSessionId: string,
+    dto: ExpectedTableSessionVersionDto,
+    idempotencyKey?: string,
+  ): Promise<BillDto> {
+    const context = await this.requireWaiterOnShift(userId);
+    const branchSettings = await this.prisma.branchSettings.findUnique({
+      where: { branchId: context.branchId! },
+      select: { waiterCanGenerateBill: true },
+    });
+    if (!branchSettings?.waiterCanGenerateBill) {
+      throw new ForbiddenException(
+        'Waiter bill generation is not enabled for this branch.',
+      );
+    }
+
+    const key = this.requireIdempotencyKey(idempotencyKey);
+    const existing = await this.findIdempotent(
+      context,
+      WAITER_GENERATE_COMMAND,
+      key,
+      { tableSessionId, ...dto },
+    );
+    if (existing) return existing as unknown as BillDto;
+
+    const session = await this.prisma.tableSession.findFirst({
+      where: { id: tableSessionId, branchId: context.branchId! },
+      include: {
+        table: { include: { location: true } },
+        bill: true,
+        billRequests: {
+          where: { status: 'PENDING' },
+          orderBy: { requestedAt: 'desc' },
+          take: 1,
+        },
+        orders: {
+          include: {
+            items: {
+              include: { modifiers: { orderBy: { sortOrder: 'asc' } } },
+              orderBy: { confirmedAt: 'asc' },
+            },
+          },
+          orderBy: { confirmedAt: 'asc' },
+        },
+      },
+    });
+    if (!session) throw new NotFoundException('Table session not found.');
+
+    this.assertPrimaryWaiter(context, session);
+    if (session.version !== dto.expectedTableSessionVersion) {
+      this.staleVersion(session.version);
+    }
+    if (session.bill) {
+      throw new ConflictException({
+        status: 409,
+        code: 'BILL_ALREADY_EXISTS',
+        errors: { bill: 'BILL_ALREADY_EXISTS' },
+      });
+    }
+    if (
+      !REQUESTABLE.includes(session.status) &&
+      session.status !== 'BILL_REQUESTED'
+    ) {
+      throw new UnprocessableEntityException({
+        status: 422,
+        code: 'SESSION_NOT_BILLABLE',
+        errors: { status: session.status },
+      });
+    }
+
+    await this.assertNoPendingOrderApprovals(context, session.orders);
+
+    const items = session.orders.flatMap((order) =>
+      order.items.filter((item) =>
+        CHARGEABLE_ITEM(item.state, item.cancelledAt),
+      ),
+    );
+    if (items.length === 0) {
+      throw new UnprocessableEntityException({
+        status: 422,
+        code: 'BILL_GENERATION_BLOCKED',
+        errors: { items: 'BILL_GENERATION_BLOCKED' },
+      });
+    }
+
+    const billNumber = await this.nextBillNumber(
+      context.branchId!,
+      session.businessDate,
+    );
+    const now = new Date();
+
+    return this.prisma.$transaction(async (tx) => {
+      let billRequestId = session.billRequests[0]?.id;
+      if (!billRequestId) {
+        const createdRequest = await tx.billRequest.create({
+          data: {
+            tenantId: context.tenantId!,
+            branchId: context.branchId!,
+            businessDate: session.businessDate,
+            tableSessionId: session.id,
+            requestedByMembershipId: context.staffMembershipId!,
+            requestedAt: now,
+            status: 'PENDING',
+          },
+        });
+        billRequestId = createdRequest.id;
+      }
+
+      const { subtotal, lineData } = this.buildBillLineData(
+        context.tenantId!,
+        items,
+      );
+
+      const bill = await tx.bill.create({
+        data: {
+          tenantId: context.tenantId!,
+          branchId: context.branchId!,
+          businessDate: session.businessDate,
+          tableSessionId: session.id,
+          billNumber,
+          status: 'GENERATED',
+          currencyCode: 'ETB',
+          subtotalAmount: subtotal,
+          cancelledAmount: 0,
+          totalAmount: subtotal,
+          amountPaid: 0,
+          generatedByMembershipId: context.staffMembershipId!,
+          generatedAt: now,
+          lines: { create: lineData },
+        },
+        include: {
+          lines: { orderBy: { sortOrder: 'asc' } },
+          tenant: {
+            include: {
+              entitlements: { where: { entitlementKey: 'TENANT_PROFILE' } },
+            },
+          },
+          branch: true,
+          generatedBy: { include: { user: true } },
+        },
+      });
+
+      await tx.billRequest.update({
+        where: { id: billRequestId },
+        data: { status: 'FULFILLED', fulfilledAt: now },
+      });
+
+      await tx.tableSession.update({
+        where: { id: session.id },
+        data: {
+          status: 'BILL_READY',
+          billRequestedAt: session.billRequestedAt ?? now,
+          version: { increment: 1 },
+        },
+      });
+
+      const seatingVip = Boolean(
+        session.table?.isVip || session.table?.location?.isVip,
+      );
+      const payload = toBillDto(bill, seatingVip);
+      await this.storeIdempotent(
+        tx,
+        context,
+        WAITER_GENERATE_COMMAND,
+        key,
+        { tableSessionId, ...dto },
+        payload,
+        bill.id,
+      );
+      return payload;
+    });
+  }
+
+  private async assertNoPendingOrderApprovals(
+    context: AuthContextDto,
+    seatingOrders: Array<{
+      items: Array<{
+        quantity: number;
+        itemNameSnapshot: string;
+        state: string;
+        cancelledAt: Date | null;
+      }>;
+    }>,
+  ) {
+    const pendingApprovalItems = seatingOrders.flatMap((order) =>
+      order.items.filter(
+        (item) =>
+          !item.cancelledAt &&
+          (item.state === 'CANCELLATION_REQUESTED' ||
+            item.state === 'CHANGE_REQUESTED'),
+      ),
+    );
+    if (pendingApprovalItems.length === 0) return;
+
+    const isManagerOrOwner =
+      context.roleCode === 'OWNER_ADMIN' || context.roleCode === 'MANAGER';
+    let cashierSettingEnabled = false;
+    if (!isManagerOrOwner && context.roleCode === 'CASHIER') {
+      const entRow = await this.prisma.tenantEntitlement.findFirst({
+        where: {
+          tenantId: context.tenantId!,
+          entitlementKey: 'CASHIER_DECIDE_BILL_CANCELLATIONS_BY_BRANCH',
+        },
+        orderBy: { createdAt: 'desc' },
+      });
+      const entMap =
+        (entRow?.valueJson as Record<string, boolean> | null) ?? {};
+      cashierSettingEnabled = Boolean(entMap[context.branchId!]);
+    }
+    const canDecide =
+      isManagerOrOwner ||
+      (context.roleCode === 'CASHIER' && cashierSettingEnabled);
+
+    const itemNames = pendingApprovalItems
+      .map((i) => `${i.quantity}× ${i.itemNameSnapshot}`)
+      .join(', ');
+
+    throw new ConflictException({
+      status: 409,
+      code: 'PENDING_ORDER_APPROVALS',
+      message: canDecide
+        ? `Pending cancellation/change request(s) for ${itemNames}. Approve or reject them in Approvals first.`
+        : `Cannot generate bill while cancellation/change approval is pending for: ${itemNames}. Manager must Approve or Reject first.`,
+      canDecide,
+      itemNames,
+      errors: {
+        items: 'PENDING_ORDER_APPROVALS',
+      },
+    });
+  }
+
+  private async nextBillNumber(branchId: string, businessDate: Date) {
+    const branch = await this.prisma.branch.findUnique({
+      where: { id: branchId },
+    });
+    const prefix = (branch?.displayCode || branch?.name || 'BILL')
+      .replace(/[^A-Za-z0-9]/g, '')
+      .slice(0, 8)
+      .toUpperCase();
+    const day = localYmd(businessDate);
+    const sequence = await this.prisma.bill.count({
+      where: {
+        branchId,
+        businessDate,
+      },
+    });
+    return `${prefix}-${day}-${String(sequence + 1).padStart(4, '0')}`;
   }
 
   private buildBillLineData(
@@ -2510,6 +2708,16 @@ export class BillingService {
     idempotencyKey?: string,
   ): Promise<CashPaymentResponseDto> {
     const context = await this.requireCollectorOnShift(userId);
+    // Cashiers receive waiter cash drops; they do not Collect Cash on bills.
+    if (context.roleCode === 'CASHIER') {
+      throw new ForbiddenException({
+        status: 403,
+        code: 'CASHIER_CASH_COLLECT_DISABLED',
+        message:
+          'Cashiers cannot collect cash on bills. Waiters collect cash and drop it to the cashier.',
+        errors: { role: 'CASHIER_CASH_COLLECT_DISABLED' },
+      });
+    }
     const key = this.requireIdempotencyKey(idempotencyKey);
     const existing = await this.findIdempotent(context, CASH_COMMAND, key, {
       billId,
@@ -3044,6 +3252,7 @@ export class BillingService {
   async listPayments(
     userId: string,
     range?: { from?: string; to?: string; page?: number; limit?: number },
+    options?: { scope?: 'branch' | 'mine' },
   ): Promise<{
     data: Array<
       PaymentDto & {
@@ -3063,6 +3272,8 @@ export class BillingService {
       }
     >;
     totalCollected: string;
+    totalCash: string;
+    totalTransfer: string;
     totalExtraGap: string;
     pagination: {
       page: number;
@@ -3072,12 +3283,25 @@ export class BillingService {
     };
   }> {
     const context = await this.requireBranch(userId);
-    this.casl.assertCan(
-      context,
-      'read',
-      'Payment',
-      'Payment log is for cashiers.',
-    );
+    const scope = options?.scope === 'mine' ? 'mine' : 'branch';
+    if (scope === 'mine') {
+      this.casl.assertCan(
+        context,
+        'collect',
+        'Payment',
+        'Only collectors can view their own payments.',
+      );
+      if (!context.staffMembershipId) {
+        throw new ForbiddenException('Active staff membership required.');
+      }
+    } else {
+      this.casl.assertCan(
+        context,
+        'read',
+        'Payment',
+        'Payment log is for cashiers.',
+      );
+    }
     const fromYmd = (range?.from || '').trim().slice(0, 10);
     const toYmd = (range?.to || range?.from || '').trim().slice(0, 10);
     const dateFilter =
@@ -3092,21 +3316,33 @@ export class BillingService {
     const where = {
       branchId: context.branchId!,
       status: 'SETTLED',
+      ...(scope === 'mine'
+        ? { collectorMembershipId: context.staffMembershipId! }
+        : {}),
       ...dateFilter,
     };
 
     const limit = Math.min(50, Math.max(1, Number(range?.limit) || 15));
-    const [total, agg, allTransferRows] = await Promise.all([
-      this.prisma.payment.count({ where }),
-      this.prisma.payment.aggregate({
-        where,
-        _sum: { amount: true },
-      }),
-      this.prisma.payment.findMany({
-        where: { ...where, method: { not: 'CASH' } },
-        select: { id: true },
-      }),
-    ]);
+    const [total, agg, cashAgg, transferAgg, allTransferRows] =
+      await Promise.all([
+        this.prisma.payment.count({ where }),
+        this.prisma.payment.aggregate({
+          where,
+          _sum: { amount: true },
+        }),
+        this.prisma.payment.aggregate({
+          where: { ...where, method: 'CASH' },
+          _sum: { amount: true },
+        }),
+        this.prisma.payment.aggregate({
+          where: { ...where, method: { not: 'CASH' } },
+          _sum: { amount: true },
+        }),
+        this.prisma.payment.findMany({
+          where: { ...where, method: { not: 'CASH' } },
+          select: { id: true },
+        }),
+      ]);
 
     const totalPages = Math.max(1, Math.ceil(total / limit));
     const page = Math.min(Math.max(1, Number(range?.page) || 1), totalPages);
@@ -3200,6 +3436,8 @@ export class BillingService {
         };
       }),
       totalCollected: Number(agg._sum.amount ?? 0).toFixed(2),
+      totalCash: Number(cashAgg._sum.amount ?? 0).toFixed(2),
+      totalTransfer: Number(transferAgg._sum.amount ?? 0).toFixed(2),
       totalExtraGap: totalExtraGapNum.toFixed(2),
       pagination: {
         page,
@@ -3208,6 +3446,13 @@ export class BillingService {
         totalPages,
       },
     };
+  }
+
+  async listMyPayments(
+    userId: string,
+    range?: { from?: string; to?: string; page?: number; limit?: number },
+  ) {
+    return this.listPayments(userId, range, { scope: 'mine' });
   }
 
   async setPaymentVerifiedAmount(

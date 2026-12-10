@@ -77,6 +77,11 @@ export class AuthContextDto {
   @Expose()
   roomsEnabled: boolean;
 
+  /** Branch allows waiters to generate table bills directly (no cashier queue). */
+  @ApiPropertyOptional()
+  @Expose()
+  waiterCanGenerateBill?: boolean;
+
   /** Tenant has an active main warehouse configured — drives multi-branch inventory nav. */
   @ApiPropertyOptional()
   @Expose()
