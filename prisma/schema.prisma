@@ -3556,8 +3556,10 @@ model ButcherySale {
   currencyCode           String    @default("ETB") @map("currency_code") @db.Char(3)
   /// CASH | TRANSFER
   paymentMethod          String    @map("payment_method") @db.VarChar(20)
+  /// Payment-bank catalog key (e.g. cbe, telebirr) when TRANSFER.
   transferChannel        String?   @map("transfer_channel") @db.VarChar(40)
   transferReference      String?   @map("transfer_reference") @db.VarChar(120)
+  receiptImageUrl        String?   @map("receipt_image_url") @db.VarChar(500)
   note                   String?   @db.Text
   /// PENDING_APPROVAL | APPROVED | REJECTED
   status                 String    @default("PENDING_APPROVAL") @db.VarChar(32)

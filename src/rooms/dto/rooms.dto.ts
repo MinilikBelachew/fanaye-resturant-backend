@@ -37,17 +37,6 @@ export const ROOM_STATUSES = [
 
 export const PAYMENT_METHODS = ['CASH', 'TRANSFER', 'CARD'] as const;
 
-/** Legacy uppercase keys still accepted; any catalog key (case-insensitive) is allowed. */
-export const BANK_PROVIDERS = [
-  'CBE',
-  'TELEBIRR',
-  'DASHEN',
-  'AWASH',
-  'BOA',
-  'CBEBIRR',
-  'OTHER',
-] as const;
-
 export const PAYMENT_STAGES = [
   'DEPOSIT',
   'CHECK_IN',

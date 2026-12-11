@@ -71,6 +71,7 @@ export class ButcheryController {
       paymentMethod: 'CASH' | 'TRANSFER';
       transferChannel?: string;
       transferReference?: string;
+      receiptImageUrl?: string;
       note?: string;
     },
   ) {

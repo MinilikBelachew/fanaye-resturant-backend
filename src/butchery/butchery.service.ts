@@ -342,6 +342,7 @@ export class ButcheryService {
         paymentMethod: s.paymentMethod,
         transferChannel: s.transferChannel,
         transferReference: s.transferReference,
+        receiptImageUrl: s.receiptImageUrl,
         note: s.note,
         status: s.status,
         createdByMembershipId: s.createdByMembershipId,
@@ -369,6 +370,7 @@ export class ButcheryService {
       paymentMethod: 'CASH' | 'TRANSFER';
       transferChannel?: string;
       transferReference?: string;
+      receiptImageUrl?: string;
       note?: string;
     },
   ) {
@@ -420,11 +422,15 @@ export class ButcheryService {
         paymentMethod: dto.paymentMethod,
         transferChannel:
           dto.paymentMethod === 'TRANSFER'
-            ? dto.transferChannel?.trim() || null
+            ? dto.transferChannel?.trim().toLowerCase() || null
             : null,
         transferReference:
           dto.paymentMethod === 'TRANSFER'
             ? dto.transferReference?.trim() || null
+            : null,
+        receiptImageUrl:
+          dto.paymentMethod === 'TRANSFER'
+            ? dto.receiptImageUrl?.trim() || null
             : null,
         note: dto.note?.trim() || null,
         status: 'PENDING_APPROVAL',
