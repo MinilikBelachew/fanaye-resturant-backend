@@ -21,6 +21,7 @@ import {
 import { BillingService } from './billing.service';
 import { ExpectedOutsideOrderVersionDto } from './dto/expected-table-session-version.dto';
 import {
+  BillDto,
   BillRequestCreatedDto,
   SessionBillResponseDto,
 } from './dto/billing-response.dto';
@@ -55,6 +56,24 @@ export class OutsideOrderBillingController {
     @Headers('idempotency-key') idempotencyKey?: string,
   ): Promise<BillRequestCreatedDto> {
     return this.billingService.requestBillForOutsideOrder(
+      String(request.user.id),
+      id,
+      dto,
+      idempotencyKey,
+    );
+  }
+
+  @Post(':id/generate-bill')
+  @ApiHeader({ name: 'Idempotency-Key', required: true })
+  @ApiOkResponse({ type: BillDto })
+  @HttpCode(HttpStatus.OK)
+  generateForWaiter(
+    @Request() request,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: ExpectedOutsideOrderVersionDto,
+    @Headers('idempotency-key') idempotencyKey?: string,
+  ): Promise<BillDto> {
+    return this.billingService.generateOutsideOrderBillForWaiter(
       String(request.user.id),
       id,
       dto,

@@ -46,6 +46,7 @@ import {
 const REQUEST_COMMAND = 'bill.request';
 const GENERATE_COMMAND = 'bill.generate';
 const WAITER_GENERATE_COMMAND = 'bill.waiter_generate_table';
+const WAITER_GENERATE_OUTSIDE_COMMAND = 'bill.waiter_generate_outside';
 const CASH_COMMAND = 'payment.cash';
 const TRANSFER_COMMAND = 'payment.transfer';
 
@@ -1614,6 +1615,184 @@ export class BillingService {
         WAITER_GENERATE_COMMAND,
         key,
         { tableSessionId, ...dto },
+        payload,
+        bill.id,
+      );
+      return payload;
+    });
+  }
+
+  /**
+   * One-tap waiter bill generation for outside orders when
+   * `waiterCanGenerateBill` is enabled (same branch setting as dine-in).
+   */
+  async generateOutsideOrderBillForWaiter(
+    userId: string,
+    outsideOrderId: string,
+    dto: ExpectedOutsideOrderVersionDto,
+    idempotencyKey?: string,
+  ): Promise<BillDto> {
+    const context = await this.requireWaiterOnShift(userId, true);
+    if (context.roleCode === 'DISPATCHER') {
+      throw new ForbiddenException(
+        'Dispatchers generate bills from the call pickup board.',
+      );
+    }
+    const branchSettings = await this.prisma.branchSettings.findUnique({
+      where: { branchId: context.branchId! },
+      select: { waiterCanGenerateBill: true },
+    });
+    if (!branchSettings?.waiterCanGenerateBill) {
+      throw new ForbiddenException(
+        'Waiter bill generation is not enabled for this branch.',
+      );
+    }
+
+    const key = this.requireIdempotencyKey(idempotencyKey);
+    const existing = await this.findIdempotent(
+      context,
+      WAITER_GENERATE_OUTSIDE_COMMAND,
+      key,
+      { outsideOrderId, ...dto },
+    );
+    if (existing) return existing as unknown as BillDto;
+
+    const order = await this.prisma.outsideOrder.findFirst({
+      where: { id: outsideOrderId, branchId: context.branchId! },
+      include: {
+        bills: { take: 1 },
+        billRequests: {
+          where: { status: 'PENDING' },
+          orderBy: { requestedAt: 'desc' },
+          take: 1,
+        },
+        orders: {
+          include: {
+            items: {
+              include: { modifiers: { orderBy: { sortOrder: 'asc' } } },
+              orderBy: { confirmedAt: 'asc' },
+            },
+          },
+          orderBy: { confirmedAt: 'asc' },
+        },
+      },
+    });
+    if (!order) throw new NotFoundException('Outside order not found.');
+
+    this.assertPrimaryWaiter(context, {
+      primaryWaiterMembershipId: order.createdByMembershipId,
+    });
+    if (order.version !== dto.expectedOutsideOrderVersion) {
+      this.staleVersion(order.version);
+    }
+    if (order.bills.length > 0) {
+      throw new ConflictException({
+        status: 409,
+        code: 'BILL_ALREADY_EXISTS',
+        errors: { bill: 'BILL_ALREADY_EXISTS' },
+      });
+    }
+    if (
+      !REQUESTABLE.includes(order.status) &&
+      order.status !== 'BILL_REQUESTED'
+    ) {
+      throw new UnprocessableEntityException({
+        status: 422,
+        code: 'SESSION_NOT_BILLABLE',
+        errors: { status: order.status },
+      });
+    }
+
+    await this.assertNoPendingOrderApprovals(context, order.orders);
+
+    const items = order.orders.flatMap((o) =>
+      o.items.filter((item) => CHARGEABLE_ITEM(item.state, item.cancelledAt)),
+    );
+    if (items.length === 0) {
+      throw new UnprocessableEntityException({
+        status: 422,
+        code: 'BILL_GENERATION_BLOCKED',
+        errors: { items: 'BILL_GENERATION_BLOCKED' },
+      });
+    }
+
+    const billNumber = await this.nextBillNumber(
+      context.branchId!,
+      order.businessDate,
+    );
+    const now = new Date();
+
+    return this.prisma.$transaction(async (tx) => {
+      let billRequestId = order.billRequests[0]?.id;
+      if (!billRequestId) {
+        const createdRequest = await tx.billRequest.create({
+          data: {
+            tenantId: context.tenantId!,
+            branchId: context.branchId!,
+            businessDate: order.businessDate,
+            outsideOrderId: order.id,
+            requestedByMembershipId: context.staffMembershipId!,
+            requestedAt: now,
+            status: 'PENDING',
+          },
+        });
+        billRequestId = createdRequest.id;
+      }
+
+      const { subtotal, lineData } = this.buildBillLineData(
+        context.tenantId!,
+        items,
+      );
+
+      const bill = await tx.bill.create({
+        data: {
+          tenantId: context.tenantId!,
+          branchId: context.branchId!,
+          businessDate: order.businessDate,
+          outsideOrderId: order.id,
+          billNumber,
+          status: 'GENERATED',
+          currencyCode: 'ETB',
+          subtotalAmount: subtotal,
+          cancelledAmount: 0,
+          totalAmount: subtotal,
+          amountPaid: 0,
+          generatedByMembershipId: context.staffMembershipId!,
+          generatedAt: now,
+          lines: { create: lineData },
+        },
+        include: {
+          lines: { orderBy: { sortOrder: 'asc' } },
+          tenant: {
+            include: {
+              entitlements: { where: { entitlementKey: 'TENANT_PROFILE' } },
+            },
+          },
+          branch: true,
+          generatedBy: { include: { user: true } },
+        },
+      });
+
+      await tx.billRequest.update({
+        where: { id: billRequestId },
+        data: { status: 'FULFILLED', fulfilledAt: now },
+      });
+
+      await tx.outsideOrder.update({
+        where: { id: order.id },
+        data: {
+          status: 'BILL_READY',
+          version: { increment: 1 },
+        },
+      });
+
+      const payload = toBillDto(bill, false);
+      await this.storeIdempotent(
+        tx,
+        context,
+        WAITER_GENERATE_OUTSIDE_COMMAND,
+        key,
+        { outsideOrderId, ...dto },
         payload,
         bill.id,
       );
