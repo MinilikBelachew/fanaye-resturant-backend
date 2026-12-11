@@ -131,22 +131,52 @@ export class ManagerReportsService {
     method: string,
     transferChannel: string | null,
     bankFromAudit?: string,
-  ): { channel: 'cash' | 'cbe' | 'telebirr' | 'boa' | 'other'; label: string } {
+    bankProvider?: string | null,
+    labelByKey?: Map<string, string>,
+  ): { channel: string; label: string } {
     if (method === 'CASH') {
       return { channel: 'cash', label: 'Cash' };
     }
+    const fromProvider = (bankProvider ?? '').trim().toLowerCase();
+    if (fromProvider) {
+      return {
+        channel: fromProvider,
+        label: labelByKey?.get(fromProvider) ?? this.fallbackBankLabel(fromProvider),
+      };
+    }
     const rawCh = (transferChannel ?? '').toUpperCase();
     const ch = rawCh === 'BANK' && bankFromAudit ? bankFromAudit : rawCh;
-    if (ch === 'CBE' || ch === 'COMMERCIAL_BANK') {
-      return { channel: 'cbe', label: 'CBE' };
-    }
-    if (ch.includes('TELEBIRR')) {
-      return { channel: 'telebirr', label: 'Telebirr' };
-    }
-    if (ch === 'BOA' || ch.includes('ABYSSINIA')) {
-      return { channel: 'boa', label: 'Bank of Abyssinia' };
-    }
-    return { channel: 'other', label: 'Other Bank / Card' };
+    const key = this.normalizeLegacyChannel(ch);
+    return {
+      channel: key,
+      label: labelByKey?.get(key) ?? this.fallbackBankLabel(key),
+    };
+  }
+
+  private normalizeLegacyChannel(ch: string): string {
+    const u = (ch || '').toUpperCase();
+    if (u === 'CBE' || u === 'COMMERCIAL_BANK') return 'cbe';
+    if (u.includes('TELEBIRR')) return 'telebirr';
+    if (u === 'BOA' || u.includes('ABYSSINIA')) return 'boa';
+    if (u.includes('DASHEN')) return 'dashen';
+    if (u.includes('AWASH')) return 'awash';
+    if (u.includes('CBEBIRR') || u.includes('CBE_BIRR')) return 'cbebirr';
+    if (u && u !== 'BANK') return u.toLowerCase();
+    return 'other';
+  }
+
+  private fallbackBankLabel(key: string): string {
+    const labels: Record<string, string> = {
+      cbe: 'CBE',
+      telebirr: 'Telebirr',
+      dashen: 'Dashen',
+      awash: 'Awash',
+      boa: 'Bank of Abyssinia',
+      cbebirr: 'CBE Birr',
+      other: 'Other Bank / Card',
+      cash: 'Cash',
+    };
+    return labels[key] ?? key;
   }
 
   async getPaymentDetails(
@@ -188,6 +218,7 @@ export class ManagerReportsService {
         id: true,
         method: true,
         transferChannel: true,
+        bankProvider: true,
         amount: true,
         status: true,
         collectedAt: true,
@@ -211,6 +242,13 @@ export class ManagerReportsService {
         },
       },
     });
+
+    const catalogBanks = await this.prisma.paymentBank.findMany({
+      select: { key: true, label: true },
+    });
+    const labelByKey = new Map(
+      catalogBanks.map((b) => [b.key.toLowerCase(), b.label]),
+    );
 
     const transferIds = payments
       .filter((p) => p.method !== 'CASH')
@@ -267,6 +305,8 @@ export class ManagerReportsService {
           p.method,
           p.transferChannel,
           audit?.bank,
+          p.bankProvider,
+          labelByKey,
         );
         const table = p.bill?.tableSession?.table;
         const tableName = table
@@ -630,7 +670,7 @@ export class ManagerReportsService {
   }
 
   private async buildCash(branchId: string, from: Date, to: Date) {
-    const [drops, payments] = await Promise.all([
+    const [drops, payments, catalogBanks] = await Promise.all([
       this.prisma.cashDrop.findMany({
         where: {
           branchId,
@@ -651,15 +691,24 @@ export class ManagerReportsService {
           id: true,
           method: true,
           transferChannel: true,
+          bankProvider: true,
           amount: true,
         },
       }),
+      this.prisma.paymentBank.findMany({
+        select: { key: true, label: true },
+      }),
     ]);
+
+    const labelByKey = new Map(
+      catalogBanks.map((b) => [b.key.toLowerCase(), b.label]),
+    );
 
     const legacyBankIds = payments
       .filter(
         (p) =>
           p.method !== 'CASH' &&
+          !p.bankProvider &&
           (p.transferChannel ?? '').toUpperCase() === 'BANK',
       )
       .map((p) => p.id);
@@ -682,78 +731,62 @@ export class ManagerReportsService {
       }
     }
 
-    const buckets: Record<
-      'cash' | 'cbe' | 'telebirr' | 'boa' | 'other',
-      { amount: Prisma.Decimal; count: number }
-    > = {
-      cash: { amount: new Prisma.Decimal(0), count: 0 },
-      cbe: { amount: new Prisma.Decimal(0), count: 0 },
-      telebirr: { amount: new Prisma.Decimal(0), count: 0 },
-      boa: { amount: new Prisma.Decimal(0), count: 0 },
-      other: { amount: new Prisma.Decimal(0), count: 0 },
+    const buckets = new Map<
+      string,
+      { label: string; amount: Prisma.Decimal; count: number }
+    >();
+    const bump = (channel: string, label: string, amt: Prisma.Decimal) => {
+      const prev = buckets.get(channel) ?? {
+        label,
+        amount: new Prisma.Decimal(0),
+        count: 0,
+      };
+      prev.amount = prev.amount.plus(amt);
+      prev.count += 1;
+      buckets.set(channel, prev);
     };
 
     for (const p of payments) {
       const amt = new Prisma.Decimal(p.amount);
       if (p.method === 'CASH') {
-        buckets.cash.amount = buckets.cash.amount.plus(amt);
-        buckets.cash.count += 1;
+        bump('cash', 'Cash', amt);
         continue;
       }
-      const rawCh = (p.transferChannel ?? '').toUpperCase();
-      const ch =
-        rawCh === 'BANK' ? (bankByPaymentId.get(p.id) ?? rawCh) : rawCh;
-      if (ch === 'CBE' || ch === 'COMMERCIAL_BANK') {
-        buckets.cbe.amount = buckets.cbe.amount.plus(amt);
-        buckets.cbe.count += 1;
-      } else if (ch.includes('TELEBIRR')) {
-        buckets.telebirr.amount = buckets.telebirr.amount.plus(amt);
-        buckets.telebirr.count += 1;
-      } else if (ch === 'BOA' || ch.includes('ABYSSINIA')) {
-        buckets.boa.amount = buckets.boa.amount.plus(amt);
-        buckets.boa.count += 1;
-      } else {
-        buckets.other.amount = buckets.other.amount.plus(amt);
-        buckets.other.count += 1;
-      }
+      const resolved = this.resolvePaymentChannel(
+        p.method,
+        p.transferChannel,
+        bankByPaymentId.get(p.id),
+        p.bankProvider,
+        labelByKey,
+      );
+      bump(resolved.channel, resolved.label, amt);
     }
 
-    const collectionsByChannel = [
-      {
-        channel: 'cash',
-        label: 'Cash',
-        amount: buckets.cash.amount.toFixed(2),
-        count: buckets.cash.count,
-      },
-      {
-        channel: 'cbe',
-        label: 'CBE',
-        amount: buckets.cbe.amount.toFixed(2),
-        count: buckets.cbe.count,
-      },
-      {
-        channel: 'telebirr',
-        label: 'Telebirr',
-        amount: buckets.telebirr.amount.toFixed(2),
-        count: buckets.telebirr.count,
-      },
-      {
-        channel: 'boa',
-        label: 'Bank of Abyssinia',
-        amount: buckets.boa.amount.toFixed(2),
-        count: buckets.boa.count,
-      },
-      ...(buckets.other.count > 0
-        ? [
-            {
-              channel: 'other',
-              label: 'Other Bank / Card',
-              amount: buckets.other.amount.toFixed(2),
-              count: buckets.other.count,
-            },
-          ]
-        : []),
+    const preferredOrder = [
+      'cash',
+      'cbe',
+      'telebirr',
+      'dashen',
+      'awash',
+      'boa',
+      'cbebirr',
+      'other',
     ];
+    const collectionsByChannel = Array.from(buckets.entries())
+      .sort(([a], [b]) => {
+        const ia = preferredOrder.indexOf(a);
+        const ib = preferredOrder.indexOf(b);
+        if (ia === -1 && ib === -1) return a.localeCompare(b);
+        if (ia === -1) return 1;
+        if (ib === -1) return -1;
+        return ia - ib;
+      })
+      .map(([channel, row]) => ({
+        channel,
+        label: row.label,
+        amount: row.amount.toFixed(2),
+        count: row.count,
+      }));
 
     let cashDropped = new Prisma.Decimal(0);
     let cashReceived = new Prisma.Decimal(0);

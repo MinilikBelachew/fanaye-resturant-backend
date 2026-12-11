@@ -26,7 +26,7 @@ export class TableSessionResponseDto {
   @Expose()
   status: string;
 
-  @ApiProperty({ enum: ['DINE_IN', 'CALL_PICKUP'] })
+  @ApiProperty({ enum: ['DINE_IN', 'CALL_PICKUP'], description: 'CALL_PICKUP legacy only' })
   @Expose()
   sessionKind: string;
 

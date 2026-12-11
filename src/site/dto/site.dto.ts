@@ -324,6 +324,13 @@ export class SiteResponseDto {
   publicPath: string;
 
   @ApiPropertyOptional({
+    example: 'https://abyssinia-grill.restorch.com',
+    description:
+      'Canonical guest URL. Subdomain when SITE_ROOT_DOMAIN is set, else apex + publicPath.',
+  })
+  publicUrl?: string;
+
+  @ApiPropertyOptional({
     example: 'ETHIOPIAN',
     enum: ['ETHIOPIAN', 'GREGORIAN'],
   })

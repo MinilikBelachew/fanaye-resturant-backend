@@ -24,6 +24,8 @@ import {
   CloseTableSessionDto,
   ForceCloseSessionDto,
 } from './dto/close-table-session.dto';
+import { MoveTableSessionDto } from './dto/move-table-session.dto';
+import { ChangeTableWaiterDto } from './dto/change-table-waiter.dto';
 import { TableSessionResponseDto } from './dto/table-session-response.dto';
 
 @ApiTags('Table sessions')
@@ -88,6 +90,32 @@ export class TableSessionsController {
     @Body() dto: ForceCloseSessionDto,
   ): Promise<TableSessionResponseDto> {
     return this.floorService.forceCloseSession(
+      String(request.user.id),
+      id,
+      dto,
+    );
+  }
+
+  @Post(':id/move')
+  @ApiOkResponse({ type: TableSessionResponseDto })
+  @HttpCode(HttpStatus.OK)
+  move(
+    @Request() request,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: MoveTableSessionDto,
+  ): Promise<TableSessionResponseDto> {
+    return this.floorService.moveSession(String(request.user.id), id, dto);
+  }
+
+  @Post(':id/change-waiter')
+  @ApiOkResponse({ type: TableSessionResponseDto })
+  @HttpCode(HttpStatus.OK)
+  changeWaiter(
+    @Request() request,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: ChangeTableWaiterDto,
+  ): Promise<TableSessionResponseDto> {
+    return this.floorService.changeSessionWaiter(
       String(request.user.id),
       id,
       dto,

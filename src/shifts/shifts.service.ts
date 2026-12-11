@@ -414,12 +414,19 @@ export class ShiftsService {
         status: { not: 'CLOSED' },
       },
     });
+    const openOutsideOrders = await this.prisma.outsideOrder.count({
+      where: {
+        createdByMembershipId: context.staffMembershipId!,
+        closedAt: null,
+        status: { not: 'CLOSED' },
+      },
+    });
 
-    if (openTables > 0) {
+    if (openTables > 0 || openOutsideOrders > 0) {
       throw new ConflictException({
         status: 409,
         errors: { shift: 'openTables' },
-        openTables,
+        openTables: openTables + openOutsideOrders,
       });
     }
 

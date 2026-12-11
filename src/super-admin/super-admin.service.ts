@@ -25,6 +25,7 @@ import {
   DeletePlanResponseDto,
   DeleteTenantResponseDto,
   DesktopLicenseStatusResponseDto,
+  GetPlatformTransactionsQueryDto,
   GetTenantActivityQueryDto,
   ImpersonateResponseDto,
   ImpersonateSessionDto,
@@ -38,6 +39,7 @@ import {
   PlatformAuditListResponseDto,
   PlatformStaffListResponseDto,
   PlatformStaffMemberDto,
+  PlatformTransactionsResponseDto,
   ResetDesktopLicenseResponseDto,
   ResetPlatformStaffPasswordDto,
   ResetPlatformStaffPinDto,
@@ -1105,6 +1107,7 @@ export class SuperAdminService {
               },
             },
             diningTables: true,
+            settings: true,
             entitlements: {
               where: {
                 entitlementKey: TENANT_PROFILE_KEY,
@@ -1202,6 +1205,15 @@ export class SuperAdminService {
           })
           : '—',
         branchesList,
+        enabledPaymentBankKeys: t.settings?.enabledPaymentBankKeys ?? [
+          'cbe',
+          'telebirr',
+          'dashen',
+          'awash',
+          'boa',
+          'cbebirr',
+          'other',
+        ],
       };
     });
 
@@ -1244,6 +1256,7 @@ export class SuperAdminService {
             },
           },
           diningTables: true,
+          settings: true,
           entitlements: {
             where: {
               entitlementKey: TENANT_PROFILE_KEY,
@@ -1326,6 +1339,15 @@ export class SuperAdminService {
           tablesCount: b.diningTables.length,
           staffCount: b.staffAssignments.length,
         })),
+        enabledPaymentBankKeys: dbTenant.settings?.enabledPaymentBankKeys ?? [
+          'cbe',
+          'telebirr',
+          'dashen',
+          'awash',
+          'boa',
+          'cbebirr',
+          'other',
+        ],
       };
 
       return { data: detail };
@@ -1382,6 +1404,20 @@ export class SuperAdminService {
                   defaultShiftGraceMinutes: 15,
                   waiterMayClosePaidTable: true,
                   cashierMayCollectCustomerPayment: false,
+                  enabledPaymentBankKeys:
+                    dto.enabledPaymentBankKeys?.length
+                      ? dto.enabledPaymentBankKeys.map((k) =>
+                          k.trim().toLowerCase(),
+                        )
+                      : [
+                          'cbe',
+                          'telebirr',
+                          'dashen',
+                          'awash',
+                          'boa',
+                          'cbebirr',
+                          'other',
+                        ],
                 },
               },
             },
@@ -2154,6 +2190,23 @@ export class SuperAdminService {
               ...(dto.legalName !== undefined
                 ? { legalName: dto.legalName?.trim() || null }
                 : {}),
+            },
+          });
+        }
+
+        if (dto.enabledPaymentBankKeys?.length) {
+          await tx.tenantSettings.upsert({
+            where: { tenantId },
+            create: {
+              tenantId,
+              enabledPaymentBankKeys: dto.enabledPaymentBankKeys.map((k) =>
+                k.trim().toLowerCase(),
+              ),
+            },
+            update: {
+              enabledPaymentBankKeys: dto.enabledPaymentBankKeys.map((k) =>
+                k.trim().toLowerCase(),
+              ),
             },
           });
         }
@@ -3715,6 +3768,212 @@ export class SuperAdminService {
       token,
       tokenExpires,
       context,
+    };
+  }
+
+  async getPlatformTransactions(
+    userId: string,
+    query: GetPlatformTransactionsQueryDto,
+  ): Promise<PlatformTransactionsResponseDto> {
+    await this.verifySuperAdminAccess(userId);
+
+    const tenantId = query.tenantId?.trim() || undefined;
+    const branchId = query.branchId?.trim() || undefined;
+    const methodFilter = (query.method || 'ALL').trim().toUpperCase();
+    const channelFilter = query.channel?.trim().toLowerCase() || undefined;
+    const search = query.search?.trim().toLowerCase() || undefined;
+    const page = Math.max(1, Number(query.page) || 1);
+    const limit = Math.min(100, Math.max(1, Number(query.limit) || 25));
+
+    const todayUtc = new Date();
+    todayUtc.setUTCHours(0, 0, 0, 0);
+    const endRaw = query.endDate?.trim()
+      ? new Date(`${query.endDate.trim()}T00:00:00.000Z`)
+      : todayUtc;
+    const startRaw = query.startDate?.trim()
+      ? new Date(`${query.startDate.trim()}T00:00:00.000Z`)
+      : new Date(todayUtc.getTime() - 6 * 86_400_000);
+
+    const startBusinessDate = new Date(
+      Date.UTC(
+        startRaw.getUTCFullYear(),
+        startRaw.getUTCMonth(),
+        startRaw.getUTCDate(),
+      ),
+    );
+    const endBusinessDate = new Date(
+      Date.UTC(
+        endRaw.getUTCFullYear(),
+        endRaw.getUTCMonth(),
+        endRaw.getUTCDate(),
+      ),
+    );
+
+    const where: Prisma.PaymentWhereInput = {
+      businessDate: { gte: startBusinessDate, lte: endBusinessDate },
+      status: { notIn: ['CANCELLED', 'FAILED', 'VOID'] },
+      ...(tenantId ? { tenantId } : {}),
+      ...(branchId ? { branchId } : {}),
+      ...(methodFilter === 'CASH' || methodFilter === 'TRANSFER'
+        ? { method: methodFilter }
+        : {}),
+      ...(channelFilter
+        ? {
+            OR: [
+              { bankProvider: channelFilter },
+              {
+                transferChannel: {
+                  equals: channelFilter,
+                  mode: 'insensitive',
+                },
+              },
+            ],
+          }
+        : {}),
+      ...(search
+        ? {
+            OR: [
+              {
+                bill: {
+                  billNumber: { contains: search, mode: 'insensitive' },
+                },
+              },
+              {
+                collector: {
+                  employeeDisplayName: {
+                    contains: search,
+                    mode: 'insensitive',
+                  },
+                },
+              },
+              {
+                tenant: {
+                  displayName: { contains: search, mode: 'insensitive' },
+                },
+              },
+              {
+                branch: {
+                  name: { contains: search, mode: 'insensitive' },
+                },
+              },
+              {
+                bankProvider: { contains: search, mode: 'insensitive' },
+              },
+            ],
+          }
+        : {}),
+    };
+
+    const [total, rows, aggregates] = await Promise.all([
+      this.prisma.payment.count({ where }),
+      this.prisma.payment.findMany({
+        where,
+        orderBy: [
+          { settledAt: 'desc' },
+          { collectedAt: 'desc' },
+          { createdAt: 'desc' },
+        ],
+        skip: (page - 1) * limit,
+        take: limit,
+        select: {
+          id: true,
+          amount: true,
+          currencyCode: true,
+          method: true,
+          transferChannel: true,
+          bankProvider: true,
+          status: true,
+          businessDate: true,
+          settledAt: true,
+          collectedAt: true,
+          initiatedAt: true,
+          createdAt: true,
+          tenantId: true,
+          branchId: true,
+          tenant: { select: { displayName: true, legalName: true } },
+          branch: { select: { name: true } },
+          collector: { select: { employeeDisplayName: true } },
+          bill: { select: { id: true, billNumber: true } },
+        },
+      }),
+      this.prisma.payment.groupBy({
+        by: ['method'],
+        where,
+        _sum: { amount: true },
+        _count: { _all: true },
+      }),
+    ]);
+
+    const paymentIds = rows.map((r) => r.id);
+    const refByPaymentId = new Map<string, string>();
+    if (paymentIds.length > 0) {
+      const events = await this.prisma.auditEvent.findMany({
+        where: {
+          entityType: 'PAYMENT',
+          action: 'TRANSFER_PAYMENT_VERIFIED',
+          entityId: { in: paymentIds },
+        },
+        select: { entityId: true, metadataJson: true, occurredAt: true },
+        orderBy: { occurredAt: 'desc' },
+      });
+      for (const ev of events) {
+        if (!ev.entityId || refByPaymentId.has(ev.entityId)) continue;
+        const meta = ev.metadataJson as Record<string, unknown> | null;
+        if (typeof meta?.reference === 'string' && meta.reference.trim()) {
+          refByPaymentId.set(ev.entityId, meta.reference.trim());
+        }
+      }
+    }
+
+    let cashAmount = 0;
+    let transferAmount = 0;
+    let count = 0;
+    for (const g of aggregates) {
+      const amt = Number(g._sum.amount ?? 0);
+      const c = g._count._all;
+      count += c;
+      if (g.method === 'CASH') cashAmount += amt;
+      else transferAmount += amt;
+    }
+
+    const data = rows.map((p) => {
+      const paidAt =
+        p.settledAt ?? p.collectedAt ?? p.initiatedAt ?? p.createdAt;
+      return {
+        id: p.id,
+        paidAt: paidAt.toISOString(),
+        businessDate: p.businessDate.toISOString().slice(0, 10),
+        tenantId: p.tenantId,
+        tenantName: p.tenant.displayName || p.tenant.legalName || 'Tenant',
+        branchId: p.branchId,
+        branchName: p.branch.name,
+        method: p.method,
+        transferChannel: p.transferChannel,
+        bankProvider: p.bankProvider,
+        amount: Number(p.amount),
+        currencyCode: p.currencyCode,
+        status: p.status,
+        billNumber: p.bill?.billNumber ?? null,
+        billId: p.bill?.id ?? null,
+        collectorName: p.collector?.employeeDisplayName ?? null,
+        reference: refByPaymentId.get(p.id) ?? null,
+      };
+    });
+
+    return {
+      data,
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: Math.max(1, Math.ceil(total / limit)),
+      },
+      summary: {
+        totalAmount: cashAmount + transferAmount,
+        cashAmount,
+        transferAmount,
+        count,
+      },
     };
   }
 

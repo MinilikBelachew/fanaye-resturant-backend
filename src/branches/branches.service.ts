@@ -723,6 +723,9 @@ export class BranchesService {
       ticketStaleWarnMinutes: settings.ticketStaleWarnMinutes,
       stationDelayDefaultMinutes: settings.stationDelayDefaultMinutes,
       shiftEndWarningMinutes: settings.shiftEndWarningMinutes,
+      enabledPaymentBankKeys: Array.isArray(settings.enabledPaymentBankKeysJson)
+        ? (settings.enabledPaymentBankKeysJson as string[])
+        : null,
     };
   }
 
@@ -777,6 +780,16 @@ export class BranchesService {
         ...(dto.ticketStaleWarnMinutes !== undefined
           ? { ticketStaleWarnMinutes: dto.ticketStaleWarnMinutes }
           : {}),
+        ...(dto.enabledPaymentBankKeys !== undefined
+          ? {
+              enabledPaymentBankKeysJson:
+                dto.enabledPaymentBankKeys === null
+                  ? Prisma.DbNull
+                  : (dto.enabledPaymentBankKeys.map((k) =>
+                      k.trim().toLowerCase(),
+                    ) as Prisma.InputJsonValue),
+            }
+          : {}),
         updatedByMembershipId: context.staffMembershipId,
       },
     });
@@ -807,6 +820,9 @@ export class BranchesService {
       ticketStaleWarnMinutes: updated.ticketStaleWarnMinutes,
       stationDelayDefaultMinutes: updated.stationDelayDefaultMinutes,
       shiftEndWarningMinutes: updated.shiftEndWarningMinutes,
+      enabledPaymentBankKeys: Array.isArray(updated.enabledPaymentBankKeysJson)
+        ? (updated.enabledPaymentBankKeysJson as string[])
+        : null,
     };
   }
 

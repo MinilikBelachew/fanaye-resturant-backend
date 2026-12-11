@@ -29,6 +29,7 @@ import {
   DeletePlanResponseDto,
   DeleteTenantResponseDto,
   DesktopLicenseStatusResponseDto,
+  GetPlatformTransactionsQueryDto,
   GetTenantActivityQueryDto,
   ImpersonateResponseDto,
   ImpersonateSessionDto,
@@ -41,6 +42,7 @@ import {
   PlatformAuditListResponseDto,
   PlatformStaffListResponseDto,
   PlatformStaffMemberDto,
+  PlatformTransactionsResponseDto,
   ResetDesktopLicenseResponseDto,
   ResetPlatformStaffPasswordDto,
   ResetPlatformStaffPinDto,
@@ -356,6 +358,18 @@ export class SuperAdminController {
     @Query() query: GetTenantActivityQueryDto,
   ): Promise<TenantActivityResponseDto> {
     return this.superAdminService.getTenantActivity(
+      this.requireUserId(request),
+      query,
+    );
+  }
+
+  @Get('transactions')
+  @ApiOkResponse({ type: PlatformTransactionsResponseDto })
+  getPlatformTransactions(
+    @Request() request,
+    @Query() query: GetPlatformTransactionsQueryDto,
+  ): Promise<PlatformTransactionsResponseDto> {
+    return this.superAdminService.getPlatformTransactions(
       this.requireUserId(request),
       query,
     );

@@ -16,6 +16,8 @@ import {
 import { PrismaService } from '../database/prisma.service';
 import { AuthContextDto } from '../identity/dto/auth-context.dto';
 import { IdentityContextService } from '../identity/identity-context.service';
+import { normalizeBankKey } from '../payment-banks/payment-banks.constants';
+import { PaymentBanksService } from '../payment-banks/payment-banks.service';
 import {
   AddFolioChargeDto,
   CancelStayDto,
@@ -64,6 +66,7 @@ export class RoomsService {
     private readonly prisma: PrismaService,
     private readonly identity: IdentityContextService,
     private readonly casl: CaslService,
+    private readonly paymentBanks: PaymentBanksService,
   ) {}
 
   async getSettings(userId: string) {
@@ -1727,7 +1730,7 @@ export class RoomsService {
       if (p.method === 'CASH') cashCollected += signed;
       else if (p.method === 'TRANSFER') {
         transferCollected += signed;
-        const bankKey = (p.bankProvider || 'OTHER').toUpperCase();
+        const bankKey = normalizeBankKey(p.bankProvider) ?? 'other';
         const b = byBank.get(bankKey) ?? { bank: bankKey, amount: 0, count: 0 };
         b.amount = round2(b.amount + signed);
         b.count += 1;
@@ -2370,6 +2373,15 @@ export class RoomsService {
         'Payment amount must be greater than zero.',
       );
     }
+    let bankProvider: string | null = null;
+    if (dto.method === 'TRANSFER') {
+      const bank = await this.paymentBanks.assertBankEnabledForBranch(
+        context.tenantId!,
+        context.branchId!,
+        dto.bankProvider,
+      );
+      bankProvider = bank.key;
+    }
     return db.roomStayPayment.create({
       data: {
         tenantId: context.tenantId!,
@@ -2378,10 +2390,7 @@ export class RoomsService {
         businessDate: businessDateUtc(),
         paymentStage: dto.paymentStage ?? stage,
         method: dto.method,
-        bankProvider:
-          dto.method === 'TRANSFER'
-            ? (dto.bankProvider ?? 'OTHER')
-            : null,
+        bankProvider,
         referenceNumber: dto.referenceNumber?.trim() || null,
         receiptImageUrl: dto.receiptImageUrl?.trim() || null,
         amount,

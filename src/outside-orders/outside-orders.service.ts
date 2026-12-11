@@ -61,11 +61,18 @@ export class OutsideOrdersService {
 
     const businessDate = shift.businessDate;
 
+    if (ctx.roleCode === 'DISPATCHER') {
+      throw new ForbiddenException(
+        'Dispatchers open call pickup from the dispatcher board.',
+      );
+    }
+
     const outsideOrder = await this.prisma.outsideOrder.create({
       data: {
         tenantId: ctx.tenantId!,
         branchId: ctx.branchId!,
         businessDate,
+        source: 'WAITER',
         destinationType: dto.destinationType,
         destinationName: dto.destinationName.trim(),
         destinationNote: dto.destinationNote?.trim() || null,
@@ -107,6 +114,10 @@ export class OutsideOrdersService {
     const where: Prisma.OutsideOrderWhereInput = {
       tenantId: ctx.tenantId!,
       branchId: ctx.branchId!,
+      // Waiter outside board stays separate from dispatcher call pickup.
+      ...(ctx.roleCode === 'DISPATCHER'
+        ? { source: 'DISPATCHER' }
+        : { source: { not: 'DISPATCHER' } }),
       ...(ctx.roleCode === 'WAITER' && ctx.staffMembershipId
         ? {
             OR: [

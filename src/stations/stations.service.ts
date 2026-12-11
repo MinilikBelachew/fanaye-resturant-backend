@@ -881,6 +881,7 @@ export class StationsService {
           chefAssignmentEnabled: true,
           stationInventoryEnabled: true,
           waiterCanGenerateBill: true,
+          dispatcherCanGenerateBill: true,
         },
       }),
       this.getKitchenSoundEnabled(context.tenantId!, targetBranchId),
@@ -895,6 +896,7 @@ export class StationsService {
       chefAssignmentEnabled: settings?.chefAssignmentEnabled ?? false,
       stationInventoryEnabled: settings?.stationInventoryEnabled ?? false,
       waiterCanGenerateBill: settings?.waiterCanGenerateBill ?? false,
+      dispatcherCanGenerateBill: settings?.dispatcherCanGenerateBill ?? false,
       kitchenOrderSoundEnabled,
       kitchenOrderSoundPreset,
       cashierMayDecideBillCancellations,
@@ -911,6 +913,7 @@ export class StationsService {
       kitchenOrderSoundPreset?: string;
       cashierMayDecideBillCancellations?: boolean;
       waiterCanGenerateBill?: boolean;
+      dispatcherCanGenerateBill?: boolean;
     },
   ) {
     const context = await this.requireBranch(userId);
@@ -934,6 +937,7 @@ export class StationsService {
         chefAssignmentEnabled: true,
         stationInventoryEnabled: true,
         waiterCanGenerateBill: true,
+        dispatcherCanGenerateBill: true,
       },
     });
     let chefAssignmentEnabled =
@@ -942,20 +946,36 @@ export class StationsService {
       existingSettings?.stationInventoryEnabled ?? false;
     let waiterCanGenerateBill =
       existingSettings?.waiterCanGenerateBill ?? false;
+    let dispatcherCanGenerateBill =
+      existingSettings?.dispatcherCanGenerateBill ?? false;
 
     if (
       dto.chefAssignmentEnabled !== undefined ||
       dto.stationInventoryEnabled !== undefined ||
-      dto.waiterCanGenerateBill !== undefined
+      dto.waiterCanGenerateBill !== undefined ||
+      dto.dispatcherCanGenerateBill !== undefined
     ) {
       const updated = await this.prisma.branchSettings.upsert({
         where: { branchId: targetBranchId },
         create: {
           branchId: targetBranchId,
           tenantId: context.tenantId!,
-          chefAssignmentEnabled: Boolean(dto.chefAssignmentEnabled),
-          stationInventoryEnabled: Boolean(dto.stationInventoryEnabled),
-          waiterCanGenerateBill: Boolean(dto.waiterCanGenerateBill),
+          chefAssignmentEnabled:
+            dto.chefAssignmentEnabled !== undefined
+              ? Boolean(dto.chefAssignmentEnabled)
+              : chefAssignmentEnabled,
+          stationInventoryEnabled:
+            dto.stationInventoryEnabled !== undefined
+              ? Boolean(dto.stationInventoryEnabled)
+              : stationInventoryEnabled,
+          waiterCanGenerateBill:
+            dto.waiterCanGenerateBill !== undefined
+              ? Boolean(dto.waiterCanGenerateBill)
+              : waiterCanGenerateBill,
+          dispatcherCanGenerateBill:
+            dto.dispatcherCanGenerateBill !== undefined
+              ? Boolean(dto.dispatcherCanGenerateBill)
+              : dispatcherCanGenerateBill,
         },
         update: {
           ...(dto.chefAssignmentEnabled !== undefined
@@ -971,16 +991,25 @@ export class StationsService {
                 waiterCanGenerateBill: Boolean(dto.waiterCanGenerateBill),
               }
             : {}),
+          ...(dto.dispatcherCanGenerateBill !== undefined
+            ? {
+                dispatcherCanGenerateBill: Boolean(
+                  dto.dispatcherCanGenerateBill,
+                ),
+              }
+            : {}),
         },
         select: {
           chefAssignmentEnabled: true,
           stationInventoryEnabled: true,
           waiterCanGenerateBill: true,
+          dispatcherCanGenerateBill: true,
         },
       });
       chefAssignmentEnabled = updated.chefAssignmentEnabled;
       stationInventoryEnabled = updated.stationInventoryEnabled;
       waiterCanGenerateBill = updated.waiterCanGenerateBill;
+      dispatcherCanGenerateBill = updated.dispatcherCanGenerateBill;
     }
 
     if (stationInventoryEnabled) {
@@ -1115,6 +1144,7 @@ export class StationsService {
       chefAssignmentEnabled,
       stationInventoryEnabled,
       waiterCanGenerateBill,
+      dispatcherCanGenerateBill,
       kitchenOrderSoundEnabled,
       kitchenOrderSoundPreset,
       cashierMayDecideBillCancellations,

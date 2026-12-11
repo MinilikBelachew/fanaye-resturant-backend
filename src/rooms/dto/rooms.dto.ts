@@ -8,6 +8,7 @@ import {
   IsOptional,
   IsString,
   IsUUID,
+  Matches,
   MaxLength,
   Min,
   MinLength,
@@ -36,6 +37,7 @@ export const ROOM_STATUSES = [
 
 export const PAYMENT_METHODS = ['CASH', 'TRANSFER', 'CARD'] as const;
 
+/** Legacy uppercase keys still accepted; any catalog key (case-insensitive) is allowed. */
 export const BANK_PROVIDERS = [
   'CBE',
   'TELEBIRR',
@@ -76,10 +78,16 @@ export class InlineStayPaymentDto {
   @IsIn(PAYMENT_STAGES)
   paymentStage?: (typeof PAYMENT_STAGES)[number];
 
-  @ApiPropertyOptional({ enum: BANK_PROVIDERS })
+  @ApiPropertyOptional({
+    example: 'CBE',
+    description:
+      'Payment bank catalog key (e.g. CBE, telebirr, dashen). Case-insensitive.',
+  })
   @IsOptional()
-  @IsIn(BANK_PROVIDERS)
-  bankProvider?: (typeof BANK_PROVIDERS)[number];
+  @IsString()
+  @MaxLength(40)
+  @Matches(/^[A-Za-z][A-Za-z0-9_]*$/)
+  bankProvider?: string;
 
   @ApiPropertyOptional({ example: 'FT24341XYZ' })
   @IsOptional()

@@ -3,6 +3,8 @@ export type AppConfig = {
   name: string;
   workingDirectory: string;
   frontendDomain?: string;
+  /** Apex domain for guest sites, e.g. restorch.com → https://{slug}.restorch.com */
+  siteRootDomain?: string;
   backendDomain: string;
   port: number;
   apiPrefix: string;

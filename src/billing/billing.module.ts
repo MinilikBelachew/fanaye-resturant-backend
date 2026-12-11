@@ -5,6 +5,7 @@ import { InventoryModule } from '../inventory/inventory.module';
 import { RealtimeModule } from '../realtime/realtime.module';
 import { BankVerifyModule } from '../bank-verify/bank-verify.module';
 import { VerifyEtModule } from '../verify-et/verify-et.module';
+import { PaymentBanksModule } from '../payment-banks/payment-banks.module';
 import { BillingService } from './billing.service';
 import {
   BillRequestsController,
@@ -31,6 +32,7 @@ import { TableSessionBillingController } from './table-session-billing.controlle
     DailyCloseModule,
     VerifyEtModule,
     BankVerifyModule,
+    PaymentBanksModule,
   ],
   controllers: [
     TableSessionBillingController,

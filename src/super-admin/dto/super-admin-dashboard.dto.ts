@@ -387,6 +387,12 @@ export class TenantDetailDto {
 
   @ApiProperty({ type: () => [TenantBranchSummaryDto] })
   branchesList: TenantBranchSummaryDto[];
+
+  @ApiPropertyOptional({
+    type: [String],
+    example: ['cbe', 'telebirr', 'dashen', 'awash', 'boa', 'cbebirr', 'other'],
+  })
+  enabledPaymentBankKeys?: string[];
 }
 
 export class TenantListResponseDto {
@@ -579,6 +585,17 @@ export class CreateTenantDto {
   @ValidateNested({ each: true })
   @Type(() => CustomStationDto)
   customStations?: CustomStationDto[];
+
+  @ApiPropertyOptional({
+    example: ['cbe', 'telebirr', 'dashen', 'awash', 'boa', 'cbebirr', 'other'],
+    type: [String],
+    description: 'Payment bank keys from the platform catalog enabled for this tenant.',
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayMinSize(1)
+  @IsString({ each: true })
+  enabledPaymentBankKeys?: string[];
 }
 
 export class UpdateTenantDto {
@@ -739,6 +756,16 @@ export class UpdateTenantDto {
   @IsString()
   @MaxLength(80)
   hours?: string;
+
+  @ApiPropertyOptional({
+    example: ['cbe', 'telebirr', 'other'],
+    type: [String],
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayMinSize(1)
+  @IsString({ each: true })
+  enabledPaymentBankKeys?: string[];
 }
 
 export class PaginationMetaDto {
@@ -1332,6 +1359,137 @@ export class TenantActivityResponseDto {
     limit: number;
     total: number;
     totalPages: number;
+  };
+}
+
+export class GetPlatformTransactionsQueryDto {
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  tenantId?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  branchId?: string;
+
+  @ApiPropertyOptional({ example: '2026-12-01' })
+  @IsOptional()
+  @IsString()
+  startDate?: string;
+
+  @ApiPropertyOptional({ example: '2026-12-11' })
+  @IsOptional()
+  @IsString()
+  endDate?: string;
+
+  @ApiPropertyOptional({
+    enum: ['ALL', 'CASH', 'TRANSFER'],
+    default: 'ALL',
+  })
+  @IsOptional()
+  @IsString()
+  method?: string;
+
+  @ApiPropertyOptional({
+    description: 'Bank provider key (e.g. cbe, telebirr) or channel filter',
+  })
+  @IsOptional()
+  @IsString()
+  channel?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  search?: string;
+
+  @ApiPropertyOptional({ default: 1 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  page?: number;
+
+  @ApiPropertyOptional({ default: 25 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(100)
+  limit?: number;
+}
+
+export class PlatformTransactionItemDto {
+  @ApiProperty()
+  id: string;
+
+  @ApiProperty()
+  paidAt: string;
+
+  @ApiProperty()
+  businessDate: string;
+
+  @ApiProperty()
+  tenantId: string;
+
+  @ApiProperty()
+  tenantName: string;
+
+  @ApiProperty()
+  branchId: string;
+
+  @ApiProperty()
+  branchName: string;
+
+  @ApiProperty()
+  method: string;
+
+  @ApiPropertyOptional()
+  transferChannel?: string | null;
+
+  @ApiPropertyOptional()
+  bankProvider?: string | null;
+
+  @ApiProperty()
+  amount: number;
+
+  @ApiProperty()
+  currencyCode: string;
+
+  @ApiProperty()
+  status: string;
+
+  @ApiPropertyOptional()
+  billNumber?: string | null;
+
+  @ApiPropertyOptional()
+  billId?: string | null;
+
+  @ApiPropertyOptional()
+  collectorName?: string | null;
+
+  @ApiPropertyOptional()
+  reference?: string | null;
+}
+
+export class PlatformTransactionsResponseDto {
+  @ApiProperty({ type: () => [PlatformTransactionItemDto] })
+  data: PlatformTransactionItemDto[];
+
+  @ApiProperty()
+  pagination: {
+    page: number;
+    limit: number;
+    total: number;
+    totalPages: number;
+  };
+
+  @ApiProperty()
+  summary: {
+    totalAmount: number;
+    cashAmount: number;
+    transferAmount: number;
+    count: number;
   };
 }
 

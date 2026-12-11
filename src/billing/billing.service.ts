@@ -21,6 +21,8 @@ import { OpsEventType } from '../realtime/ops-events';
 import { OpsNotifyService } from '../realtime/ops-notify.service';
 import { BankVerifyService } from '../bank-verify/bank-verify.service';
 import { InventoryService } from '../inventory/inventory.service';
+import { PaymentBanksService } from '../payment-banks/payment-banks.service';
+import { normalizeBankKey } from '../payment-banks/payment-banks.constants';
 import { VerifyEtBank } from '../verify-et/verify-et.types';
 import {
   ExpectedOutsideOrderVersionDto,
@@ -66,6 +68,7 @@ export class BillingService {
     private readonly verifyEt: BankVerifyService,
     private readonly casl: CaslService,
     private readonly inventory: InventoryService,
+    private readonly paymentBanks: PaymentBanksService,
   ) {}
 
   async requestBill(
@@ -1302,6 +1305,15 @@ export class BillingService {
       throw new NotFoundException('Bill request seating missing.');
     }
     if (context.roleCode === 'DISPATCHER') {
+      const branchSettings = await this.prisma.branchSettings.findUnique({
+        where: { branchId: context.branchId! },
+        select: { dispatcherCanGenerateBill: true },
+      });
+      if (!branchSettings?.dispatcherCanGenerateBill) {
+        throw new ForbiddenException(
+          'Dispatcher bill generation is not enabled for this branch.',
+        );
+      }
       const ownsOutside =
         outsideOrder &&
         outsideOrder.source === 'DISPATCHER' &&
@@ -3270,6 +3282,16 @@ export class BillingService {
       }
     }
 
+    const resolvedBankKey =
+      normalizeBankKey(verifiedBank) ??
+      normalizeBankKey(dto.bankProvider) ??
+      (dto.transferChannel === 'TELEBIRR' ? 'telebirr' : 'other');
+    await this.paymentBanks.assertBankEnabledForBranch(
+      context.tenantId!,
+      context.branchId!,
+      resolvedBankKey,
+    );
+
     const now = new Date();
     const result = await this.prisma.$transaction(async (tx) => {
       const applied = await this.applyPartialBillPayment(
@@ -3288,6 +3310,7 @@ export class BillingService {
           billId: bill.id,
           method: 'TRANSFER',
           transferChannel: dto.transferChannel,
+          bankProvider: resolvedBankKey,
           status: 'SETTLED',
           currencyCode: bill.currencyCode,
           amount: settleAmount,
@@ -4345,7 +4368,9 @@ function money(value: Prisma.Decimal | number | string): string {
 }
 
 function resolveVerifyBank(dto: TransferPaymentDto): VerifyEtBank {
-  if (dto.bankProvider && dto.bankProvider !== 'other') return dto.bankProvider;
+  if (dto.bankProvider && dto.bankProvider !== 'other') {
+    return dto.bankProvider as VerifyEtBank;
+  }
   if (dto.transferChannel === 'TELEBIRR') return 'telebirr';
   return 'cbe';
 }

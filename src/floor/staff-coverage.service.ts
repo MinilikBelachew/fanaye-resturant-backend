@@ -753,6 +753,35 @@ export class StaffCoverageService {
       this.assertCanAssignRole(context.roleCode, nextRoleCode);
     }
 
+    // Hash outside the DB transaction — bcrypt is slow and trips the 5s interactive timeout.
+    const usesPasswordCredential =
+      ['MANAGER', 'OWNER_ADMIN', 'FNB_MANAGER'].includes(nextRoleCode) ||
+      (nextRoleCode === 'STORE_MANAGER' && Boolean(dto.password?.trim()));
+    let credentialPasswordHash: string | null = null;
+    if (usesPasswordCredential && dto.password?.trim()) {
+      const strongErr = validateStrongPassword(dto.password.trim());
+      if (strongErr) {
+        throw new UnprocessableEntityException({
+          status: 422,
+          errors: { password: strongErr },
+        });
+      }
+      credentialPasswordHash = await bcrypt.hash(
+        dto.password.trim().slice(0, 72),
+        10,
+      );
+    } else if (!usesPasswordCredential && dto.pin?.trim()) {
+      await this.verifyPinUniqueInTenant(
+        context.tenantId!,
+        dto.pin,
+        existing.userId,
+      );
+      credentialPasswordHash = await bcrypt.hash(
+        dto.pin.trim().slice(0, 72),
+        10,
+      );
+    }
+
     await this.prisma.$transaction(async (tx) => {
       if (dto.name?.trim()) {
         await tx.tenantStaffMembership.update({
@@ -920,59 +949,20 @@ export class StaffCoverageService {
         });
       }
 
-      if (
-        ['MANAGER', 'OWNER_ADMIN', 'FNB_MANAGER'].includes(nextRoleCode) ||
-        (nextRoleCode === 'STORE_MANAGER' && Boolean(dto.password?.trim()))
-      ) {
-        if (dto.password?.trim()) {
-          const strongErr = validateStrongPassword(dto.password.trim());
-          if (strongErr) {
-            throw new UnprocessableEntityException({
-              status: 422,
-              errors: { password: strongErr },
-            });
-          }
-          const passwordHash = await bcrypt.hash(
-            dto.password.trim().slice(0, 72),
-            10,
-          );
-          if (existing.user.credential) {
-            await tx.userCredential.update({
-              where: { userId: existing.userId },
-              data: { passwordHash },
-            });
-          } else {
-            await tx.userCredential.create({
-              data: {
-                userId: existing.userId,
-                passwordHash,
-                authProvider: 'email',
-              },
-            });
-          }
-        }
-      } else {
-        if (dto.pin?.trim()) {
-          await this.verifyPinUniqueInTenant(
-            context.tenantId!,
-            dto.pin,
-            existing.userId,
-          );
-          const passwordHash = await bcrypt.hash(dto.pin.trim().slice(0, 72), 10);
-          if (existing.user.credential) {
-            await tx.userCredential.update({
-              where: { userId: existing.userId },
-              data: { passwordHash },
-            });
-          } else {
-            await tx.userCredential.create({
-              data: {
-                userId: existing.userId,
-                passwordHash,
-                authProvider: 'email',
-              },
-            });
-          }
+      if (credentialPasswordHash) {
+        if (existing.user.credential) {
+          await tx.userCredential.update({
+            where: { userId: existing.userId },
+            data: { passwordHash: credentialPasswordHash },
+          });
+        } else {
+          await tx.userCredential.create({
+            data: {
+              userId: existing.userId,
+              passwordHash: credentialPasswordHash,
+              authProvider: 'email',
+            },
+          });
         }
       }
 

@@ -63,44 +63,15 @@ export class TransferPaymentDto {
   reference?: string;
 
   @ApiPropertyOptional({
-    enum: [
-      'cbe',
-      'boa',
-      'telebirr',
-      'mpesa',
-      'cbebirr',
-      'dashen',
-      'awash',
-      'siinqee',
-      'kaafiebirr',
-      'other',
-    ],
-    description: 'Bank/wallet for Verify.ET. Defaults from transferChannel.',
+    example: 'cbe',
+    description:
+      'Payment bank catalog key for Verify.ET / settle. Defaults from transferChannel.',
   })
   @IsOptional()
-  @IsIn([
-    'cbe',
-    'boa',
-    'telebirr',
-    'mpesa',
-    'cbebirr',
-    'dashen',
-    'awash',
-    'siinqee',
-    'kaafiebirr',
-    'other',
-  ])
-  bankProvider?:
-    | 'cbe'
-    | 'boa'
-    | 'telebirr'
-    | 'mpesa'
-    | 'cbebirr'
-    | 'dashen'
-    | 'awash'
-    | 'siinqee'
-    | 'kaafiebirr'
-    | 'other';
+  @IsString()
+  @Matches(/^[a-z][a-z0-9_]*$/)
+  @MaxLength(40)
+  bankProvider?: string;
 
   @ApiPropertyOptional({
     description: 'Required for Bank of Abyssinia (5 digits) and legacy CBE FT.',

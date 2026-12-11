@@ -14,3 +14,29 @@ export class OpenCallPickupDto {
   @MaxLength(40)
   customerPhone?: string;
 }
+
+export class DispatcherCallOpenedDto {
+  @ApiProperty()
+  outsideOrderId: string;
+
+  @ApiProperty()
+  destinationName: string;
+
+  @ApiProperty()
+  customerName: string;
+
+  @ApiPropertyOptional()
+  customerPhone: string | null;
+
+  @ApiProperty()
+  status: string;
+
+  @ApiProperty()
+  version: number;
+
+  @ApiProperty()
+  openedAt: Date;
+
+  @ApiProperty()
+  mine: boolean;
+}

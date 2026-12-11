@@ -22,10 +22,10 @@ export class StartTableSessionDto {
   @Min(1)
   guestCount?: number;
 
-  @ApiPropertyOptional({ enum: ['DINE_IN', 'CALL_PICKUP'] })
+  @ApiPropertyOptional({ enum: ['DINE_IN'] })
   @IsOptional()
-  @IsIn(['DINE_IN', 'CALL_PICKUP'])
-  sessionKind?: 'DINE_IN' | 'CALL_PICKUP';
+  @IsIn(['DINE_IN'])
+  sessionKind?: 'DINE_IN';
 
   @ApiPropertyOptional()
   @IsOptional()

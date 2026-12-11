@@ -235,6 +235,7 @@ export class IdentityContextService {
 
     let roomsEnabled = false;
     let waiterCanGenerateBill = false;
+    let dispatcherCanGenerateBill = false;
     if (branchId) {
       const [roomCount, branchSettings] = await Promise.all([
         this.prisma.hotelRoom.count({
@@ -245,11 +246,17 @@ export class IdentityContextService {
         }),
         this.prisma.branchSettings.findUnique({
           where: { branchId },
-          select: { waiterCanGenerateBill: true },
+          select: {
+            waiterCanGenerateBill: true,
+            dispatcherCanGenerateBill: true,
+          },
         }),
       ]);
       roomsEnabled = roomCount > 0;
       waiterCanGenerateBill = Boolean(branchSettings?.waiterCanGenerateBill);
+      dispatcherCanGenerateBill = Boolean(
+        branchSettings?.dispatcherCanGenerateBill,
+      );
     }
 
     return {
@@ -268,6 +275,7 @@ export class IdentityContextService {
       serviceMode,
       roomsEnabled,
       waiterCanGenerateBill,
+      dispatcherCanGenerateBill,
       hasMainWarehouse,
       staffMembershipId: membership?.id ?? null,
       roleCode,

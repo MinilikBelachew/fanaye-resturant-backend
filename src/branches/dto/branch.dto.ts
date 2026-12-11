@@ -145,6 +145,15 @@ export class BranchListQueryDto {
 }
 
 export class UpdateBranchSettingsDto {
+  @ApiPropertyOptional({
+    type: [String],
+    nullable: true,
+    description:
+      'Payment banks for this branch. Null clears override and inherits tenant.',
+  })
+  @IsOptional()
+  enabledPaymentBankKeys?: string[] | null;
+
   @ApiPropertyOptional({ example: false })
   @IsOptional()
   @IsBoolean()

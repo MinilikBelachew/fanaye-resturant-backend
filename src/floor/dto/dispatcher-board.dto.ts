@@ -4,15 +4,11 @@ import { Expose } from 'class-transformer';
 export class DispatcherCallDto {
   @ApiProperty()
   @Expose()
-  tableSessionId: string;
+  outsideOrderId: string;
 
   @ApiProperty()
   @Expose()
-  tableId: string;
-
-  @ApiProperty()
-  @Expose()
-  slotName: string;
+  destinationName: string;
 
   @ApiProperty()
   @Expose()
@@ -27,7 +23,7 @@ export class DispatcherCallDto {
   status: string;
 
   @ApiProperty({
-    description: 'OPEN | IN_KITCHEN | READY_TO_PAY | PAID',
+    description: 'OPEN | QUEUED | IN_KITCHEN | READY_TO_PAY | PAID',
   })
   @Expose()
   boardColumn: string;
@@ -40,7 +36,11 @@ export class DispatcherCallDto {
   @Expose()
   version: number;
 
-  @ApiProperty()
+  @ApiProperty({ description: 'Items waiting at station (QUEUED / CONFIRMED)' })
+  @Expose()
+  queuedItemCount: number;
+
+  @ApiProperty({ description: 'Items being prepared (ACKNOWLEDGED / IN_PREPARATION)' })
   @Expose()
   cookingItemCount: number;
 

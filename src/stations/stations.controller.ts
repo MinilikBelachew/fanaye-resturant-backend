@@ -78,6 +78,7 @@ export class StationsController {
       kitchenOrderSoundPreset?: string;
       cashierMayDecideBillCancellations?: boolean;
       waiterCanGenerateBill?: boolean;
+      dispatcherCanGenerateBill?: boolean;
     },
   ) {
     return this.stationsService.updateChefSettings(

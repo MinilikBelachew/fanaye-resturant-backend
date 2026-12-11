@@ -3,7 +3,9 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { Prisma } from '@prisma/client';
+import { AllConfigType } from '../config/config.type';
 import { CaslService } from '../casl/casl.service';
 import { PrismaService } from '../database/prisma.service';
 import { IdentityContextService } from '../identity/identity-context.service';
@@ -56,7 +58,40 @@ export class SiteService {
     private readonly prisma: PrismaService,
     private readonly identity: IdentityContextService,
     private readonly casl: CaslService,
+    private readonly config: ConfigService<AllConfigType>,
   ) {}
+
+  /** Guest URL: https://{slug}.restorch.com (or http://{slug}.localhost:port locally). */
+  private buildPublicUrl(slug: string): string {
+    const root = (
+      this.config.get('app.siteRootDomain', { infer: true }) || ''
+    )
+      .trim()
+      .toLowerCase();
+    const frontend =
+      (this.config.get('app.frontendDomain', { infer: true }) || '')
+        .split(',')[0]
+        ?.trim()
+        .replace(/\/$/, '') || 'http://localhost:3000';
+
+    if (root) {
+      const isLocal =
+        root === 'localhost' ||
+        root.endsWith('.localhost') ||
+        root === '127.0.0.1';
+      if (isLocal) {
+        try {
+          const { port } = new URL(frontend);
+          const portSuffix = port ? `:${port}` : '';
+          return `http://${slug}.${root}${portSuffix}`;
+        } catch {
+          return `http://${slug}.${root}`;
+        }
+      }
+      return `https://${slug}.${root}`;
+    }
+    return `${frontend}/r/${slug}`;
+  }
 
   private assertEditorRole(context: AuthContextDto) {
     this.casl.assertCan(
@@ -273,6 +308,7 @@ export class SiteService {
         : null,
       publishedAt: site.publishedAt?.toISOString() ?? null,
       publicPath: `/r/${site.slug}`,
+      publicUrl: this.buildPublicUrl(site.slug),
       calendarPreference: calendarPreference ?? 'ETHIOPIAN',
       autoApproveSupplyRequests: settings?.autoApproveSupplyRequests ?? false,
       requireDriverForDispatch: settings?.requireDriverForDispatch ?? false,
@@ -361,7 +397,7 @@ export class SiteService {
   async updatePublicSlug(
     userId: string,
     rawSlug: string,
-  ): Promise<{ slug: string; publicPath: string }> {
+  ): Promise<{ slug: string; publicPath: string; publicUrl: string }> {
     const context = await this.identity.getByUserId(userId);
     this.assertEditorRole(context);
     this.assertBranchAccess(context);
@@ -383,6 +419,7 @@ export class SiteService {
     return {
       slug: updated.slug,
       publicPath: `/r/${updated.slug}`,
+      publicUrl: this.buildPublicUrl(updated.slug),
     };
   }
 

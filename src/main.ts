@@ -38,6 +38,11 @@ async function bootstrap() {
     .split(',')
     .map((origin) => origin.trim())
     .filter((origin) => origin && origin !== '*');
+  const siteRootDomain = (
+    configService.get('app.siteRootDomain', { infer: true }) || ''
+  )
+    .trim()
+    .toLowerCase();
 
   if (frontendDomain.includes('*')) {
     // Never combine wildcard CORS with credentialed cookies.
@@ -68,12 +73,24 @@ async function bootstrap() {
     }
   };
 
+  const isTenantSiteOrigin = (requestOrigin: string): boolean => {
+    if (!siteRootDomain) return false;
+    try {
+      const { hostname } = new URL(requestOrigin);
+      const host = hostname.toLowerCase();
+      return host === siteRootDomain || host.endsWith(`.${siteRootDomain}`);
+    } catch {
+      return false;
+    }
+  };
+
   app.enableCors({
     origin: (requestOrigin, callback) => {
       if (
         !requestOrigin ||
         origins.includes(requestOrigin) ||
-        isPrivateLanOrigin(requestOrigin)
+        isPrivateLanOrigin(requestOrigin) ||
+        isTenantSiteOrigin(requestOrigin)
       ) {
         callback(null, true);
       } else {

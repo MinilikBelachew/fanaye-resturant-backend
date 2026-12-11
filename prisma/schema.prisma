@@ -315,6 +315,8 @@ model TenantSettings {
   targetFoodCostPercent            Decimal  @default(30) @map("target_food_cost_percent") @db.Decimal(5, 2)
   /// Food cost % above which a dish is flagged as over-target in menu engineering.
   foodCostAlertPercent             Decimal  @default(35) @map("food_cost_alert_percent") @db.Decimal(5, 2)
+  /// Catalog bank keys enabled for this tenant (branch may override).
+  enabledPaymentBankKeys           String[] @default(["cbe", "telebirr", "dashen", "awash", "boa", "cbebirr", "other"]) @map("enabled_payment_bank_keys")
   settingsVersion                  Int      @default(1) @map("settings_version")
   updatedByMembershipId            String?  @map("updated_by_membership_id") @db.Uuid
   updatedAt                        DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
@@ -469,7 +471,10 @@ model BranchSettings {
   stationInventoryEnabled                  Boolean  @default(false) @map("station_inventory_enabled")
   readyOverdueMinutes                      Int      @default(3) @map("ready_overdue_minutes")
   waiterCanGenerateBill                    Boolean  @default(false) @map("waiter_can_generate_bill")
+  dispatcherCanGenerateBill                Boolean  @default(false) @map("dispatcher_can_generate_bill")
   billUnresolvedProductionPolicyOverride   String?  @map("bill_unresolved_production_policy_override") @db.VarChar(40)
+  /// When set (JSON string array), overrides tenant enabledPaymentBankKeys. Null = inherit tenant.
+  enabledPaymentBankKeysJson               Json?    @map("enabled_payment_bank_keys_json")
   settingsVersion                          Int      @default(1) @map("settings_version")
   updatedByMembershipId                    String?  @map("updated_by_membership_id") @db.Uuid
   updatedAt                                DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
@@ -1982,6 +1987,22 @@ model BillReopenRequest {
   @@map("bill_reopen_requests")
 }
 
+/// Platform catalog of transfer banks / wallets. Superadmin CRUD; tenants enable a subset.
+model PaymentBank {
+  id                   String   @id @default(uuid()) @db.Uuid
+  key                  String   @unique @map("key") @db.VarChar(40)
+  label                String   @map("label") @db.VarChar(80)
+  transferChannelHint  String   @default("BANK") @map("transfer_channel_hint") @db.VarChar(24)
+  verifierSupported    Boolean  @default(false) @map("verifier_supported")
+  sortOrder            Int      @default(0) @map("sort_order")
+  active               Boolean  @default(true)
+  createdAt            DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt            DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@index([active, sortOrder], map: "ix_payment_banks__active_sort")
+  @@map("payment_banks")
+}
+
 model Payment {
   id                      String    @id @default(uuid()) @db.Uuid
   tenantId                String    @map("tenant_id") @db.Uuid
@@ -1990,6 +2011,8 @@ model Payment {
   billId                  String    @map("bill_id") @db.Uuid
   method                  String    @db.VarChar(20)
   transferChannel         String?   @map("transfer_channel") @db.VarChar(24)
+  /// Resolved bank/wallet key from PaymentBank catalog (e.g. cbe, telebirr).
+  bankProvider            String?   @map("bank_provider") @db.VarChar(40)
   status                  String    @db.VarChar(40)
   currencyCode            String    @default("ETB") @map("currency_code") @db.Char(3)
   amount                  Decimal   @db.Decimal(19, 2)
@@ -2015,6 +2038,7 @@ model Payment {
 
   @@index([tenantId, billId, createdAt], map: "ix_payments__bill")
   @@index([tenantId, branchId, businessDate, collectorMembershipId], map: "ix_payments__collector_business_date")
+  @@index([tenantId, branchId, bankProvider], map: "ix_payments__bank_provider")
   @@map("payments")
 }
 

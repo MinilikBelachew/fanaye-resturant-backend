@@ -2,24 +2,22 @@ import {
   Body,
   Controller,
   Get,
-  Headers,
   HttpCode,
   HttpStatus,
   Post,
+  Query,
   Request,
   UseGuards,
 } from '@nestjs/common';
 import { AuthGuard } from '@nestjs/passport';
-import {
-  ApiBearerAuth,
-  ApiHeader,
-  ApiOkResponse,
-  ApiTags,
-} from '@nestjs/swagger';
+import { ApiBearerAuth, ApiOkResponse, ApiQuery, ApiTags } from '@nestjs/swagger';
 import { FloorService } from './floor.service';
 import { DispatcherBoardResponseDto } from './dto/dispatcher-board.dto';
-import { OpenCallPickupDto } from './dto/open-call-pickup.dto';
-import { TableSessionResponseDto } from './dto/table-session-response.dto';
+import {
+  DispatcherCallOpenedDto,
+  OpenCallPickupDto,
+} from './dto/open-call-pickup.dto';
+import { DispatcherUnpaidBillsResponseDto } from './dto/dispatcher-unpaid.dto';
 
 @ApiTags('Dispatcher')
 @ApiBearerAuth()
@@ -37,19 +35,28 @@ export class DispatcherController {
     return this.floorService.listDispatcherBoard(String(request.user.id));
   }
 
+  @Get('unpaid-bills')
+  @ApiQuery({ name: 'from', required: false })
+  @ApiQuery({ name: 'to', required: false })
+  @ApiOkResponse({ type: DispatcherUnpaidBillsResponseDto })
+  listUnpaid(
+    @Request() request,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+  ): Promise<DispatcherUnpaidBillsResponseDto> {
+    return this.floorService.listDispatcherUnpaidBills(
+      String(request.user.id),
+      { from, to },
+    );
+  }
+
   @Post('calls')
-  @ApiHeader({ name: 'Idempotency-Key', required: true })
-  @ApiOkResponse({ type: TableSessionResponseDto })
+  @ApiOkResponse({ type: DispatcherCallOpenedDto })
   @HttpCode(HttpStatus.OK)
   openCall(
     @Request() request,
     @Body() dto: OpenCallPickupDto,
-    @Headers('idempotency-key') idempotencyKey?: string,
-  ): Promise<TableSessionResponseDto> {
-    return this.floorService.openCallPickup(
-      String(request.user.id),
-      dto,
-      idempotencyKey,
-    );
+  ): Promise<DispatcherCallOpenedDto> {
+    return this.floorService.openCallPickup(String(request.user.id), dto);
   }
 }

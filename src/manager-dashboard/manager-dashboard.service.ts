@@ -442,6 +442,7 @@ export class ManagerDashboardService {
           method: true,
           status: true,
           transferChannel: true,
+          bankProvider: true,
           initiatedAt: true,
           collectedAt: true,
           settledAt: true,
@@ -678,11 +679,7 @@ export class ManagerDashboardService {
     let cashSales = 0;
     let verifiedTransferSales = 0;
     const channelTotals: Record<string, number> = {
-      telebirr: 0,
-      cbe: 0,
-      transfer: 0,
       cash: 0,
-      other: 0,
     };
 
     const legacyBankPaymentIds = periodPayments
@@ -690,6 +687,7 @@ export class ManagerDashboardService {
         (p) =>
           countsAsCollection(p) &&
           p.method !== 'CASH' &&
+          !(p as { bankProvider?: string | null }).bankProvider &&
           (p.transferChannel ?? '').toUpperCase() === 'BANK',
       )
       .map((p) => p.id);
@@ -707,10 +705,17 @@ export class ManagerDashboardService {
       });
       for (const ev of bankEvents) {
         const meta = ev.metadataJson as Record<string, unknown> | null;
-        const bank = typeof meta?.bank === 'string' ? meta.bank.toUpperCase() : '';
+        const bank = typeof meta?.bank === 'string' ? meta.bank.toLowerCase() : '';
         if (ev.entityId && bank) bankByPaymentId.set(ev.entityId, bank);
       }
     }
+
+    const catalogBanks = await this.prisma.paymentBank.findMany({
+      select: { key: true, label: true },
+    });
+    const bankLabelByKey = new Map(
+      catalogBanks.map((b) => [b.key.toLowerCase(), b.label]),
+    );
 
     for (const p of periodPayments) {
       if (!countsAsCollection(p)) continue;
@@ -718,30 +723,27 @@ export class ManagerDashboardService {
 
       if (p.method === 'CASH') {
         cashSales += amt;
-        channelTotals.cash += amt;
+        channelTotals.cash = (channelTotals.cash ?? 0) + amt;
         continue;
       }
 
       verifiedTransferSales += amt;
-      const rawCh = (p.transferChannel ?? '').toUpperCase();
-      const ch =
-        rawCh === 'BANK' ? (bankByPaymentId.get(p.id) ?? rawCh) : rawCh;
-      if (ch.includes('TELEBIRR')) {
-        channelTotals.telebirr += amt;
-      } else if (ch === 'CBE' || ch === 'COMMERCIAL_BANK') {
-        channelTotals.cbe += amt;
-      } else if (
-        ch === 'BOA' ||
-        ch.includes('ABYSSINIA') ||
-        ch.includes('AWASH') ||
-        ch.includes('DASHEN') ||
-        ch.includes('CBEBIRR') ||
-        ch.includes('BANK')
-      ) {
-        channelTotals.transfer += amt;
-      } else {
-        channelTotals.other += amt;
+      const provider = (
+        (p as { bankProvider?: string | null }).bankProvider ||
+        bankByPaymentId.get(p.id) ||
+        ''
+      )
+        .toString()
+        .trim()
+        .toLowerCase();
+      let key = provider;
+      if (!key) {
+        const rawCh = (p.transferChannel ?? '').toUpperCase();
+        if (rawCh.includes('TELEBIRR')) key = 'telebirr';
+        else if (rawCh === 'CBE' || rawCh === 'COMMERCIAL_BANK') key = 'cbe';
+        else key = 'other';
       }
+      channelTotals[key] = (channelTotals[key] ?? 0) + amt;
     }
 
     let orderedTotal = 0;
@@ -1337,45 +1339,69 @@ export class ManagerDashboardService {
       (a, b) => a + b,
       0,
     );
-    const paymentChannels: PaymentChannelBreakdownItemDto[] = [
-      {
-        id: 'telebirr',
-        name: 'Telebirr',
-        color: '#e85d04',
-        amountValue: channelTotals.telebirr,
-      },
-      {
-        id: 'cbe',
-        name: 'CBE',
-        color: '#ea580c',
-        amountValue: channelTotals.cbe,
-      },
-      {
-        id: 'transfer',
-        name: 'Bank of Abyssinia / Bank',
-        color: '#f97316',
-        amountValue: channelTotals.transfer,
-      },
-      {
-        id: 'cash',
-        name: 'Cash',
-        color: '#fb923c',
-        amountValue: channelTotals.cash,
-      },
-      {
-        id: 'other',
-        name: 'Partner / Card',
-        color: '#fdba74',
-        amountValue: channelTotals.other,
-      },
-    ].map((ch) => ({
-      ...ch,
-      sharePercentage:
-        totalChannelVolume > 0
-          ? Math.round((ch.amountValue / totalChannelVolume) * 100)
-          : 0,
-      amountFormatted: formatK(ch.amountValue),
-    }));
+    const channelColors = [
+      '#e85d04',
+      '#ea580c',
+      '#f97316',
+      '#fb923c',
+      '#fdba74',
+      '#c2410c',
+      '#9a3412',
+    ];
+    const preferredChannelOrder = [
+      'cash',
+      'cbe',
+      'telebirr',
+      'dashen',
+      'awash',
+      'boa',
+      'cbebirr',
+      'other',
+    ];
+    const fallbackChannelNames: Record<string, string> = {
+      cash: 'Cash',
+      cbe: 'CBE',
+      telebirr: 'Telebirr',
+      dashen: 'Dashen',
+      awash: 'Awash',
+      boa: 'Bank of Abyssinia',
+      cbebirr: 'CBE Birr',
+      other: 'Other Bank / Card',
+      transfer: 'Bank transfer',
+    };
+    const paymentChannels: PaymentChannelBreakdownItemDto[] = Object.entries(
+      channelTotals,
+    )
+      .filter(([, amountValue]) => amountValue > 0)
+      .sort(([a], [b]) => {
+        const ia = preferredChannelOrder.indexOf(a);
+        const ib = preferredChannelOrder.indexOf(b);
+        if (ia === -1 && ib === -1) return a.localeCompare(b);
+        if (ia === -1) return 1;
+        if (ib === -1) return -1;
+        return ia - ib;
+      })
+      .map(([id, amountValue], index) => {
+        const ch = {
+          id,
+          name:
+            id === 'cash'
+              ? 'Cash'
+              : bankLabelByKey.get(id) ??
+                fallbackChannelNames[id] ??
+                id,
+          color: channelColors[index % channelColors.length],
+          amountValue,
+        };
+        return {
+          ...ch,
+          sharePercentage:
+            totalChannelVolume > 0
+              ? Math.round((ch.amountValue / totalChannelVolume) * 100)
+              : 0,
+          amountFormatted: formatK(ch.amountValue),
+        };
+      });
 
     const prepBuckets: PrepDurationBucketDto[] = [
       { bucket: '< 5m', tickets: 0, label: 'Instant & Drinks' },
