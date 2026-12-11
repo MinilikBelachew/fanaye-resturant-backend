@@ -492,7 +492,9 @@ export class DailyCloseService {
         where: {
           branchId,
           businessDate,
+          // PAID+closedAt leftovers must not block daily close / force-close.
           status: { not: 'CLOSED' },
+          closedAt: null,
           sessionKind: { notIn: ['CALL_PICKUP', 'COUNTER'] },
         },
         include: { table: true },
@@ -501,6 +503,7 @@ export class DailyCloseService {
         where: {
           branchId,
           status: { not: 'CLOSED' },
+          closedAt: null,
           sessionKind: { notIn: ['CALL_PICKUP', 'COUNTER'] },
           businessDate: { lt: businessDate },
         },
@@ -511,6 +514,7 @@ export class DailyCloseService {
           branchId,
           businessDate,
           status: { not: 'CLOSED' },
+          closedAt: null,
         },
         include: { hotelRoom: true },
       }),
@@ -518,6 +522,7 @@ export class DailyCloseService {
         where: {
           branchId,
           status: { not: 'CLOSED' },
+          closedAt: null,
           businessDate: { lt: businessDate },
         },
         include: { hotelRoom: true },

@@ -433,12 +433,56 @@ export class FloorService {
       },
     });
     if (!session) throw new NotFoundException('Table session not found.');
-    if (session.status === 'CLOSED' || session.closedAt) {
-      throw new UnprocessableEntityException({
-        status: 422,
-        errors: { session: 'alreadyClosed' },
-      });
+
+    // Already fully closed — idempotent success (Close all / retry safe).
+    if (session.status === 'CLOSED') {
+      return this.toSessionDto(session, context.staffMembershipId);
     }
+
+    // Heal PAID (or other) rows that got closedAt without status=CLOSED —
+    // these used to show in Daily Close but fail force-close with alreadyClosed.
+    if (session.closedAt) {
+      const healed = await this.prisma.$transaction(async (tx) => {
+        const closed = await tx.tableSession.update({
+          where: { id: session.id },
+          data: {
+            status: 'CLOSED',
+            closedByMembershipId:
+              session.closedByMembershipId ?? context.staffMembershipId,
+            closeReason:
+              session.closeReason ??
+              `Force close heal: ${dto.reason.trim()}`,
+            version: { increment: 1 },
+          },
+          include: {
+            table: { include: { location: true } },
+            primaryWaiter: true,
+          },
+        });
+        await tx.diningTable.update({
+          where: { id: session.tableId },
+          data: { status: 'AVAILABLE', version: { increment: 1 } },
+        });
+        await tx.tableAssignment.updateMany({
+          where: { tableSessionId: session.id, releasedAt: null },
+          data: { releasedAt: new Date() },
+        });
+        if (session.status === 'PAID' || session.bill?.status === 'PAID') {
+          await tx.bill.updateMany({
+            where: { tableSessionId: session.id, status: 'PAID' },
+            data: {
+              status: 'CLOSED',
+              closedAt: session.closedAt ?? new Date(),
+              closedByMembershipId: context.staffMembershipId,
+              version: { increment: 1 },
+            },
+          });
+        }
+        return closed;
+      });
+      return this.toSessionDto(healed, context.staffMembershipId);
+    }
+
     if (session.version !== dto.expectedVersion) {
       throw new ConflictException({
         status: 409,
