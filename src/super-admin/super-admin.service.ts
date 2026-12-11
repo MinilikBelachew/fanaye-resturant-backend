@@ -1993,12 +1993,19 @@ export class SuperAdminService {
         counts.billRequests = (
           await tx.billRequest.deleteMany({ where: scope })
         ).count;
+        // Material issues Restrict→orders; lines Cascade from issues.
+        counts.orderMaterialIssues = (
+          await tx.orderMaterialIssue.deleteMany({ where: scope })
+        ).count;
         counts.orderItems = (
           await tx.orderItem.deleteMany({ where: scope })
         ).count;
         counts.orders = (await tx.order.deleteMany({ where: scope })).count;
         counts.butcherySales = (
           await tx.butcherySale.deleteMany({ where: scope })
+        ).count;
+        counts.butcheryCashHandovers = (
+          await tx.butcheryCashHandover.deleteMany({ where: scope })
         ).count;
         counts.outsideOrders = (
           await tx.outsideOrder.deleteMany({ where: scope })
