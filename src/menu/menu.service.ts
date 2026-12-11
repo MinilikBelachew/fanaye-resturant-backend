@@ -53,7 +53,7 @@ export class MenuService {
           menu: {
             tenantId: context.tenantId!,
             status: 'ACTIVE',
-            OR: [{ branchId: context.branchId! }, { branchId: null }],
+            branchId: context.branchId!,
           },
           status: 'ACTIVE',
         },
@@ -108,7 +108,7 @@ export class MenuService {
         menu: {
           tenantId: context.tenantId!,
           status: 'ACTIVE',
-          OR: [{ branchId: context.branchId! }, { branchId: null }],
+          branchId: context.branchId!,
         },
         status: { in: ['ACTIVE', 'DRAFT'] },
         ...(stationId && stationId !== 'all'
@@ -150,7 +150,7 @@ export class MenuService {
         menu: {
           tenantId: context.tenantId!,
           status: 'ACTIVE',
-          OR: [{ branchId: context.branchId! }, { branchId: null }],
+          branchId: context.branchId!,
         },
         status: 'ACTIVE',
       },
@@ -632,7 +632,7 @@ export class MenuService {
           tenantId: context.tenantId!,
           status: 'ACTIVE',
           menu: {
-            OR: [{ branchId: context.branchId! }, { branchId: null }],
+            branchId: context.branchId!,
           },
         },
         include: {
@@ -825,7 +825,7 @@ export class MenuService {
           id: menuId,
           tenantId: context.tenantId!,
           status: 'ACTIVE',
-          OR: [{ branchId: context.branchId! }, { branchId: null }],
+          branchId: context.branchId!,
         },
       });
       if (!menu) throw new NotFoundException('Menu not found.');
@@ -835,7 +835,7 @@ export class MenuService {
       where: {
         tenantId: context.tenantId!,
         status: 'ACTIVE',
-        OR: [{ branchId: context.branchId! }, { branchId: null }],
+        branchId: context.branchId!,
       },
       orderBy: [{ items: { _count: 'desc' } }, { createdAt: 'asc' }],
     });
@@ -849,7 +849,7 @@ export class MenuService {
           where: {
             tenantId: context.tenantId!,
             status: 'ACTIVE',
-            OR: [{ branchId: context.branchId! }, { branchId: null }],
+            branchId: context.branchId!,
           },
           orderBy: [{ items: { _count: 'desc' } }, { createdAt: 'asc' }],
         });
@@ -858,7 +858,7 @@ export class MenuService {
         return tx.menu.create({
           data: {
             tenantId: context.tenantId!,
-            branchId: context.branchId ?? null,
+            branchId: context.branchId!,
             name: 'Main Menu',
             status: 'ACTIVE',
             periods: {

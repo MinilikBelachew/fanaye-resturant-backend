@@ -673,9 +673,10 @@ export class SiteService {
         menu: {
           tenantId,
           status: 'ACTIVE',
-          OR: [{ branchId }, { branchId: null }],
+          branchId,
         },
         status: 'ACTIVE',
+        station: { status: 'ACTIVE', branchId },
       },
       include: { category: true, imageFile: true },
       orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],

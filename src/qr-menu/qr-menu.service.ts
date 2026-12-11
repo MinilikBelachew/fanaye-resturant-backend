@@ -80,11 +80,17 @@ export class QrMenuService {
 
     const tenant = site.tenant;
 
+    // Table must belong to this site's branch when the site is branch-scoped.
+    const siteBranchFilter = site.branchId
+      ? { branchId: site.branchId }
+      : {};
+
     // Try finding table by UUID or displayNumber
     let table = await this.prisma.diningTable.findFirst({
       where: {
         id: tableId,
         tenantId: tenant.id,
+        ...siteBranchFilter,
       },
       include: {
         location: true,
@@ -97,6 +103,7 @@ export class QrMenuService {
         where: {
           displayNumber: tableId,
           tenantId: tenant.id,
+          ...siteBranchFilter,
         },
         include: {
           location: true,
@@ -126,17 +133,15 @@ export class QrMenuService {
       wifiPassword: undefined,
     };
 
-    // Load active menu items for THIS branch
+    // Load active menu items for THIS branch only (no tenant-global menu).
     const menuItems = await this.prisma.menuItem.findMany({
       where: {
         tenantId: tenant.id,
         status: 'ACTIVE',
         showOnQrMenu: true,
         soldOut: false,
-        OR: [
-          { station: { branchId, status: 'ACTIVE' } },
-          { menu: { branchId, status: 'ACTIVE' } },
-        ],
+        menu: { branchId, status: 'ACTIVE' },
+        station: { branchId, status: 'ACTIVE' },
       },
       include: {
         category: true,
@@ -164,12 +169,12 @@ export class QrMenuService {
       categoryCounts.set(catId, (categoryCounts.get(catId) ?? 0) + 1);
     }
 
-    // Load active categories for this branch's menu (or tenant fallback menu)
+    // Load active categories for this branch's menu only (no tenant-global menu).
     const categories = await this.prisma.menuCategory.findMany({
       where: {
         menu: {
           tenantId: tenant.id,
-          OR: [{ branchId }, { branchId: null }],
+          branchId,
           status: 'ACTIVE',
         },
         status: 'ACTIVE',
@@ -324,10 +329,15 @@ export class QrMenuService {
     });
     if (!site) throw new NotFoundException('Restaurant not found.');
 
+    const siteBranchFilter = site.branchId
+      ? { branchId: site.branchId }
+      : {};
+
     let table = await this.prisma.diningTable.findFirst({
       where: {
         id: tableId,
         tenantId: site.tenantId,
+        ...siteBranchFilter,
       },
     });
     if (!table) {
@@ -335,6 +345,7 @@ export class QrMenuService {
         where: {
           displayNumber: tableId,
           tenantId: site.tenantId,
+          ...siteBranchFilter,
         },
       });
     }
@@ -413,13 +424,21 @@ export class QrMenuService {
     if (!site) throw new NotFoundException('Restaurant site not found.');
     const tenant = site.tenant;
 
+    const siteBranchFilter = site.branchId
+      ? { branchId: site.branchId }
+      : {};
+
     let table = await this.prisma.diningTable.findFirst({
-      where: { id: tableId, tenantId: tenant.id },
+      where: { id: tableId, tenantId: tenant.id, ...siteBranchFilter },
       include: { branch: true },
     });
     if (!table) {
       table = await this.prisma.diningTable.findFirst({
-        where: { displayNumber: tableId, tenantId: tenant.id },
+        where: {
+          displayNumber: tableId,
+          tenantId: tenant.id,
+          ...siteBranchFilter,
+        },
         include: { branch: true },
       });
     }
@@ -513,12 +532,14 @@ export class QrMenuService {
       });
     }
 
-    // Validate and prepare items
+    // Validate and prepare items — this branch's menu + stations only
     const itemIds = [...new Set(dto.items.map((i) => i.menuItemId))];
     const items = await this.prisma.menuItem.findMany({
       where: {
         id: { in: itemIds },
         tenantId: tenant.id,
+        menu: { branchId: branch.id, status: 'ACTIVE' },
+        station: { branchId: branch.id, status: 'ACTIVE' },
       },
       include: {
         station: true,
@@ -776,13 +797,21 @@ export class QrMenuService {
     if (!site) throw new NotFoundException('Restaurant site not found.');
     const tenant = site.tenant;
 
+    const siteBranchFilter = site.branchId
+      ? { branchId: site.branchId }
+      : {};
+
     let table = await this.prisma.diningTable.findFirst({
-      where: { id: tableId, tenantId: tenant.id },
+      where: { id: tableId, tenantId: tenant.id, ...siteBranchFilter },
       include: { branch: true },
     });
     if (!table) {
       table = await this.prisma.diningTable.findFirst({
-        where: { displayNumber: tableId, tenantId: tenant.id },
+        where: {
+          displayNumber: tableId,
+          tenantId: tenant.id,
+          ...siteBranchFilter,
+        },
         include: { branch: true },
       });
     }

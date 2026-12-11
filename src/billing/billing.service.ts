@@ -1037,6 +1037,12 @@ export class BillingService {
         id: { in: menuItemIds },
         tenantId: context.tenantId!,
         status: 'ACTIVE',
+        menu: {
+          tenantId: context.tenantId!,
+          status: 'ACTIVE',
+          branchId: context.branchId!,
+        },
+        station: { status: 'ACTIVE', branchId: context.branchId! },
       },
       include: { station: true },
     });
@@ -1296,11 +1302,11 @@ export class BillingService {
       throw new NotFoundException('Bill request seating missing.');
     }
     if (context.roleCode === 'DISPATCHER') {
-      if (
-        !tableSession ||
-        tableSession.sessionKind !== 'CALL_PICKUP' ||
-        tableSession.primaryWaiterMembershipId !== context.staffMembershipId
-      ) {
+      const ownsOutside =
+        outsideOrder &&
+        outsideOrder.source === 'DISPATCHER' &&
+        outsideOrder.createdByMembershipId === context.staffMembershipId;
+      if (!ownsOutside) {
         throw new ForbiddenException(
           'Dispatchers can only generate bills for their call pickup orders.',
         );
@@ -3440,6 +3446,7 @@ export class BillingService {
         billNumber: string;
         tableSessionId: string | null;
         tableDisplayName: string;
+        seatingKind: 'table' | 'room' | 'outside' | 'unknown';
         waiterName: string;
         sessionStatus: string;
         tableClosed: boolean;
@@ -3536,6 +3543,7 @@ export class BillingService {
           include: {
             tableSession: { include: { table: true } },
             roomSession: { include: { hotelRoom: true } },
+            outsideOrder: true,
           },
         },
       },
@@ -3586,9 +3594,7 @@ export class BillingService {
 
     return {
       data: payments.map((payment) => {
-        const table = payment.bill.tableSession?.table;
-        const room = payment.bill.roomSession?.hotelRoom;
-        const session = payment.bill.tableSession ?? payment.bill.roomSession;
+        const seating = this.paymentSeatingLabel(payment.bill);
         const receiptPath = payment.receipt?.file?.path ?? null;
         const gapInfo = gapByPaymentId.get(payment.id);
         return {
@@ -3597,16 +3603,11 @@ export class BillingService {
           billId: payment.billId,
           billNumber: payment.bill.billNumber,
           tableSessionId: payment.bill.tableSessionId,
-          tableDisplayName: table
-            ? (table.displayNumber ??
-              table.displayName.replace(/^Table\s+/i, ''))
-            : room
-              ? `Room ${room.roomNumber}`
-              : 'Seating',
+          tableDisplayName: seating.displayName,
+          seatingKind: seating.kind,
           waiterName: payment.collector.employeeDisplayName,
-          sessionStatus: session?.status ?? 'UNKNOWN',
-          tableClosed:
-            session?.status === 'CLOSED' || Boolean(session?.closedAt),
+          sessionStatus: seating.sessionStatus,
+          tableClosed: seating.closed,
           hasTransferReceipt: Boolean(receiptPath),
           receiptImagePath: receiptPath,
           bankProvider: gapInfo?.bank ?? null,
@@ -3756,15 +3757,14 @@ export class BillingService {
             lines: { orderBy: { sortOrder: 'asc' } },
             tableSession: { include: { table: true } },
             roomSession: { include: { hotelRoom: true } },
+            outsideOrder: true,
           },
         },
       },
     });
     if (!payment) throw new NotFoundException('Payment not found.');
 
-    const table = payment.bill.tableSession?.table;
-    const room = payment.bill.roomSession?.hotelRoom;
-    const session = payment.bill.tableSession ?? payment.bill.roomSession;
+    const seating = this.paymentSeatingLabel(payment.bill);
     const receiptPath = payment.receipt?.file?.path ?? null;
     const transferAudit =
       payment.method !== 'CASH'
@@ -3792,20 +3792,88 @@ export class BillingService {
         billId: payment.billId,
         billNumber: payment.bill.billNumber,
         tableSessionId: payment.bill.tableSessionId,
-        tableDisplayName: table
-          ? (table.displayNumber ?? table.displayName.replace(/^Table\s+/i, ''))
-          : room
-            ? `Room ${room.roomNumber}`
-            : 'Seating',
+        tableDisplayName: seating.displayName,
+        seatingKind: seating.kind,
         waiterName: payment.collector.employeeDisplayName,
-        sessionStatus: session?.status ?? 'UNKNOWN',
-        tableClosed: session?.status === 'CLOSED' || Boolean(session?.closedAt),
+        sessionStatus: seating.sessionStatus,
+        tableClosed: seating.closed,
         hasTransferReceipt: Boolean(receiptPath),
         receiptImagePath: receiptPath,
         receiptCapturedAt: payment.receipt?.capturedAt ?? null,
         bankProvider,
       },
       bill: toBillDto(payment.bill),
+    };
+  }
+
+  private paymentSeatingLabel(bill: {
+    tableSession?: {
+      status: string;
+      closedAt: Date | null;
+      table?: {
+        displayNumber: string | null;
+        displayName: string;
+      } | null;
+    } | null;
+    roomSession?: {
+      status: string;
+      closedAt: Date | null;
+      hotelRoom?: { roomNumber: string } | null;
+    } | null;
+    outsideOrder?: {
+      status: string;
+      closedAt: Date | null;
+      destinationName: string;
+      customerName: string | null;
+    } | null;
+  }): {
+    kind: 'table' | 'room' | 'outside' | 'unknown';
+    displayName: string;
+    sessionStatus: string;
+    closed: boolean;
+  } {
+    const table = bill.tableSession?.table;
+    if (table && bill.tableSession) {
+      return {
+        kind: 'table',
+        displayName:
+          table.displayNumber ??
+          table.displayName.replace(/^Table\s+/i, ''),
+        sessionStatus: bill.tableSession.status,
+        closed:
+          bill.tableSession.status === 'CLOSED' ||
+          Boolean(bill.tableSession.closedAt),
+      };
+    }
+    const room = bill.roomSession?.hotelRoom;
+    if (room && bill.roomSession) {
+      return {
+        kind: 'room',
+        displayName: `Room ${room.roomNumber}`,
+        sessionStatus: bill.roomSession.status,
+        closed:
+          bill.roomSession.status === 'CLOSED' ||
+          Boolean(bill.roomSession.closedAt),
+      };
+    }
+    const outside = bill.outsideOrder;
+    if (outside) {
+      return {
+        kind: 'outside',
+        displayName:
+          outside.customerName?.trim() ||
+          outside.destinationName ||
+          'Outside',
+        sessionStatus: outside.status,
+        closed:
+          outside.status === 'CLOSED' || Boolean(outside.closedAt),
+      };
+    }
+    return {
+      kind: 'unknown',
+      displayName: 'Seating',
+      sessionStatus: 'UNKNOWN',
+      closed: false,
     };
   }
 

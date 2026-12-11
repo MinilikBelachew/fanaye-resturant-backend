@@ -127,6 +127,9 @@ export class OpsNotifyService {
       where: {
         tenantId: input.tenantId,
         status: 'ACTIVE',
+        branchAssignments: {
+          some: { branchId: input.branchId, status: 'ACTIVE' },
+        },
         roleAssignments: {
           some: {
             status: 'ACTIVE',

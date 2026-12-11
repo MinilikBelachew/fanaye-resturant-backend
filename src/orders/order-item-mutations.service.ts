@@ -806,7 +806,11 @@ export class OrderItemMutationsService {
           menu: {
             tenantId: context.tenantId!,
             status: 'ACTIVE',
-            OR: [{ branchId: context.branchId! }, { branchId: null }],
+            branchId: context.branchId!,
+          },
+          station: {
+            status: 'ACTIVE',
+            branchId: context.branchId!,
           },
         },
         include: { station: true },

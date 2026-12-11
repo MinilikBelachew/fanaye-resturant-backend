@@ -85,7 +85,7 @@ export class OrdersService {
       where: {
         tenantId: context.tenantId!,
         status: 'ACTIVE',
-        OR: [{ branchId: context.branchId! }, { branchId: null }],
+        branchId: context.branchId!,
       },
       include: {
         periods: {
@@ -103,13 +103,13 @@ export class OrdersService {
       menu = await this.prisma.$transaction(async (tx) => {
         await tx.$executeRawUnsafe(
           `SELECT pg_advisory_xact_lock(hashtext($1));`,
-          `menu:${context.tenantId!}`,
+          `menu:${context.tenantId!}:${context.branchId!}`,
         );
         const existing = await tx.menu.findFirst({
           where: {
             tenantId: context.tenantId!,
             status: 'ACTIVE',
-            OR: [{ branchId: context.branchId! }, { branchId: null }],
+            branchId: context.branchId!,
           },
           include: {
             periods: {
@@ -128,7 +128,7 @@ export class OrdersService {
         return tx.menu.create({
           data: {
             tenantId: context.tenantId!,
-            branchId: context.branchId ?? null,
+            branchId: context.branchId!,
             name: 'Main Menu',
             status: 'ACTIVE',
             periods: {
@@ -195,13 +195,9 @@ export class OrdersService {
     const items = await this.prisma.menuItem.findMany({
       where: {
         tenantId: context.tenantId!,
-        menu: {
-          tenantId: context.tenantId!,
-          status: 'ACTIVE',
-          OR: [{ branchId: context.branchId! }, { branchId: null }],
-        },
+        menuId: menu.id,
         status: 'ACTIVE',
-        station: { status: 'ACTIVE' },
+        station: { status: 'ACTIVE', branchId: context.branchId! },
         ...(query.categoryId ? { menuCategoryId: query.categoryId } : {}),
         ...(query.search
           ? {
@@ -537,6 +533,12 @@ export class OrdersService {
       where: {
         id: { in: menuItemIds },
         tenantId: context.tenantId!,
+        menu: {
+          tenantId: context.tenantId!,
+          status: 'ACTIVE',
+          branchId: context.branchId!,
+        },
+        station: { status: 'ACTIVE', branchId: context.branchId! },
       },
       include: {
         station: true,
@@ -892,12 +894,18 @@ export class OrdersService {
           branchRoom(context.branchId!),
           managerRoom(context.branchId!),
         ],
-        relatedEntityType: isRoom ? 'RoomSession' : 'TableSession',
+        relatedEntityType: isOutside
+          ? 'OutsideOrder'
+          : isRoom
+            ? 'RoomSession'
+            : 'TableSession',
         relatedEntityId: confirmSession.id,
         payload: {
-          ...(isRoom
-            ? { roomSessionId: confirmSession.id }
-            : { tableSessionId: confirmSession.id }),
+          ...(isOutside
+            ? { outsideOrderId: confirmSession.id }
+            : isRoom
+              ? { roomSessionId: confirmSession.id }
+              : { tableSessionId: confirmSession.id }),
           stationId,
           orderId: created.payload.orderId,
           count,
@@ -1035,7 +1043,11 @@ export class OrdersService {
 
     const item = await this.prisma.orderItem.findFirst({
       where: { id: orderItemId, branchId: context.branchId! },
-      include: { tableSession: true, roomSession: true },
+      include: {
+        tableSession: true,
+        roomSession: true,
+        outsideOrder: true,
+      },
     });
     if (!item) {
       throw new NotFoundException('Order item not found.');
@@ -1043,6 +1055,7 @@ export class OrdersService {
     const ownerMembershipId =
       item.tableSession?.primaryWaiterMembershipId ??
       item.roomSession?.primaryWaiterMembershipId ??
+      item.outsideOrder?.createdByMembershipId ??
       null;
     if (
       ORDER_ROLES.includes(context.roleCode) &&
