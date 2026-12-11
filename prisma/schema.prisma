@@ -2969,6 +2969,8 @@ model OutsideOrder {
   branchId               String    @map("branch_id") @db.Uuid
   stationId              String?   @map("station_id") @db.Uuid
   businessDate           DateTime  @map("business_date") @db.Date
+  /// WAITER | DISPATCHER
+  source                 String    @default("WAITER") @db.VarChar(24)
   /// BUILDING | CAFE | KIOSK | BAR_COUNTER | OTHER
   destinationType        String    @default("OTHER") @map("destination_type") @db.VarChar(24)
   destinationName        String    @map("destination_name") @db.VarChar(180)
@@ -3002,6 +3004,7 @@ model OutsideOrder {
 
   @@index([tenantId, branchId, businessDate, openedAt], map: "ix_outside_orders__branch_date")
   @@index([branchId, status], map: "ix_outside_orders__branch_status")
+  @@index([branchId, source, status], map: "ix_outside_orders__branch_source_status")
   @@index([stationId, status], map: "ix_outside_orders__station_status")
   @@map("outside_orders")
 }
