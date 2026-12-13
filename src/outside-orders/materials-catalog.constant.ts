@@ -1617,6 +1617,7 @@ export async function provisionDefaultMaterials(
   await prismaTx.inventoryMaterial.createMany({
     data: DEFAULT_MATERIALS_CATALOG.map((item) => ({
       tenantId,
+      branchId,
       code: item.code,
       name: item.name,
       amharicName: item.amharicName,
@@ -1634,6 +1635,7 @@ export async function provisionDefaultMaterials(
     await prismaTx.inventoryMaterial.findMany({
       where: {
         tenantId,
+        branchId,
         code: { in: DEFAULT_MATERIALS_CATALOG.map((item) => item.code) },
       },
       select: { id: true, code: true },

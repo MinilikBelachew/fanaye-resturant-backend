@@ -27,6 +27,12 @@ import {
 } from './dto/order-response.dto';
 import { WaiterMenuResponseDto } from './dto/waiter-menu-response.dto';
 import { isEffectiveVip, resolveVipUnitPrice } from './vip-pricing.util';
+import {
+  loadBranchPriceRules,
+  loadBranchTimezone,
+} from './timed-pricing.loader';
+import { resolveUnitPrice } from './timed-pricing.util';
+import { resolveWaiterFloorAccess } from '../common/waiter-floor-access';
 
 /** Floor ownership roles (table assignment) — not a CASL subject alone. */
 const ORDER_ROLES = ['WAITER', 'DISPATCHER'];
@@ -74,12 +80,20 @@ export class OrdersService {
         throw new NotFoundException('Table session not found.');
       }
       seatingVip = isEffectiveVip(session.table);
-      const tenantSettings = await this.prisma.tenantSettings.findUnique({
-        where: { tenantId: context.tenantId! },
-        select: { defaultVipPercent: true },
-      });
-      defaultVipPercent = tenantSettings?.defaultVipPercent ?? 0;
     }
+    const tenantSettings = await this.prisma.tenantSettings.findUnique({
+      where: { tenantId: context.tenantId! },
+      select: { defaultVipPercent: true },
+    });
+    defaultVipPercent = tenantSettings?.defaultVipPercent ?? 0;
+    const [priceRules, timeZone] = await Promise.all([
+      loadBranchPriceRules(
+        this.prisma,
+        context.tenantId!,
+        context.branchId!,
+      ),
+      loadBranchTimezone(this.prisma, context.branchId!),
+    ]);
 
     let menu = await this.prisma.menu.findFirst({
       where: {
@@ -272,18 +286,29 @@ export class OrdersService {
             : null;
         const soldOut =
           item.soldOut || remainingQty === 0 || override?.state === 'SOLD_OUT';
+        const resolved = resolveUnitPrice({
+          currentPrice: item.currentPrice,
+          isVip: seatingVip,
+          itemVipPercent: item.vipPercent,
+          defaultVipPercent,
+          rules: priceRules,
+          menuItemId: item.id,
+          menuCategoryId: item.menuCategoryId,
+          timeZone,
+          resolveVip: resolveVipUnitPrice,
+        });
+        const base = money(item.currentPrice);
+        const price = money(resolved.unitPrice);
         return {
           id: item.id,
           name: item.name,
           description: item.description,
-          price: money(
-            resolveVipUnitPrice(
-              item.currentPrice,
-              seatingVip,
-              item.vipPercent,
-              defaultVipPercent,
-            ),
-          ),
+          price,
+          basePrice:
+            !seatingVip && resolved.priceRuleId && price !== base
+              ? base
+              : null,
+          priceRuleName: seatingVip ? null : resolved.priceRuleName,
           currencyCode: item.currencyCode,
           soldOut,
           remainingQty,
@@ -527,6 +552,14 @@ export class OrdersService {
       select: { defaultVipPercent: true },
     });
     const defaultVipPercent = tenantSettings?.defaultVipPercent ?? 0;
+    const [priceRules, timeZone] = await Promise.all([
+      loadBranchPriceRules(
+        this.prisma,
+        context.tenantId!,
+        context.branchId!,
+      ),
+      loadBranchTimezone(this.prisma, context.branchId!),
+    ]);
 
     const menuItemIds = [...new Set(dto.items.map((item) => item.menuItemId))];
     const menuItems = await this.prisma.menuItem.findMany({
@@ -667,45 +700,56 @@ export class OrdersService {
           status: 'CONFIRMED',
           confirmedAt: now,
           items: {
-            create: prepared.map(({ line, item, selected }) => ({
-              tenantId: context.tenantId!,
-              branchId: context.branchId!,
-              businessDate: confirmSession.businessDate,
-              tableSessionId: isTable ? confirmSession.id : null,
-              roomSessionId: isRoom ? confirmSession.id : null,
-              outsideOrderId: isOutside ? confirmSession.id : null,
-              menuItemId: item.id,
-              itemNameSnapshot: item.name,
-              unitPriceSnapshot: resolveVipUnitPrice(
-                item.currentPrice,
-                seatingVip,
-                item.vipPercent,
+            create: prepared.map(({ line, item, selected }) => {
+              const resolved = resolveUnitPrice({
+                currentPrice: item.currentPrice,
+                isVip: seatingVip,
+                itemVipPercent: item.vipPercent,
                 defaultVipPercent,
-              ),
-              currencyCode: item.currencyCode,
-              quantity: line.quantity,
-              originalPreparationStationId: item.station.id,
-              currentPreparationStationId: item.station.id,
-              stationNameSnapshot: item.station.name,
-              expectedPrepMinutesSnapshot:
-                (item.expectedPrepMinutes ?? 15) + rushBuffer,
-              specialInstruction: line.specialInstruction?.trim() || null,
-              state: 'QUEUED',
-              confirmedAt: now,
-              queuedAt: now,
-              modifiers: {
-                create: selected.map((entry, sortOrder) => ({
-                  tenantId: context.tenantId!,
-                  modifierGroupId: entry.groupId,
-                  modifierOptionId: entry.optionId,
-                  groupNameSnapshot: entry.groupName,
-                  optionNameSnapshot: entry.optionName,
-                  priceDeltaSnapshot: entry.priceDelta,
-                  currencyCode: entry.currencyCode,
-                  sortOrder,
-                })),
-              },
-            })),
+                rules: priceRules,
+                menuItemId: item.id,
+                menuCategoryId: item.menuCategoryId,
+                now,
+                timeZone,
+                resolveVip: resolveVipUnitPrice,
+              });
+              return {
+                tenantId: context.tenantId!,
+                branchId: context.branchId!,
+                businessDate: confirmSession.businessDate,
+                tableSessionId: isTable ? confirmSession.id : null,
+                roomSessionId: isRoom ? confirmSession.id : null,
+                outsideOrderId: isOutside ? confirmSession.id : null,
+                menuItemId: item.id,
+                itemNameSnapshot: item.name,
+                unitPriceSnapshot: resolved.unitPrice,
+                priceRuleId: resolved.priceRuleId,
+                priceRuleNameSnapshot: resolved.priceRuleName,
+                currencyCode: item.currencyCode,
+                quantity: line.quantity,
+                originalPreparationStationId: item.station.id,
+                currentPreparationStationId: item.station.id,
+                stationNameSnapshot: item.station.name,
+                expectedPrepMinutesSnapshot:
+                  (item.expectedPrepMinutes ?? 15) + rushBuffer,
+                specialInstruction: line.specialInstruction?.trim() || null,
+                state: 'QUEUED',
+                confirmedAt: now,
+                queuedAt: now,
+                modifiers: {
+                  create: selected.map((entry, sortOrder) => ({
+                    tenantId: context.tenantId!,
+                    modifierGroupId: entry.groupId,
+                    modifierOptionId: entry.optionId,
+                    groupNameSnapshot: entry.groupName,
+                    optionNameSnapshot: entry.optionName,
+                    priceDeltaSnapshot: entry.priceDelta,
+                    currencyCode: entry.currencyCode,
+                    sortOrder,
+                  })),
+                },
+              };
+            }),
           },
         },
         include: {
@@ -1033,16 +1077,13 @@ export class OrdersService {
       'Order',
       'Only the waiter can mark this served.',
     );
-    if (ORDER_ROLES.includes(context.roleCode) && !context.shiftSessionId) {
-      throw new ForbiddenException({
-        status: 403,
-        code: 'SHIFT_REQUIRED',
-        errors: { shift: 'SHIFT_REQUIRED' },
-      });
+    let acting = context;
+    if (ORDER_ROLES.includes(context.roleCode)) {
+      acting = (await resolveWaiterFloorAccess(this.prisma, context)).context;
     }
 
     const item = await this.prisma.orderItem.findFirst({
-      where: { id: orderItemId, branchId: context.branchId! },
+      where: { id: orderItemId, branchId: acting.branchId! },
       include: {
         tableSession: true,
         roomSession: true,
@@ -1240,14 +1281,7 @@ export class OrdersService {
 
   private async requireWaiterOnShift(userId: string): Promise<AuthContextDto> {
     const context = await this.requireWaiter(userId);
-    if (!context.staffMembershipId || !context.shiftSessionId) {
-      throw new ForbiddenException({
-        status: 403,
-        code: 'SHIFT_REQUIRED',
-        errors: { shift: 'SHIFT_REQUIRED' },
-      });
-    }
-    return context;
+    return (await resolveWaiterFloorAccess(this.prisma, context)).context;
   }
 
   private requireIdempotencyKey(key?: string): string {

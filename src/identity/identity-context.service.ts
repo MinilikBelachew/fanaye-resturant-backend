@@ -20,6 +20,10 @@ import {
 } from '../sync/desktop-license.util';
 import { AuthContextDto, AuthWorkspaceDto } from './dto/auth-context.dto';
 import {
+  loadRoleAccessGrants,
+  permissionsFromRoleAccessGrants,
+} from '../common/role-access-grants';
+import {
   MARKET_REPORTER_ROLE_CODE,
   PLATFORM_ROLE_CODE,
 } from './identity.constants';
@@ -236,8 +240,10 @@ export class IdentityContextService {
     let roomsEnabled = false;
     let waiterCanGenerateBill = false;
     let dispatcherCanGenerateBill = false;
+    let waiterFloorMode: 'SHIFT' | 'ROSTER' = 'SHIFT';
+    let businessDayCutoffHour = 0;
     if (branchId) {
-      const [roomCount, branchSettings] = await Promise.all([
+      const [roomCount, branchSettings, roleAccess] = await Promise.all([
         this.prisma.hotelRoom.count({
           where: {
             branchId,
@@ -249,14 +255,39 @@ export class IdentityContextService {
           select: {
             waiterCanGenerateBill: true,
             dispatcherCanGenerateBill: true,
+            waiterFloorMode: true,
+            businessDayCutoffHour: true,
           },
         }),
+        membership?.tenantId &&
+        (roleCode === 'SUPERVISOR' ||
+          roleCode === 'CASHIER' ||
+          roleCode === 'FNB_MANAGER' ||
+          roleCode === 'STORE_MANAGER')
+          ? loadRoleAccessGrants(
+              this.prisma,
+              membership.tenantId,
+              branchId,
+            )
+          : Promise.resolve(null),
       ]);
       roomsEnabled = roomCount > 0;
       waiterCanGenerateBill = Boolean(branchSettings?.waiterCanGenerateBill);
       dispatcherCanGenerateBill = Boolean(
         branchSettings?.dispatcherCanGenerateBill,
       );
+      waiterFloorMode =
+        branchSettings?.waiterFloorMode === 'ROSTER' ? 'ROSTER' : 'SHIFT';
+      businessDayCutoffHour = Math.max(
+        0,
+        Math.min(23, branchSettings?.businessDayCutoffHour ?? 0),
+      );
+      if (roleAccess) {
+        const granted = permissionsFromRoleAccessGrants(roleCode, roleAccess);
+        if (granted.length) {
+          permissions = [...new Set([...permissions, ...granted])];
+        }
+      }
     }
 
     return {
@@ -283,6 +314,8 @@ export class IdentityContextService {
       stationCode: stationAssignment?.station?.code ?? null,
       stationName: stationAssignment?.station?.name ?? null,
       shiftSessionId: openShift?.id ?? null,
+      waiterFloorMode,
+      businessDayCutoffHour,
       permissions,
       workspaces,
     };

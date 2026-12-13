@@ -1,3 +1,4 @@
+import { createHash } from 'crypto';
 import { BadRequestException } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 
@@ -22,7 +23,76 @@ export const BUILT_IN_UNIT_FACTORS: Record<string, UnitFamilyEntry> = {
   ml: { family: 'volume', toBase: 0.001 },
   pcs: { family: 'count', toBase: 1 },
   dozen: { family: 'count', toBase: 12 },
+  /** Fixed pack sizes → pcs (named by count so 20 vs 24 crates never collide). */
+  pack6: { family: 'count', toBase: 6 },
+  pack12: { family: 'count', toBase: 12 },
+  crate12: { family: 'count', toBase: 12 },
+  crate20: { family: 'count', toBase: 20 },
+  crate24: { family: 'count', toBase: 24 },
 };
+
+/** Global catalog rows for sized pack/crate units (tenantId null). */
+export const SIZED_PACK_INVENTORY_UNITS: Array<{
+  code: string;
+  name: string;
+  category: string;
+  sortOrder: number;
+}> = [
+  { code: 'pack6', name: 'Pack 6', category: 'pack', sortOrder: 140 },
+  { code: 'pack12', name: 'Pack 12', category: 'pack', sortOrder: 141 },
+  { code: 'crate12', name: 'Crate 12', category: 'pack', sortOrder: 142 },
+  { code: 'crate20', name: 'Crate 20', category: 'pack', sortOrder: 143 },
+  { code: 'crate24', name: 'Crate 24', category: 'pack', sortOrder: 144 },
+];
+
+function deterministicUnitId(code: string): string {
+  const h = createHash('md5').update(`inventory-unit:${code}`).digest('hex');
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-8${h.slice(17, 20)}-${h.slice(20, 32)}`;
+}
+
+/**
+ * Ensures sized pack/crate global units exist so existing DBs get them without a full reseed.
+ * Looks up by code (tenantId null) to avoid duplicate globals with different ids.
+ */
+export async function ensureSizedPackUnits(db: {
+  inventoryUnit: {
+    findFirst(
+      args: Prisma.InventoryUnitFindFirstArgs,
+    ): Promise<{ id: string } | null>;
+    create(args: Prisma.InventoryUnitCreateArgs): Promise<unknown>;
+    update(args: Prisma.InventoryUnitUpdateArgs): Promise<unknown>;
+  };
+}): Promise<void> {
+  for (const unit of SIZED_PACK_INVENTORY_UNITS) {
+    const existing = await db.inventoryUnit.findFirst({
+      where: { code: unit.code, tenantId: null },
+      select: { id: true },
+    });
+    if (existing) {
+      await db.inventoryUnit.update({
+        where: { id: existing.id },
+        data: {
+          name: unit.name,
+          category: unit.category,
+          sortOrder: unit.sortOrder,
+          status: 'ACTIVE',
+        },
+      });
+      continue;
+    }
+    await db.inventoryUnit.create({
+      data: {
+        id: deterministicUnitId(unit.code),
+        tenantId: null,
+        code: unit.code,
+        name: unit.name,
+        category: unit.category,
+        sortOrder: unit.sortOrder,
+        status: 'ACTIVE',
+      },
+    });
+  }
+}
 
 export function builtInFactor(fromUnit: string, toUnit: string): number | null {
   const a = BUILT_IN_UNIT_FACTORS[fromUnit];

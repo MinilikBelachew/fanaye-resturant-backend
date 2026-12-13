@@ -79,6 +79,8 @@ export const PERMISSIONS: Array<{ code: string; domain: string }> = [
   { code: 'inventory.count', domain: 'INVENTORY' },
   { code: 'inventory.waste', domain: 'INVENTORY' },
   { code: 'inventory.catalog', domain: 'INVENTORY' },
+  { code: 'inventory.view_cost', domain: 'INVENTORY' },
+  { code: 'inventory.item.create', domain: 'INVENTORY' },
   { code: 'inventory.purchase.submit', domain: 'INVENTORY' },
   { code: 'inventory.receive_purchase', domain: 'INVENTORY' },
   { code: 'inventory.transfer.send', domain: 'INVENTORY' },
@@ -161,6 +163,8 @@ export const ROLE_PERMISSIONS: Record<RestaurantRoleCode, string[] | '*'> = {
     'inventory.count',
     'inventory.waste',
     'inventory.catalog',
+    'inventory.view_cost',
+    'inventory.item.create',
     'inventory.purchase.submit',
     'inventory.receive_purchase',
     'inventory.transfer.receive',
@@ -275,6 +279,7 @@ export const ROLE_PERMISSIONS: Record<RestaurantRoleCode, string[] | '*'> = {
     'inventory.material.approve',
   ],
   // Main warehouse operator (tenant-level main store).
+  // No view_cost / item.create by default — qty ops only; grant later if needed.
   STORE_MANAGER: [
     'inventory.view',
     'inventory.manage',
@@ -324,11 +329,15 @@ export const ROLE_PERMISSIONS: Record<RestaurantRoleCode, string[] | '*'> = {
     'inventory.count',
     'inventory.waste',
     'inventory.catalog',
+    'inventory.view_cost',
+    'inventory.item.create',
     'inventory.material.read',
   ],
   PURCHASER: [
     'inventory.view',
     'inventory.catalog',
+    'inventory.view_cost',
+    'inventory.item.create',
     'inventory.purchase.submit',
   ],
 };

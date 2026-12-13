@@ -1508,12 +1508,26 @@ export class UpsertMaterialBalanceDto {
   @IsUUID()
   materialId: string;
 
-  @ApiPropertyOptional({ description: 'Ideal on-hand quantity' })
+  @ApiPropertyOptional({ description: 'Available on-hand quantity' })
   @IsOptional()
   @Type(() => Number)
   @IsNumber()
   @Min(0)
   onHandQty?: number;
+
+  @ApiPropertyOptional({ description: 'Currently issued out quantity' })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  issuedQty?: number;
+
+  @ApiPropertyOptional({ description: 'Recorded lost / damaged quantity' })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  lostQty?: number;
 
   @ApiPropertyOptional({ description: 'Location to scope the balance' })
   @IsOptional()

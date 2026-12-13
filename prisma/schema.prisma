@@ -186,6 +186,8 @@ model Tenant {
   menuPeriods                MenuPeriod[]
   menuCategories             MenuCategory[]
   menuItems                  MenuItem[]
+  menuPriceRules             MenuPriceRule[]
+  menuPriceRuleTargets       MenuPriceRuleTarget[]
   modifierGroups             ModifierGroup[]
   modifierOptions            ModifierOption[]
   itemModifierAssignments    MenuItemModifierAssignment[]
@@ -393,6 +395,7 @@ model Branch {
   leaveRequests             StaffLeaveRequest[]
   stations                  PreparationStation[]
   menus                     Menu[]
+  menuPriceRules            MenuPriceRule[]
   tableLocations            TableLocation[]
   diningTables              DiningTable[]
   diningTableShiftCoverages DiningTableShiftCoverage[]
@@ -436,6 +439,7 @@ model Branch {
   customerFeedback          CustomerFeedback[]
   outsideOrders             OutsideOrder[]
   inventoryMaterialBalances InventoryMaterialBalance[]
+  inventoryMaterials        InventoryMaterial[]
   orderMaterialIssues       OrderMaterialIssue[]
   manualFinanceEntries      ManualFinanceEntry[]
   site                      TenantSite?                @relation("BranchSite")
@@ -475,6 +479,10 @@ model BranchSettings {
   billUnresolvedProductionPolicyOverride   String?  @map("bill_unresolved_production_policy_override") @db.VarChar(40)
   /// When set (JSON string array), overrides tenant enabledPaymentBankKeys. Null = inherit tenant.
   enabledPaymentBankKeysJson               Json?    @map("enabled_payment_bank_keys_json")
+  /// SHIFT = clock-in required (default). ROSTER = no clock-in UI; quiet session + daily table coverage.
+  waiterFloorMode                          String   @default("SHIFT") @map("waiter_floor_mode") @db.VarChar(16)
+  /// Local hour (0–23) when the business day rolls. 0 = calendar midnight; 6 = Ethiopian-style late night.
+  businessDayCutoffHour                    Int      @default(0) @map("business_day_cutoff_hour")
   settingsVersion                          Int      @default(1) @map("settings_version")
   updatedByMembershipId                    String?  @map("updated_by_membership_id") @db.Uuid
   updatedAt                                DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
@@ -642,6 +650,7 @@ model TenantStaffMembership {
   createdManualFinanceEntries   ManualFinanceEntry[]           @relation("ManualFinanceEntryCreatedBy")
   purchaseHandoversSubmitted    InventoryPurchaseHandover[]    @relation("PurchaseHandoverPurchasedBy")
   purchaseHandoversDecided      InventoryPurchaseHandover[]    @relation("PurchaseHandoverDecidedBy")
+  menuPriceRulesCreated         MenuPriceRule[]                @relation("MenuPriceRuleCreatedBy")
 
   @@unique([tenantId, userId], map: "uq_tenant_staff_memberships__tenant_user")
   @@index([tenantId, status], map: "ix_tenant_staff_memberships__tenant_status")
@@ -738,7 +747,7 @@ model PayrollLine {
   @@map("payroll_lines")
 }
 
-/// Restaurant-defined leave categories (default: Manual). Managers can add more.
+/// Restaurant-defined leave categories (default: Annual). Managers can add more.
 model LeaveType {
   id            String   @id @default(uuid()) @db.Uuid
   tenantId      String   @map("tenant_id") @db.Uuid
@@ -746,7 +755,7 @@ model LeaveType {
   tracksBalance Boolean  @default(true) @map("tracks_balance")
   /// Global entitlement days for every staff member (e.g. Sick = 4).
   defaultDays   Decimal  @default(0) @map("default_days") @db.Decimal(8, 2)
-  /// Seeded Manual type for the tenant
+  /// Seeded Annual type for the tenant
   isDefault     Boolean  @default(false) @map("is_default")
   isActive      Boolean  @default(true) @map("is_active")
   sortOrder     Int      @default(0) @map("sort_order")
@@ -1067,9 +1076,10 @@ model MenuCategory {
   sortOrder Int    @default(0) @map("sort_order")
   status    String @default("ACTIVE") @db.VarChar(20)
 
-  tenant Tenant     @relation(fields: [tenantId], references: [id], onDelete: Restrict)
-  menu   Menu       @relation(fields: [menuId], references: [id], onDelete: Cascade)
-  items  MenuItem[]
+  tenant           Tenant                @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  menu             Menu                  @relation(fields: [menuId], references: [id], onDelete: Cascade)
+  items            MenuItem[]
+  priceRuleTargets MenuPriceRuleTarget[]
 
   @@index([menuId, sortOrder], map: "ix_menu_categories__menu_sort")
   @@map("menu_categories")
@@ -1111,6 +1121,7 @@ model MenuItem {
   recipeLines         MenuItemRecipeLine[]
   breakfastForTenants TenantSettings[]             @relation("TenantBreakfastMenuItem")
   marketingCampaigns  MarketingCampaign[]
+  priceRuleTargets    MenuPriceRuleTarget[]
 
   @@index([tenantId, menuId, status, soldOut, sortOrder], map: "ix_menu_items__menu_active")
   @@map("menu_items")
@@ -1148,6 +1159,60 @@ model ItemAvailabilityOverride {
 
   @@index([branchId, menuItemId, endsAt], map: "ix_item_availability_overrides__item")
   @@map("item_availability_overrides")
+}
+
+/// Timed menu pricing (Happy Hour / peak surcharge). Branch-scoped; never stacks with VIP.
+model MenuPriceRule {
+  id                    String    @id @default(uuid()) @db.Uuid
+  tenantId              String    @map("tenant_id") @db.Uuid
+  branchId              String    @map("branch_id") @db.Uuid
+  name                  String    @db.VarChar(140)
+  /// DRAFT | ACTIVE | PAUSED | ENDED
+  status                String    @default("DRAFT") @db.VarChar(20)
+  /// RECURRING | ONE_OFF
+  scheduleKind          String    @map("schedule_kind") @db.VarChar(20)
+  /// ISO weekdays 1=Mon .. 7=Sun (recurring)
+  daysOfWeek            Int[]     @default([]) @map("days_of_week")
+  startLocalTime        DateTime? @map("start_local_time") @db.Time(0)
+  endLocalTime          DateTime? @map("end_local_time") @db.Time(0)
+  startsAt              DateTime? @map("starts_at") @db.Timestamptz(6)
+  endsAt                DateTime? @map("ends_at") @db.Timestamptz(6)
+  /// PERCENT_OFF | PERCENT_ON | AMOUNT_OFF | AMOUNT_ON | FIXED_PRICE
+  adjustmentKind        String    @map("adjustment_kind") @db.VarChar(24)
+  adjustmentValue       Decimal   @map("adjustment_value") @db.Decimal(19, 2)
+  /// ALL_ITEMS | CATEGORIES | ITEMS
+  scopeKind             String    @map("scope_kind") @db.VarChar(20)
+  priority              Int       @default(0)
+  createdByMembershipId String?   @map("created_by_membership_id") @db.Uuid
+  createdAt             DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt             DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant    Tenant                 @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  branch    Branch                 @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  createdBy TenantStaffMembership? @relation("MenuPriceRuleCreatedBy", fields: [createdByMembershipId], references: [id], onDelete: SetNull)
+  targets   MenuPriceRuleTarget[]
+  orderItems OrderItem[]
+
+  @@index([tenantId, branchId, status], map: "ix_menu_price_rules__branch_status")
+  @@map("menu_price_rules")
+}
+
+model MenuPriceRuleTarget {
+  id             String  @id @default(uuid()) @db.Uuid
+  tenantId       String  @map("tenant_id") @db.Uuid
+  ruleId         String  @map("rule_id") @db.Uuid
+  menuItemId     String? @map("menu_item_id") @db.Uuid
+  menuCategoryId String? @map("menu_category_id") @db.Uuid
+
+  tenant   Tenant        @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  rule     MenuPriceRule @relation(fields: [ruleId], references: [id], onDelete: Cascade)
+  menuItem MenuItem?     @relation(fields: [menuItemId], references: [id], onDelete: Cascade)
+  category MenuCategory? @relation(fields: [menuCategoryId], references: [id], onDelete: Cascade)
+
+  @@index([ruleId], map: "ix_menu_price_rule_targets__rule")
+  @@index([menuItemId], map: "ix_menu_price_rule_targets__item")
+  @@index([menuCategoryId], map: "ix_menu_price_rule_targets__category")
+  @@map("menu_price_rule_targets")
 }
 
 model ModifierGroup {
@@ -1661,6 +1726,9 @@ model OrderItem {
   menuItemId                   String?   @map("menu_item_id") @db.Uuid
   itemNameSnapshot             String    @map("item_name_snapshot") @db.VarChar(180)
   unitPriceSnapshot            Decimal   @map("unit_price_snapshot") @db.Decimal(19, 2)
+  /// Timed rule applied at add (null for VIP / base). Never stacks with VIP.
+  priceRuleId                  String?   @map("price_rule_id") @db.Uuid
+  priceRuleNameSnapshot        String?   @map("price_rule_name_snapshot") @db.VarChar(140)
   currencyCode                 String    @default("ETB") @map("currency_code") @db.Char(3)
   quantity                     Int
   originalPreparationStationId String    @map("original_preparation_station_id") @db.Uuid
@@ -1695,6 +1763,7 @@ model OrderItem {
   roomSession            RoomSession?           @relation(fields: [roomSessionId], references: [id], onDelete: Restrict)
   outsideOrder           OutsideOrder?          @relation(fields: [outsideOrderId], references: [id], onDelete: Restrict)
   menuItem               MenuItem?              @relation(fields: [menuItemId], references: [id], onDelete: SetNull)
+  priceRule              MenuPriceRule?         @relation(fields: [priceRuleId], references: [id], onDelete: SetNull)
   originalStation        PreparationStation     @relation("OrderItemOriginalStation", fields: [originalPreparationStationId], references: [id], onDelete: Restrict)
   currentStation         PreparationStation     @relation("OrderItemCurrentStation", fields: [currentPreparationStationId], references: [id], onDelete: Restrict)
   cancelledBy            TenantStaffMembership? @relation("OrderItemCancelledBy", fields: [cancelledByMembershipId], references: [id], onDelete: SetNull)
@@ -2759,7 +2828,7 @@ model InventoryPurchaseHandover {
   tenantId                String    @map("tenant_id") @db.Uuid
   locationId              String    @map("location_id") @db.Uuid
   vendorId                String?   @map("vendor_id") @db.Uuid
-  /// PENDING | ACCEPTED | REJECTED
+  /// PENDING | ACCEPTED | REJECTED | CANCELLED
   status                  String    @default("PENDING") @db.VarChar(20)
   invoiceRef              String?   @map("invoice_ref") @db.VarChar(80)
   receiptUrl              String?   @map("receipt_url") @db.VarChar(512)
@@ -3035,9 +3104,11 @@ model OutsideOrder {
 
 /// Reusable material catalog (cutlery, trays, carriers, packaging...).
 /// Separate from InventoryIngredient because materials come back.
+/// Catalog rows are branch-scoped; stock counts live on InventoryMaterialBalance.
 model InventoryMaterial {
   id          String   @id @default(uuid()) @db.Uuid
   tenantId    String   @map("tenant_id") @db.Uuid
+  branchId    String   @map("branch_id") @db.Uuid
   name        String   @db.VarChar(160)
   amharicName String?  @map("amharic_name") @db.VarChar(160)
   code        String   @db.VarChar(60)
@@ -3055,10 +3126,12 @@ model InventoryMaterial {
   updatedAt   DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   tenant     Tenant                     @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  branch     Branch                     @relation(fields: [branchId], references: [id], onDelete: Restrict)
   balances   InventoryMaterialBalance[]
   issueLines OrderMaterialIssueLine[]
 
-  @@unique([tenantId, code], map: "uq_inventory_materials__tenant_code")
+  @@unique([tenantId, branchId, code], map: "uq_inventory_materials__tenant_branch_code")
+  @@index([tenantId, branchId, status], map: "ix_inventory_materials__tenant_branch_status")
   @@index([tenantId, category, status], map: "ix_inventory_materials__tenant_category")
   @@map("inventory_materials")
 }

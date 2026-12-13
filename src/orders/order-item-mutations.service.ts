@@ -29,6 +29,12 @@ import {
   OrderItemMutationResultDto,
 } from './dto/order-item-mutation-response.dto';
 import { isEffectiveVip, resolveVipUnitPrice } from './vip-pricing.util';
+import {
+  loadBranchPriceRules,
+  loadBranchTimezone,
+} from './timed-pricing.loader';
+import { resolveUnitPrice } from './timed-pricing.util';
+import { resolveWaiterFloorAccess } from '../common/waiter-floor-access';
 
 const DIRECT_CANCEL_STATES = ['CONFIRMED', 'QUEUED', 'ACKNOWLEDGED'];
 const PROTECTED_CANCEL_STATES = ['IN_PREPARATION', 'READY'];
@@ -858,19 +864,37 @@ export class OrderItemMutationsService {
         where: { tenantId: context.tenantId! },
         select: { defaultVipPercent: true },
       });
-      const unitPriceSnapshot = resolveVipUnitPrice(
-        menuItem.currentPrice,
-        seating?.tableSession?.table
-          ? isEffectiveVip(seating.tableSession.table)
-          : false,
-        menuItem.vipPercent,
-        tenantSettings?.defaultVipPercent ?? 0,
-      );
+      const isVip = seating?.tableSession?.table
+        ? isEffectiveVip(seating.tableSession.table)
+        : false;
+      const [priceRules, timeZone] = await Promise.all([
+        loadBranchPriceRules(
+          this.prisma,
+          context.tenantId!,
+          context.branchId!,
+        ),
+        loadBranchTimezone(this.prisma, context.branchId!),
+      ]);
+      const resolved = resolveUnitPrice({
+        currentPrice: menuItem.currentPrice,
+        isVip,
+        itemVipPercent: menuItem.vipPercent,
+        defaultVipPercent: tenantSettings?.defaultVipPercent ?? 0,
+        rules: priceRules,
+        menuItemId: menuItem.id,
+        menuCategoryId: menuItem.menuCategoryId,
+        timeZone,
+        resolveVip: resolveVipUnitPrice,
+      });
 
       menuPatch = {
         menuItem: { connect: { id: menuItem.id } },
         itemNameSnapshot: menuItem.name,
-        unitPriceSnapshot,
+        unitPriceSnapshot: resolved.unitPrice,
+        priceRule: resolved.priceRuleId
+          ? { connect: { id: resolved.priceRuleId } }
+          : { disconnect: true },
+        priceRuleNameSnapshot: resolved.priceRuleName,
         currencyCode: menuItem.currencyCode,
         originalStation: { connect: { id: menuItem.station.id } },
         currentStation: { connect: { id: menuItem.station.id } },
@@ -1001,15 +1025,8 @@ export class OrderItemMutationsService {
       'Order',
       'Only waiters can change or cancel items.',
     );
-    if (
-      SHIFT_OWNER_ROLES.includes(context.roleCode) &&
-      !context.shiftSessionId
-    ) {
-      throw new ForbiddenException({
-        status: 403,
-        code: 'SHIFT_REQUIRED',
-        errors: { shift: 'SHIFT_REQUIRED' },
-      });
+    if (SHIFT_OWNER_ROLES.includes(context.roleCode)) {
+      return (await resolveWaiterFloorAccess(this.prisma, context)).context;
     }
     return context;
   }

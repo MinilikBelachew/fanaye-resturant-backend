@@ -13,6 +13,7 @@ import {
   calendarYmd,
   DEFAULT_BRANCH_TIMEZONE,
 } from '../common/business-date';
+import { resolveWaiterFloorAccess } from '../common/waiter-floor-access';
 import { PrismaService } from '../database/prisma.service';
 import { AuthContextDto } from '../identity/dto/auth-context.dto';
 import { IdentityContextService } from '../identity/identity-context.service';
@@ -2213,11 +2214,9 @@ export class RoomsService {
   }
 
   async openSession(userId: string, dto: OpenRoomSessionDto) {
-    const context = await this.requireWaiter(userId);
-    await this.requireRoomServiceEnabled(context);
-    if (!context.staffMembershipId || !context.shiftSessionId) {
-      throw new ForbiddenException('Clock in before opening room service.');
-    }
+    const base = await this.requireWaiter(userId);
+    await this.requireRoomServiceEnabled(base);
+    const { context } = await resolveWaiterFloorAccess(this.prisma, base);
     const stay = await this.prisma.roomStay.findFirst({
       where: {
         id: dto.roomStayId,
@@ -2250,14 +2249,10 @@ export class RoomsService {
         hotelRoomId: stay.hotelRoomId,
         roomStayId: stay.id,
         businessDate: businessDateUtc(),
-        primaryWaiterMembershipId: context.staffMembershipId,
-        primaryWaiterShiftSessionId: context.shiftSessionId,
+        primaryWaiterMembershipId: context.staffMembershipId!,
+        primaryWaiterShiftSessionId: context.shiftSessionId!,
         guestCount: dto.guestCount ?? stay.adults + stay.kids,
         status: 'OPEN',
-      },
-      include: {
-        hotelRoom: true,
-        roomStay: true,
       },
     });
 
@@ -2265,9 +2260,9 @@ export class RoomsService {
       data: {
         roomSessionId: created.id,
         hotelRoomId: created.hotelRoomId,
-        roomNumber: created.hotelRoom.roomNumber,
+        roomNumber: stay.hotelRoom.roomNumber,
         roomStayId: created.roomStayId,
-        guestName: created.roomStay.guestName,
+        guestName: stay.guestName,
         status: created.status,
         version: created.version,
         openedAt: created.openedAt,

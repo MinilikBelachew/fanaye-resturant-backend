@@ -90,6 +90,8 @@ export class CaslAbilityFactory {
       'inventory.count': ['count', 'Inventory'],
       'inventory.waste': ['waste', 'Inventory'],
       'inventory.catalog': ['catalog', 'Inventory'],
+      'inventory.view_cost': ['view_cost', 'Inventory'],
+      'inventory.item.create': ['create_item', 'Inventory'],
       'inventory.purchase.submit': ['purchase', 'Inventory'],
       'inventory.receive_purchase': ['receive', 'Inventory'],
       'inventory.transfer.send': ['initiate', 'Inventory'],

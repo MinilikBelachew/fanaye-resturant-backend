@@ -76,9 +76,11 @@ export class StationsController {
       stationInventoryEnabled?: boolean;
       kitchenOrderSoundEnabled?: boolean;
       kitchenOrderSoundPreset?: string;
-      cashierMayDecideBillCancellations?: boolean;
       waiterCanGenerateBill?: boolean;
       dispatcherCanGenerateBill?: boolean;
+      waiterFloorMode?: 'SHIFT' | 'ROSTER';
+      businessDayCutoffHour?: number;
+      [grantKey: string]: string | boolean | number | undefined;
     },
   ) {
     return this.stationsService.updateChefSettings(

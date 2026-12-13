@@ -1,0 +1,216 @@
+import { ForbiddenException } from '@nestjs/common';
+import type { PrismaService } from '../database/prisma.service';
+import type { AuthContextDto } from '../identity/dto/auth-context.dto';
+import {
+  businessDateUtc,
+  businessDayCode,
+  DEFAULT_BRANCH_TIMEZONE,
+} from './business-date';
+
+export type WaiterFloorMode = 'SHIFT' | 'ROSTER';
+
+export type BranchFloorSettings = {
+  waiterFloorMode: WaiterFloorMode;
+  businessDayCutoffHour: number;
+  timezone: string;
+};
+
+type FloorDb = Pick<PrismaService, 'branch' | 'branchSettings' | 'shiftSession'>;
+
+export function asWaiterFloorMode(value: string | null | undefined): WaiterFloorMode {
+  return value === 'ROSTER' ? 'ROSTER' : 'SHIFT';
+}
+
+function businessDateKey(value: Date | string): string {
+  if (typeof value === 'string') return value.slice(0, 10);
+  return value.toISOString().slice(0, 10);
+}
+
+export async function loadBranchFloorSettings(
+  prisma: FloorDb,
+  branchId: string,
+): Promise<BranchFloorSettings> {
+  const [branch, settings] = await Promise.all([
+    prisma.branch.findUnique({
+      where: { id: branchId },
+      select: { timezone: true },
+    }),
+    prisma.branchSettings.findUnique({
+      where: { branchId },
+      select: {
+        waiterFloorMode: true,
+        businessDayCutoffHour: true,
+      },
+    }),
+  ]);
+
+  return {
+    timezone: branch?.timezone || DEFAULT_BRANCH_TIMEZONE,
+    waiterFloorMode: asWaiterFloorMode(settings?.waiterFloorMode),
+    businessDayCutoffHour: Math.max(
+      0,
+      Math.min(23, settings?.businessDayCutoffHour ?? 0),
+    ),
+  };
+}
+
+/**
+ * ROSTER mode: ensure an OPEN quiet session for the *current* business day
+ * (cutoff from branch settings). Stale OPEN sessions from a previous business
+ * day are closed, then a new one is created — not one session per order.
+ */
+export async function ensureRosterShiftSession(
+  prisma: FloorDb,
+  context: Pick<
+    AuthContextDto,
+    'tenantId' | 'branchId' | 'staffMembershipId' | 'shiftSessionId'
+  >,
+  floor: BranchFloorSettings,
+  now = new Date(),
+): Promise<string> {
+  if (!context.tenantId || !context.branchId || !context.staffMembershipId) {
+    throw new ForbiddenException({
+      status: 403,
+      code: 'SHIFT_REQUIRED',
+      message: 'No restaurant membership for floor work.',
+      errors: { shift: 'SHIFT_REQUIRED' },
+    });
+  }
+
+  const todayBusinessDate = businessDateUtc(
+    now,
+    floor.timezone,
+    floor.businessDayCutoffHour,
+  );
+  const todayKey = businessDateKey(todayBusinessDate);
+
+  const existing = await prisma.shiftSession.findFirst({
+    where: {
+      staffMembershipId: context.staffMembershipId,
+      branchId: context.branchId,
+      state: 'OPEN',
+      clockOutAt: null,
+    },
+    orderBy: { clockInAt: 'desc' },
+    select: { id: true, businessDate: true },
+  });
+
+  if (existing) {
+    if (businessDateKey(existing.businessDate) === todayKey) {
+      return existing.id;
+    }
+
+    // Business day rolled (e.g. past cutoff 06:00 / 07:00 / 08:00) → close old.
+    await prisma.shiftSession.update({
+      where: { id: existing.id },
+      data: {
+        state: 'CLOSED',
+        clockOutAt: now,
+      },
+    });
+  }
+
+  const created = await prisma.shiftSession.create({
+    data: {
+      tenantId: context.tenantId,
+      branchId: context.branchId,
+      staffMembershipId: context.staffMembershipId,
+      shiftAssignmentId: null,
+      clockInAt: now,
+      state: 'OPEN',
+      businessDate: todayBusinessDate,
+      lateByMinutes: 0,
+      graceMinutesSnapshot: 0,
+    },
+    select: { id: true },
+  });
+  return created.id;
+}
+
+export async function resolveWaiterFloorAccess(
+  prisma: FloorDb,
+  context: AuthContextDto,
+  now = new Date(),
+): Promise<{
+  context: AuthContextDto;
+  floor: BranchFloorSettings;
+  dayCode: ReturnType<typeof businessDayCode>;
+}> {
+  if (!context.branchId) {
+    throw new ForbiddenException('No restaurant branch on this account.');
+  }
+
+  const floor = await loadBranchFloorSettings(prisma, context.branchId);
+  const dayCode = businessDayCode(
+    now,
+    floor.timezone,
+    floor.businessDayCutoffHour,
+  );
+
+  if (floor.waiterFloorMode === 'ROSTER') {
+    const shiftSessionId = await ensureRosterShiftSession(
+      prisma,
+      context,
+      floor,
+      now,
+    );
+    return {
+      context: { ...context, shiftSessionId },
+      floor,
+      dayCode,
+    };
+  }
+
+  if (!context.staffMembershipId || !context.shiftSessionId) {
+    throw new ForbiddenException({
+      status: 403,
+      code: 'SHIFT_REQUIRED',
+      message: 'You must clock in to an active shift before taking orders.',
+      errors: { shift: 'SHIFT_REQUIRED' },
+    });
+  }
+
+  return { context, floor, dayCode };
+}
+
+/**
+ * Station Counter POS: when the branch is ROSTER and this station takes
+ * its own orders, open/reuse a quiet daily session (same as waiters).
+ * SHIFT mode still requires an explicit clock-in when `require` is true.
+ */
+export async function resolveStationDirectOrderShift(
+  prisma: FloorDb,
+  context: AuthContextDto,
+  opts: { directOrderEnabled: boolean; require: boolean },
+  now = new Date(),
+): Promise<AuthContextDto> {
+  if (!opts.directOrderEnabled) {
+    return context;
+  }
+  if (!context.branchId) {
+    throw new ForbiddenException('No restaurant branch on this account.');
+  }
+
+  const floor = await loadBranchFloorSettings(prisma, context.branchId);
+  if (floor.waiterFloorMode === 'ROSTER') {
+    const shiftSessionId = await ensureRosterShiftSession(
+      prisma,
+      context,
+      floor,
+      now,
+    );
+    return { ...context, shiftSessionId };
+  }
+
+  if (opts.require && (!context.staffMembershipId || !context.shiftSessionId)) {
+    throw new ForbiddenException({
+      status: 403,
+      code: 'SHIFT_REQUIRED',
+      message:
+        'You must clock in to an active shift before taking direct orders.',
+      errors: { shift: 'SHIFT_REQUIRED' },
+    });
+  }
+
+  return context;
+}

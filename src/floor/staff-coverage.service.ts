@@ -24,10 +24,16 @@ import {
 import { Prisma } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
 import { CaslService } from '../casl/casl.service';
+import { businessDayCode } from '../common/business-date';
+import { loadBranchFloorSettings } from '../common/waiter-floor-access';
 import { PrismaService } from '../database/prisma.service';
 import { IdentityContextService } from '../identity/identity-context.service';
 import { AuthContextDto } from '../identity/dto/auth-context.dto';
 import { SYSTEM_ROLE_PERMISSIONS } from '../backup/system-roles.constants';
+import {
+  actorMayAssignTables,
+  loadFloorGrants,
+} from '../common/floor-grants';
 import {
   CreateAdminStaffDto,
   CreateShiftDefinitionDto,
@@ -61,6 +67,7 @@ const ROLE_LABELS: Record<string, string> = {
   CHEF: 'Chef',
   BUTCHER: 'Butcher',
   PURCHASER: 'Purchaser',
+  SUPERVISOR: 'Supervisor',
 };
 
 const UI_ROLE_TO_CODE: Record<string, string> = {
@@ -95,6 +102,8 @@ const UI_ROLE_TO_CODE: Record<string, string> = {
   BUTCHER: 'BUTCHER',
   purchaser: 'PURCHASER',
   PURCHASER: 'PURCHASER',
+  supervisor: 'SUPERVISOR',
+  SUPERVISOR: 'SUPERVISOR',
 };
 
 const UI_ROLE_TO_STATION_CODE: Record<string, string> = {
@@ -175,7 +184,7 @@ export class StaffCoverageService {
     userId: string,
     opts?: { scope?: string; branchId?: string },
   ): Promise<AdminStaffListResponseDto> {
-    const context = await this.requireAdmin(userId);
+    const context = await this.requireCoverageActor(userId);
     const { branchIds, scopeAll } = await this.resolveStaffScope(context, opts);
     const centralStoreActive =
       scopeAll && context.tenantId
@@ -348,6 +357,9 @@ export class StaffCoverageService {
     }
     if (!role && roleCode === 'PURCHASER') {
       role = await this.ensurePurchaserRole(this.prisma);
+    }
+    if (roleCode === 'SUPERVISOR') {
+      role = await this.ensureSupervisorRole(this.prisma);
     }
     if (!role) {
       throw new UnprocessableEntityException({
@@ -983,6 +995,9 @@ export class StaffCoverageService {
         if (!role && nextRoleCode === 'PURCHASER') {
           role = await this.ensurePurchaserRole(tx);
         }
+        if (nextRoleCode === 'SUPERVISOR') {
+          role = await this.ensureSupervisorRole(tx);
+        }
         if (!role) {
           throw new UnprocessableEntityException({
             status: 422,
@@ -1165,7 +1180,7 @@ export class StaffCoverageService {
   async listShifts(
     userId: string,
   ): Promise<AdminShiftDefinitionListResponseDto> {
-    const context = await this.requireAdmin(userId);
+    const context = await this.requireCoverageActor(userId);
     const shifts = await this.prisma.shiftDefinition.findMany({
       where: { branchId: context.branchId!, status: 'ACTIVE' },
       orderBy: { startLocalTime: 'asc' },
@@ -1178,7 +1193,7 @@ export class StaffCoverageService {
     shiftDefinitionId: string,
     dayCode?: string,
   ): Promise<AdminShiftFloorResponseDto> {
-    const context = await this.requireAdmin(userId);
+    const context = await this.requireCoverageActor(userId);
     const shift = await this.prisma.shiftDefinition.findFirst({
       where: {
         id: shiftDefinitionId,
@@ -1191,10 +1206,15 @@ export class StaffCoverageService {
     }
 
     const validDayCodes = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-    const todayIndex = new Date().getDay();
-    const todayCode = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][
-      todayIndex
-    ];
+    const floor = await loadBranchFloorSettings(
+      this.prisma,
+      context.branchId!,
+    );
+    const todayCode = businessDayCode(
+      new Date(),
+      floor.timezone,
+      floor.businessDayCutoffHour,
+    );
     const effectiveDayCode =
       dayCode && validDayCodes.includes(dayCode) ? dayCode : todayCode;
 
@@ -1204,6 +1224,8 @@ export class StaffCoverageService {
           branchId: context.branchId!,
           archivedAt: null,
           status: 'ACTIVE',
+          // Legacy dispatcher fake tables — live calls use outside orders.
+          NOT: { code: 'CALL_PICKUP' },
         },
         include: {
           tables: {
@@ -1218,6 +1240,9 @@ export class StaffCoverageService {
           branchId: context.branchId!,
           shiftDefinitionId: shift.id,
           dayCode: effectiveDayCode,
+          table: {
+            location: { NOT: { code: 'CALL_PICKUP' } },
+          },
           waiter: {
             status: 'ACTIVE',
             dayShifts: {
@@ -1342,7 +1367,7 @@ export class StaffCoverageService {
     waiterMembershipId: string,
     dto: SetWaiterTableCoverageDto,
   ): Promise<AdminWaiterCoverageResponseDto> {
-    const context = await this.requireAdmin(userId);
+    const context = await this.requireCoverageActor(userId);
     const workingBranchId = await this.resolveMembershipBranchId(
       context,
       waiterMembershipId,
@@ -2364,6 +2389,16 @@ export class StaffCoverageService {
           skipDuplicates: true,
         });
       }
+      // Cost view is grant-only — strip from role kit if still linked.
+      const costPerm = await db.permission.findFirst({
+        where: { code: 'inventory.view_cost' },
+        select: { id: true },
+      });
+      if (costPerm) {
+        await db.rolePermission.deleteMany({
+          where: { roleId: role.id, permissionId: costPerm.id },
+        });
+      }
     }
     return role;
   }
@@ -2427,6 +2462,59 @@ export class StaffCoverageService {
       'Staff coverage is for managers.',
     );
     return context;
+  }
+
+  /** Manager always; supervisor/cashier only when branch assign-tables grant is on. */
+  private async requireCoverageActor(
+    userId: string,
+  ): Promise<AuthContextDto> {
+    const context = await this.identity.getByUserId(userId);
+    if (!context.tenantId || !context.branchId) {
+      throw new ForbiddenException('No restaurant branch on this account.');
+    }
+    const grants = await loadFloorGrants(
+      this.prisma,
+      context.tenantId,
+      context.branchId,
+    );
+    if (actorMayAssignTables(context.roleCode, grants)) {
+      return context;
+    }
+    this.casl.assertCan(
+      context,
+      'manage',
+      'Staff',
+      'Table assignment is for managers (or granted cashier/supervisor).',
+    );
+    return context;
+  }
+
+  private async ensureSupervisorRole(
+    db: Prisma.TransactionClient | PrismaService,
+  ) {
+    const role = await db.restaurantRole.upsert({
+      where: { code: 'SUPERVISOR' },
+      update: {},
+      create: { id: 14, code: 'SUPERVISOR', name: 'Supervisor' },
+    });
+    const codes = SYSTEM_ROLE_PERMISSIONS.SUPERVISOR;
+    if (Array.isArray(codes) && codes.length > 0) {
+      const perms = await db.permission.findMany({
+        where: { code: { in: codes } },
+        select: { id: true },
+      });
+      if (perms.length > 0) {
+        await db.rolePermission.createMany({
+          data: perms.map((p) => ({
+            roleId: role.id,
+            permissionId: p.id,
+            allowed: true,
+          })),
+          skipDuplicates: true,
+        });
+      }
+    }
+    return role;
   }
 }
 

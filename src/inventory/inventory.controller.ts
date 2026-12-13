@@ -386,6 +386,14 @@ export class InventoryController {
     );
   }
 
+  @Post('purchase-handovers/:id/cancel')
+  cancelPurchaseHandover(
+    @Request() req,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.inventory.cancelPurchaseHandover(String(req.user.id), id);
+  }
+
   @Post('waste')
   waste(@Request() req, @Body() dto: WasteStockDto) {
     return this.inventory.waste(String(req.user.id), dto);

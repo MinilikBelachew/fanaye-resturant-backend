@@ -296,16 +296,35 @@ export class TenantRestorerService {
     for (const role of SYSTEM_ROLES) {
       const granted = SYSTEM_ROLE_PERMISSIONS[role.code];
       const codes =
-        granted === '*' ? SYSTEM_PERMISSIONS.map((entry) => entry.code) : granted;
+        granted === '*'
+          ? SYSTEM_PERMISSIONS.map((entry) => entry.code)
+          : granted;
+      const grantedIds = new Set<number>();
       for (const code of codes) {
         const permissionId = idByCode.get(code);
         if (!permissionId) continue;
+        grantedIds.add(permissionId);
         await this.prisma.rolePermission.upsert({
           where: {
             roleId_permissionId: { roleId: role.id, permissionId },
           },
           update: { allowed: true },
           create: { roleId: role.id, permissionId, allowed: true },
+        });
+      }
+
+      // Drop system grants no longer in the role matrix (e.g. storekeeper
+      // losing inventory.item.create / inventory.view_cost by default).
+      if (granted !== '*') {
+        const systemPermissionIds = SYSTEM_PERMISSIONS.map(
+          (entry) => idByCode.get(entry.code),
+        ).filter((id): id is number => typeof id === 'number');
+        await this.prisma.rolePermission.deleteMany({
+          where: {
+            roleId: role.id,
+            permissionId: { in: systemPermissionIds },
+            NOT: { permissionId: { in: [...grantedIds] } },
+          },
         });
       }
     }

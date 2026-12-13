@@ -65,21 +65,51 @@ export class HrService {
     return context.branchId;
   }
 
-  /** Ensure tenant has at least the default "Manual" leave type. */
+  /** Ensure tenant has at least the default "Annual" leave type. */
   private async ensureLeaveTypes(tenantId: string) {
     const count = await this.prisma.leaveType.count({ where: { tenantId } });
-    if (count > 0) return;
-    await this.prisma.leaveType.create({
-      data: {
-        tenantId,
-        name: 'Manual',
-        tracksBalance: true,
-        defaultDays: 0,
-        isDefault: true,
-        isActive: true,
-        sortOrder: 0,
-      },
+    if (count === 0) {
+      await this.prisma.leaveType.create({
+        data: {
+          tenantId,
+          name: 'Annual',
+          tracksBalance: true,
+          defaultDays: 0,
+          isDefault: true,
+          isActive: true,
+          sortOrder: 0,
+        },
+      });
+      return;
+    }
+
+    // Migrate legacy seeded name Manual → Annual
+    const manualDefault = await this.prisma.leaveType.findFirst({
+      where: { tenantId, isDefault: true, name: 'Manual' },
     });
+    if (!manualDefault) return;
+
+    const annualExists = await this.prisma.leaveType.findFirst({
+      where: { tenantId, name: 'Annual' },
+    });
+    if (!annualExists) {
+      await this.prisma.leaveType.update({
+        where: { id: manualDefault.id },
+        data: { name: 'Annual' },
+      });
+      return;
+    }
+
+    await this.prisma.$transaction([
+      this.prisma.leaveType.update({
+        where: { id: manualDefault.id },
+        data: { isDefault: false },
+      }),
+      this.prisma.leaveType.update({
+        where: { id: annualExists.id },
+        data: { isDefault: true, isActive: true },
+      }),
+    ]);
   }
 
   private toLeaveTypeDto(row: {
@@ -162,7 +192,7 @@ export class HrService {
     }
     if (existing.isDefault && dto.isActive === false) {
       throw new BadRequestException(
-        'Cannot deactivate the default Manual type.',
+        'Cannot deactivate the default Annual type.',
       );
     }
     try {
@@ -203,7 +233,7 @@ export class HrService {
       throw new NotFoundException('Leave type not found.');
     }
     if (existing.isDefault) {
-      throw new BadRequestException('Cannot delete the default Manual type.');
+      throw new BadRequestException('Cannot delete the default Annual type.');
     }
     const requestCount = await this.prisma.staffLeaveRequest.count({
       where: { leaveTypeId: id, tenantId: context.tenantId! },

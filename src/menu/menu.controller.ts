@@ -28,6 +28,7 @@ import {
 import { memoryStorage } from 'multer';
 import { MenuService } from './menu.service';
 import { MenuScanService } from './menu-scan.service';
+import { MenuPriceRulesService } from './menu-price-rules.service';
 import {
   CreateMenuItemDto,
   CreateModifierGroupDto,
@@ -47,6 +48,15 @@ import {
   ImportScannedMenuResponseDto,
   MenuScanPreviewResponseDto,
 } from './dto/menu-scan.dto';
+import {
+  CreateMenuPriceRuleDto,
+  UpdateMenuPriceRuleDto,
+} from './dto/price-rule.dto';
+import {
+  MenuPriceRuleListResponseDto,
+  MenuPriceRulePreviewResponseDto,
+  MenuPriceRuleResponseDto,
+} from './dto/price-rule-response.dto';
 
 @ApiTags('Menu admin')
 @ApiBearerAuth()
@@ -59,6 +69,7 @@ export class MenuAdminController {
   constructor(
     private readonly menu: MenuService,
     private readonly menuScan: MenuScanService,
+    private readonly priceRules: MenuPriceRulesService,
   ) {}
 
   @Get('menu-meta')
@@ -129,6 +140,60 @@ export class MenuAdminController {
     @Body() dto: UpdateDefaultVipPercentDto,
   ): Promise<VipPricingResponseDto> {
     return this.menu.updateDefaultVipPercent(String(request.user.id), dto);
+  }
+
+  @Get('menu/price-rules')
+  @ApiOkResponse({ type: MenuPriceRuleListResponseDto })
+  listPriceRules(@Request() request): Promise<MenuPriceRuleListResponseDto> {
+    return this.priceRules.list(String(request.user.id));
+  }
+
+  @Get('menu/price-rules/active-preview')
+  @ApiQuery({ name: 'at', required: false })
+  @ApiOkResponse({ type: MenuPriceRulePreviewResponseDto })
+  previewPriceRules(
+    @Request() request,
+    @Query('at') at?: string,
+  ): Promise<MenuPriceRulePreviewResponseDto> {
+    return this.priceRules.preview(String(request.user.id), at);
+  }
+
+  @Get('menu/price-rules/:id')
+  @ApiOkResponse({ type: MenuPriceRuleResponseDto })
+  getPriceRule(
+    @Request() request,
+    @Param('id', ParseUUIDPipe) id: string,
+  ): Promise<MenuPriceRuleResponseDto> {
+    return this.priceRules.getOne(String(request.user.id), id);
+  }
+
+  @Post('menu/price-rules')
+  @ApiOkResponse({ type: MenuPriceRuleResponseDto })
+  @HttpCode(HttpStatus.OK)
+  createPriceRule(
+    @Request() request,
+    @Body() dto: CreateMenuPriceRuleDto,
+  ): Promise<MenuPriceRuleResponseDto> {
+    return this.priceRules.create(String(request.user.id), dto);
+  }
+
+  @Patch('menu/price-rules/:id')
+  @ApiOkResponse({ type: MenuPriceRuleResponseDto })
+  updatePriceRule(
+    @Request() request,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: UpdateMenuPriceRuleDto,
+  ): Promise<MenuPriceRuleResponseDto> {
+    return this.priceRules.update(String(request.user.id), id, dto);
+  }
+
+  @Delete('menu/price-rules/:id')
+  @HttpCode(HttpStatus.OK)
+  endPriceRule(
+    @Request() request,
+    @Param('id', ParseUUIDPipe) id: string,
+  ): Promise<{ success: boolean }> {
+    return this.priceRules.end(String(request.user.id), id);
   }
 
   // Static paths must be registered BEFORE :id routes

@@ -71,8 +71,25 @@ async function seedRolesAndPlans() {
         where: {
           roleId_permissionId: { roleId: role.id, permissionId },
         },
-        update: {},
+        update: { allowed: true },
         create: { roleId: role.id, permissionId, allowed: true },
+      });
+    }
+
+    // Keep system role matrix exact: remove grants not listed for this role.
+    if (granted !== '*') {
+      const grantedIds = codes
+        .map((code) => permissionIdByCode.get(code))
+        .filter((id): id is number => typeof id === 'number');
+      const systemPermissionIds = PERMISSIONS.map(
+        (entry) => permissionIdByCode.get(entry.code),
+      ).filter((id): id is number => typeof id === 'number');
+      await prisma.rolePermission.deleteMany({
+        where: {
+          roleId: role.id,
+          permissionId: { in: systemPermissionIds },
+          NOT: { permissionId: { in: grantedIds } },
+        },
       });
     }
   }
@@ -150,6 +167,11 @@ async function seedInventoryUnits() {
     { code: 'can', name: 'Can', category: 'pack', sortOrder: 110 },
     { code: 'keg', name: 'Keg', category: 'pack', sortOrder: 120 },
     { code: 'crate', name: 'Crate', category: 'pack', sortOrder: 130 },
+    { code: 'pack6', name: 'Pack 6', category: 'pack', sortOrder: 140 },
+    { code: 'pack12', name: 'Pack 12', category: 'pack', sortOrder: 141 },
+    { code: 'crate12', name: 'Crate 12', category: 'pack', sortOrder: 142 },
+    { code: 'crate20', name: 'Crate 20', category: 'pack', sortOrder: 143 },
+    { code: 'crate24', name: 'Crate 24', category: 'pack', sortOrder: 144 },
   ];
 
   for (const unit of units) {

@@ -35,6 +35,8 @@ export type AppAction =
   | 'count'
   | 'waste'
   | 'catalog'
+  | 'view_cost'
+  | 'create_item'
   | 'purchase';
 
 /**

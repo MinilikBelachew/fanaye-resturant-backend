@@ -60,7 +60,12 @@ import {
   UpsertMaterialBalanceDto,
   WasteStockDto,
 } from './dto/inventory.dto';
-import { compatibleUnitCodes, roundQty, toBaseQty } from './units';
+import {
+  compatibleUnitCodes,
+  ensureSizedPackUnits,
+  roundQty,
+  toBaseQty,
+} from './units';
 
 function dec(n: number | string | Prisma.Decimal): Prisma.Decimal {
   return new Prisma.Decimal(n);
@@ -69,6 +74,50 @@ function dec(n: number | string | Prisma.Decimal): Prisma.Decimal {
 function num(d: Prisma.Decimal | number | null | undefined): number {
   if (d == null) return 0;
   return Number(d);
+}
+
+/** Resolve analytics window from preset range or custom from/to (YYYY-MM-DD / ISO). */
+function resolveAnalyticsWindow(query: {
+  range?: string;
+  from?: string;
+  to?: string;
+}): { range: string; from: Date; to: Date; days: number; now: Date } {
+  const now = new Date();
+  const hasCustom = Boolean(query.from || query.to);
+
+  if (hasCustom) {
+    let from = query.from ? new Date(query.from) : new Date(now);
+    let to = query.to ? new Date(query.to) : new Date(now);
+    if (Number.isNaN(from.getTime())) from = new Date(now);
+    if (Number.isNaN(to.getTime())) to = new Date(now);
+    if (from > to) {
+      const tmp = from;
+      from = to;
+      to = tmp;
+    }
+    from.setHours(0, 0, 0, 0);
+    to.setHours(23, 59, 59, 999);
+
+    // Cap at 92 days so daily arrays stay bounded.
+    const maxMs = 91 * 24 * 60 * 60 * 1000;
+    if (to.getTime() - from.getTime() > maxMs) {
+      from = new Date(to.getTime() - maxMs);
+      from.setHours(0, 0, 0, 0);
+    }
+
+    const days =
+      Math.floor((to.getTime() - from.getTime()) / (24 * 60 * 60 * 1000)) + 1;
+    return { range: 'custom', from, to, days: Math.max(1, days), now };
+  }
+
+  const range =
+    query.range === 'week' || query.range === 'month' ? query.range : 'today';
+  const days = range === 'week' ? 7 : range === 'month' ? 30 : 1;
+  const to = new Date(now);
+  to.setHours(23, 59, 59, 999);
+  const from = new Date(to.getTime() - (days - 1) * 24 * 60 * 60 * 1000);
+  from.setHours(0, 0, 0, 0);
+  return { range, from, to, days, now };
 }
 
 @Injectable()
@@ -114,6 +163,7 @@ export class InventoryService {
     if (!ctx.tenantId) {
       throw new ForbiddenException('No restaurant on this account.');
     }
+    await ensureSizedPackUnits(this.prisma);
     const units = await this.prisma.inventoryUnit.findMany({
       where: {
         status: 'ACTIVE',
@@ -139,6 +189,7 @@ export class InventoryService {
     if (!ctx.tenantId) {
       throw new ForbiddenException('No restaurant on this account.');
     }
+    await ensureSizedPackUnits(this.prisma);
     const codes = await compatibleUnitCodes(
       this.prisma,
       ctx.tenantId!,
@@ -2398,6 +2449,88 @@ export class InventoryService {
     return { data: this.toPurchaseHandoverDto(updated) };
   }
 
+  async cancelPurchaseHandover(userId: string, handoverId: string) {
+    const ctx = await this.requireInventoryAccess(userId, {
+      requireBranch: false,
+      action: ['purchase', 'manage'],
+      message: 'Cancelling a purchase requires purchase permission.',
+    });
+
+    const handover = await this.prisma.inventoryPurchaseHandover.findFirst({
+      where: { id: handoverId, tenantId: ctx.tenantId! },
+      include: { location: true },
+    });
+    if (!handover) {
+      throw new NotFoundException('Purchase handover not found.');
+    }
+    if (handover.status !== 'PENDING') {
+      throw new ConflictException(
+        `This handover has already been ${handover.status.toLowerCase()}.`,
+      );
+    }
+    if (
+      ctx.roleCode === 'PURCHASER' &&
+      handover.purchasedByMembershipId !== ctx.staffMembershipId
+    ) {
+      throw new ForbiddenException('You can only cancel your own purchases.');
+    }
+
+    const updated = await this.prisma.inventoryPurchaseHandover.update({
+      where: { id: handover.id },
+      data: {
+        status: 'CANCELLED',
+        rejectionReason: 'Cancelled by purchaser',
+        decidedByMembershipId: ctx.staffMembershipId ?? null,
+        decidedAt: new Date(),
+      },
+      include: {
+        location: {
+          select: {
+            id: true,
+            name: true,
+            code: true,
+            type: true,
+            branchId: true,
+            branch: { select: { id: true, name: true, displayCode: true } },
+          },
+        },
+        vendor: {
+          select: { id: true, name: true, type: true, phone: true },
+        },
+        purchasedBy: {
+          select: { id: true, employeeDisplayName: true },
+        },
+        decidedBy: {
+          select: { id: true, employeeDisplayName: true },
+        },
+        lines: {
+          include: {
+            ingredient: {
+              select: {
+                id: true,
+                name: true,
+                unit: true,
+                imageUrl: true,
+                itemKind: true,
+              },
+            },
+          },
+        },
+      },
+    });
+
+    this.emitInventoryEvent(
+      ctx.tenantId!,
+      updated.location.branchId ?? ctx.branchId,
+      OpsEventType.INVENTORY_PURCHASE_HANDOVER_REJECTED,
+      'Purchase cancelled',
+      `${ctx.displayName} cancelled a pending purchase`,
+      { handoverId: updated.id, locationId: updated.locationId },
+    );
+
+    return { data: this.toPurchaseHandoverDto(updated) };
+  }
+
   async waste(userId: string, dto: WasteStockDto) {
     const ctx = await this.requireInventoryAccess(userId, {
       action: 'waste',
@@ -3061,14 +3194,7 @@ export class InventoryService {
       action: 'read',
     });
 
-    const range =
-      query.range === 'week' || query.range === 'month' ? query.range : 'today';
-    const days = range === 'week' ? 7 : range === 'month' ? 30 : 1;
-    const now = new Date();
-    const to = new Date(now);
-    to.setHours(23, 59, 59, 999);
-    const from = new Date(to.getTime() - (days - 1) * 24 * 60 * 60 * 1000);
-    from.setHours(0, 0, 0, 0);
+    const { range, from, to, days, now } = resolveAnalyticsWindow(query);
 
     // Restaurant/branch-scoped managers see their own branch store; central roles see all branch stores.
     let locationIds: string[];
@@ -3196,6 +3322,9 @@ export class InventoryService {
             unit: true,
             unitCost: true,
             parLevel: true,
+            itemKind: true,
+            categoryId: true,
+            category: { select: { id: true, name: true } },
           },
           orderBy: { name: 'asc' },
         }),
@@ -3228,6 +3357,9 @@ export class InventoryService {
       name: string;
       unit: string;
       unitCost: number;
+      itemKind: string;
+      categoryId: string | null;
+      categoryName: string | null;
       parLevel: number;
       onHandQty: number;
       incomingQty: number;
@@ -3246,6 +3378,11 @@ export class InventoryService {
       name: string,
       unit: string,
       unitCost: number,
+      meta?: {
+        itemKind?: string | null;
+        categoryId?: string | null;
+        categoryName?: string | null;
+      },
     ): ItemAgg => {
       let agg = itemMap.get(id);
       if (!agg) {
@@ -3254,6 +3391,9 @@ export class InventoryService {
           name,
           unit,
           unitCost,
+          itemKind: meta?.itemKind ?? 'RAW',
+          categoryId: meta?.categoryId ?? null,
+          categoryName: meta?.categoryName ?? null,
           parLevel: 0,
           onHandQty: 0,
           incomingQty: 0,
@@ -3267,6 +3407,11 @@ export class InventoryService {
           usedBy: new Map(),
         };
         itemMap.set(id, agg);
+      } else if (meta) {
+        if (meta.itemKind) agg.itemKind = meta.itemKind;
+        if (meta.categoryId !== undefined) agg.categoryId = meta.categoryId;
+        if (meta.categoryName !== undefined)
+          agg.categoryName = meta.categoryName;
       }
       return agg;
     };
@@ -3283,6 +3428,11 @@ export class InventoryService {
         ingredient.name,
         ingredient.unit,
         num(ingredient.unitCost),
+        {
+          itemKind: ingredient.itemKind,
+          categoryId: ingredient.categoryId,
+          categoryName: ingredient.category?.name ?? null,
+        },
       );
       agg.parLevel = num(ingredient.parLevel);
       agg.change24h = change24hByIngredient.get(ingredient.id) ?? 0;
@@ -3444,6 +3594,9 @@ export class InventoryService {
             ingredientId: a.ingredientId,
             name: a.name,
             unit: a.unit,
+            itemKind: a.itemKind,
+            categoryId: a.categoryId,
+            categoryName: a.categoryName,
             onHandQty: round3(a.onHandQty),
             incomingQty: round3(a.incomingQty),
             usedQty: round3(a.usedQty),
@@ -3493,14 +3646,7 @@ export class InventoryService {
       'Only owners or central store managers can view central analytics.',
     );
 
-    const range =
-      query.range === 'week' || query.range === 'month' ? query.range : 'today';
-    const days = range === 'week' ? 7 : range === 'month' ? 30 : 1;
-    const now = new Date();
-    const to = new Date(now);
-    to.setHours(23, 59, 59, 999);
-    const from = new Date(to.getTime() - (days - 1) * 24 * 60 * 60 * 1000);
-    from.setHours(0, 0, 0, 0);
+    const { range, from, to, days, now } = resolveAnalyticsWindow(query);
 
     const main = await this.findMainWarehouse(ctx.tenantId!);
     if (!main) {
@@ -7232,12 +7378,16 @@ export class InventoryService {
 
   async listMaterials(userId: string, query: MaterialListQueryDto = {}) {
     const ctx = await this.requireMaterialAccess(userId, 'read');
+    if (!ctx.branchId) {
+      throw new BadRequestException('Select a branch to view materials.');
+    }
     const page = Math.max(1, Number(query.page) || 1);
     const limit = Math.min(200, Math.max(1, Number(query.limit) || 50));
     const status = (query.status || 'ACTIVE').trim().toUpperCase();
 
     const where: Prisma.InventoryMaterialWhereInput = {
       tenantId: ctx.tenantId!,
+      branchId: ctx.branchId,
       status,
       ...(query.category ? { category: query.category } : {}),
       ...(query.isReusable === 'true'
@@ -7307,18 +7457,20 @@ export class InventoryService {
 
   async createMaterial(userId: string, dto: CreateMaterialDto) {
     const ctx = await this.requireInventoryAccess(userId, {
-      requireBranch: false,
+      requireBranch: true,
       action: 'manage',
     });
     const name = dto.name.trim();
     const code = await this.resolveMaterialCode(
       ctx.tenantId!,
+      ctx.branchId!,
       dto.code?.trim() || name,
     );
 
     const clash = await this.prisma.inventoryMaterial.findFirst({
       where: {
         tenantId: ctx.tenantId!,
+        branchId: ctx.branchId!,
         OR: [{ code }, { name: { equals: name, mode: 'insensitive' } }],
       },
     });
@@ -7331,6 +7483,7 @@ export class InventoryService {
     const created = await this.prisma.inventoryMaterial.create({
       data: {
         tenantId: ctx.tenantId!,
+        branchId: ctx.branchId!,
         name,
         amharicName: dto.amharicName?.trim() || null,
         code,
@@ -7358,11 +7511,11 @@ export class InventoryService {
 
   async updateMaterial(userId: string, id: string, dto: UpdateMaterialDto) {
     const ctx = await this.requireInventoryAccess(userId, {
-      requireBranch: false,
+      requireBranch: true,
       action: 'manage',
     });
     const existing = await this.prisma.inventoryMaterial.findFirst({
-      where: { id, tenantId: ctx.tenantId! },
+      where: { id, tenantId: ctx.tenantId!, branchId: ctx.branchId! },
     });
     if (!existing) throw new NotFoundException('Material not found.');
 
@@ -7371,6 +7524,7 @@ export class InventoryService {
       const clash = await this.prisma.inventoryMaterial.findFirst({
         where: {
           tenantId: ctx.tenantId!,
+          branchId: ctx.branchId!,
           name: { equals: nextName, mode: 'insensitive' },
           NOT: { id },
         },
@@ -7384,7 +7538,12 @@ export class InventoryService {
 
     let code: string | undefined;
     if (dto.code?.trim() && dto.code.trim().toUpperCase() !== existing.code) {
-      code = await this.resolveMaterialCode(ctx.tenantId!, dto.code.trim(), id);
+      code = await this.resolveMaterialCode(
+        ctx.tenantId!,
+        ctx.branchId!,
+        dto.code.trim(),
+        id,
+      );
     }
 
     const updated = await this.prisma.inventoryMaterial.update({
@@ -7414,11 +7573,11 @@ export class InventoryService {
 
   async deleteMaterial(userId: string, id: string) {
     const ctx = await this.requireInventoryAccess(userId, {
-      requireBranch: false,
+      requireBranch: true,
       action: 'manage',
     });
     const existing = await this.prisma.inventoryMaterial.findFirst({
-      where: { id, tenantId: ctx.tenantId! },
+      where: { id, tenantId: ctx.tenantId!, branchId: ctx.branchId! },
     });
     if (!existing) throw new NotFoundException('Material not found.');
 
@@ -7451,7 +7610,11 @@ export class InventoryService {
       action: 'manage',
     });
     const material = await this.prisma.inventoryMaterial.findFirst({
-      where: { id: dto.materialId, tenantId: ctx.tenantId! },
+      where: {
+        id: dto.materialId,
+        tenantId: ctx.tenantId!,
+        branchId: ctx.branchId!,
+      },
     });
     if (!material) throw new NotFoundException('Material not found.');
 
@@ -7469,11 +7632,17 @@ export class InventoryService {
         locationId,
         materialId: dto.materialId,
         onHandQty: dec(dto.onHandQty ?? 0),
+        issuedQty: dec(dto.issuedQty ?? 0),
+        lostQty: dec(dto.lostQty ?? 0),
       },
       update: {
         ...(dto.onHandQty !== undefined
           ? { onHandQty: dec(dto.onHandQty) }
           : {}),
+        ...(dto.issuedQty !== undefined
+          ? { issuedQty: dec(dto.issuedQty) }
+          : {}),
+        ...(dto.lostQty !== undefined ? { lostQty: dec(dto.lostQty) } : {}),
       },
     });
 
@@ -7492,6 +7661,7 @@ export class InventoryService {
 
   private async resolveMaterialCode(
     tenantId: string,
+    branchId: string,
     raw: string,
     ignoreId?: string,
   ): Promise<string> {
@@ -7504,11 +7674,12 @@ export class InventoryService {
         .slice(0, 50) || 'MATERIAL';
     let code = base;
     let n = 2;
-    // Ensure uniqueness within the tenant.
+    // Ensure uniqueness within the tenant + branch.
     for (;;) {
       const found = await this.prisma.inventoryMaterial.findFirst({
         where: {
           tenantId,
+          branchId,
           code,
           ...(ignoreId ? { NOT: { id: ignoreId } } : {}),
         },
@@ -7524,6 +7695,7 @@ export class InventoryService {
     m: {
       id: string;
       tenantId: string;
+      branchId: string;
       name: string;
       amharicName: string | null;
       code: string;
@@ -7542,6 +7714,7 @@ export class InventoryService {
     return {
       id: m.id,
       tenantId: m.tenantId,
+      branchId: m.branchId,
       name: m.name,
       amharicName: m.amharicName,
       code: m.code,

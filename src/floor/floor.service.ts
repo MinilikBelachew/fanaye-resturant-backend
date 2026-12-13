@@ -13,11 +13,23 @@ import { IdentityContextService } from '../identity/identity-context.service';
 import { AuthContextDto } from '../identity/dto/auth-context.dto';
 import {
   businessDateUtc,
-  calendarDayCode,
+  businessDayCode,
+  businessYmd,
   calendarMinutes,
   calendarYmd,
   DEFAULT_BRANCH_TIMEZONE,
+  type WeekdayCode,
 } from '../common/business-date';
+import {
+  actorMayManageFloor,
+  loadFloorGrants,
+} from '../common/floor-grants';
+import {
+  loadBranchFloorSettings,
+  resolveWaiterFloorAccess,
+  type BranchFloorSettings,
+  type WaiterFloorMode,
+} from '../common/waiter-floor-access';
 import { StartTableSessionDto } from './dto/start-table-session.dto';
 import {
   CloseTableSessionDto,
@@ -54,6 +66,16 @@ const START_COMMAND = 'table_session.start';
 const CLOSE_COMMAND = 'table_session.close';
 const CALL_PICKUP_LOCATION = 'CALL_PICKUP';
 
+type BranchBusinessDay = {
+  now: Date;
+  timeZone: string;
+  cutoffHour: number;
+  dayCode: WeekdayCode;
+  ymd: string;
+  businessDate: Date;
+  waiterFloorMode: WaiterFloorMode;
+};
+
 @Injectable()
 export class FloorService {
   constructor(
@@ -75,30 +97,22 @@ export class FloorService {
     if (context.roleCode !== 'WAITER') {
       throw new ForbiddenException('Waiter tables are for waiters only.');
     }
-    const branch = context.branchId
-      ? await this.prisma.branch.findUnique({
-          where: { id: context.branchId },
-          select: { timezone: true },
-        })
-      : null;
-    const timeZone = branch?.timezone || DEFAULT_BRANCH_TIMEZONE;
+    const day = await this.resolveBranchBusinessDay(context.branchId);
 
-    const floor = await this.loadFloor(context, timeZone);
+    const floor = await this.loadFloor(context, day.timeZone, day);
     const shiftDefinitionId = await this.resolveActiveShiftDefinitionId(
       context,
-      timeZone,
+      day,
     );
 
-    // Per-table coverage for the active shift and current day of week.
+    // Per-table coverage for the active shift and current business day of week.
     const coverageByTable = new Map<string, string>();
     if (shiftDefinitionId && context.branchId) {
-      const todayCode = calendarDayCode(new Date(), timeZone);
-
       const rows = await this.prisma.diningTableShiftCoverage.findMany({
         where: {
           branchId: context.branchId,
           shiftDefinitionId,
-          dayCode: todayCode,
+          dayCode: day.dayCode,
         },
         select: { diningTableId: true, waiterMembershipId: true },
       });
@@ -199,7 +213,8 @@ export class FloorService {
     }
 
     const now = new Date();
-    const businessDate = businessDateUtc(now);
+    const day = await this.resolveBranchBusinessDay(context.branchId, now);
+    const businessDate = day.businessDate;
 
     try {
       const created = await this.prisma.$transaction(async (tx) => {
@@ -636,7 +651,7 @@ export class FloorService {
       context.branchId!,
       tableSessionId,
     );
-    this.assertCanManageSession(context, session);
+    await this.assertCanManageSession(context, session);
     if (session.version !== dto.expectedVersion) {
       throw new ConflictException({
         status: 409,
@@ -692,7 +707,7 @@ export class FloorService {
       context.branchId!,
       tableSessionId,
     );
-    this.assertCanManageSession(context, session);
+    await this.assertCanManageSession(context, session);
     if (session.version !== dto.expectedVersion) {
       throw new ConflictException({
         status: 409,
@@ -1030,23 +1045,26 @@ export class FloorService {
     });
     if (definitions.length === 0) return null;
 
-    const now = new Date();
-    const minutes = calendarMinutes(now, timeZone);
+    const day = await this.resolveBranchBusinessDay(branchId);
     let shiftDefinitionId: string | null = null;
-    for (const definition of definitions) {
-      const start =
-        definition.startLocalTime.getUTCHours() * 60 +
-        definition.startLocalTime.getUTCMinutes();
-      const end =
-        definition.endLocalTime.getUTCHours() * 60 +
-        definition.endLocalTime.getUTCMinutes();
-      const inWindow =
-        start <= end
-          ? minutes >= start && minutes < end
-          : minutes >= start || minutes < end;
-      if (inWindow) {
-        shiftDefinitionId = definition.id;
-        break;
+    // Roster mirrors coverage across shifts — do not flip by clock window.
+    if (day.waiterFloorMode !== 'ROSTER') {
+      const minutes = calendarMinutes(day.now, timeZone || day.timeZone);
+      for (const definition of definitions) {
+        const start =
+          definition.startLocalTime.getUTCHours() * 60 +
+          definition.startLocalTime.getUTCMinutes();
+        const end =
+          definition.endLocalTime.getUTCHours() * 60 +
+          definition.endLocalTime.getUTCMinutes();
+        const inWindow =
+          start <= end
+            ? minutes >= start && minutes < end
+            : minutes >= start || minutes < end;
+        if (inWindow) {
+          shiftDefinitionId = definition.id;
+          break;
+        }
       }
     }
     if (!shiftDefinitionId) shiftDefinitionId = definitions[0]?.id ?? null;
@@ -1057,7 +1075,7 @@ export class FloorService {
         diningTableId_shiftDefinitionId_dayCode: {
           diningTableId: tableId,
           shiftDefinitionId,
-          dayCode: calendarDayCode(now, timeZone),
+          dayCode: day.dayCode,
         },
       },
       select: { waiterMembershipId: true },
@@ -1100,18 +1118,25 @@ export class FloorService {
     }
   }
 
-  private assertCanManageSession(
+  private async assertCanManageSession(
     context: AuthContextDto,
     session: { primaryWaiterMembershipId: string },
   ) {
     const isOwner =
       session.primaryWaiterMembershipId === context.staffMembershipId;
     const isFloorManager = this.casl.can(context, 'manage', 'Floor');
-    if (!isOwner && !isFloorManager) {
-      throw new ForbiddenException(
-        'Only the table owner or a manager can move or reassign this table.',
+    if (isOwner || isFloorManager) return;
+    if (context.roleCode === 'SUPERVISOR' && context.tenantId && context.branchId) {
+      const grants = await loadFloorGrants(
+        this.prisma,
+        context.tenantId,
+        context.branchId,
       );
+      if (actorMayManageFloor(context.roleCode, grants)) return;
     }
+    throw new ForbiddenException(
+      'Only the table owner or a manager can move or reassign this table.',
+    );
   }
 
   private async requireSessionActor(userId: string): Promise<AuthContextDto> {
@@ -1119,18 +1144,30 @@ export class FloorService {
     if (this.casl.can(context, 'manage', 'Floor')) {
       return context;
     }
+    if (context.roleCode === 'SUPERVISOR') {
+      const grants = await loadFloorGrants(
+        this.prisma,
+        context.tenantId!,
+        context.branchId!,
+      );
+      if (!actorMayManageFloor(context.roleCode, grants)) {
+        throw new ForbiddenException({
+          status: 403,
+          code: 'FLOOR_GRANT_REQUIRED',
+          message:
+            'Supervisor floor manage is off. Ask a manager to enable it.',
+        });
+      }
+      return context;
+    }
     if (context.roleCode !== 'WAITER' && context.roleCode !== 'DISPATCHER') {
       throw new ForbiddenException('Only a waiter or manager can do this.');
     }
-    if (!context.staffMembershipId || !context.shiftSessionId) {
-      throw new ForbiddenException({
-        status: 403,
-        code: 'SHIFT_REQUIRED',
-        message: 'You must clock in before moving or reassigning a table.',
-        errors: { shift: 'SHIFT_REQUIRED' },
-      });
-    }
-    return context;
+    const { context: withSession } = await resolveWaiterFloorAccess(
+      this.prisma,
+      context,
+    );
+    return withSession;
   }
 
   async listDispatcherBoard(
@@ -1278,11 +1315,12 @@ export class FloorService {
     const customerName = dto.customerName.trim();
     const customerPhone = dto.customerPhone?.trim() || null;
 
+    const day = await this.resolveBranchBusinessDay(context.branchId);
     const created = await this.prisma.outsideOrder.create({
       data: {
         tenantId: context.tenantId!,
         branchId: context.branchId!,
-        businessDate: businessDateUtc(new Date()),
+        businessDate: day.businessDate,
         source: 'DISPATCHER',
         destinationType: 'OTHER',
         destinationName: customerName,
@@ -1309,10 +1347,11 @@ export class FloorService {
 
   private async autoClosePastDayTables(
     branchId: string,
-    timeZone: string,
+    day?: BranchBusinessDay,
   ): Promise<void> {
-    const now = new Date();
-    const todayDate = businessDateUtc(now, timeZone);
+    const resolved = day ?? (await this.resolveBranchBusinessDay(branchId));
+    const now = resolved.now;
+    const todayDate = resolved.businessDate;
     const staleSessions = await this.prisma.tableSession.findMany({
       where: {
         branchId,
@@ -1389,11 +1428,13 @@ export class FloorService {
   private async loadFloor(
     context: AuthContextDto,
     branchTimeZone?: string,
+    dayHint?: BranchBusinessDay,
   ): Promise<FloorTablesResponseDto> {
-    const timeZone =
-      branchTimeZone ?? (await this.getBranchTimeZone(context.branchId));
+    const day =
+      dayHint ?? (await this.resolveBranchBusinessDay(context.branchId));
+    void branchTimeZone;
     if (context.branchId) {
-      await this.autoClosePastDayTables(context.branchId, timeZone);
+      await this.autoClosePastDayTables(context.branchId, day);
     }
 
     const locations = await this.prisma.tableLocation.findMany({
@@ -1431,17 +1472,15 @@ export class FloorService {
 
     const shiftDefinitionId = await this.resolveActiveShiftDefinitionId(
       context,
-      timeZone,
+      day,
     );
     const coverageByTable = new Map<string, { id: string; name: string }>();
     if (shiftDefinitionId && context.branchId) {
-      const todayCode = calendarDayCode(new Date(), timeZone);
-
       const rows = await this.prisma.diningTableShiftCoverage.findMany({
         where: {
           branchId: context.branchId,
           shiftDefinitionId,
-          dayCode: todayCode,
+          dayCode: day.dayCode,
         },
         include: { waiter: true },
       });
@@ -1505,20 +1544,18 @@ export class FloorService {
     context: AuthContextDto,
     tableId: string,
   ): Promise<boolean> {
-    const timeZone = await this.getBranchTimeZone(context.branchId);
+    const day = await this.resolveBranchBusinessDay(context.branchId);
     const shiftDefinitionId = await this.resolveActiveShiftDefinitionId(
       context,
-      timeZone,
+      day,
     );
     if (shiftDefinitionId) {
-      const todayCode = calendarDayCode(new Date(), timeZone);
-
       const coverage = await this.prisma.diningTableShiftCoverage.findUnique({
         where: {
           diningTableId_shiftDefinitionId_dayCode: {
             diningTableId: tableId,
             shiftDefinitionId,
-            dayCode: todayCode,
+            dayCode: day.dayCode,
           },
         },
       });
@@ -1531,15 +1568,40 @@ export class FloorService {
 
   private async resolveActiveShiftDefinitionId(
     context: AuthContextDto,
-    timeZone = DEFAULT_BRANCH_TIMEZONE,
+    dayOrTimeZone: BranchBusinessDay | string = DEFAULT_BRANCH_TIMEZONE,
   ): Promise<string | null> {
+    const day =
+      typeof dayOrTimeZone === 'string'
+        ? await this.resolveBranchBusinessDay(context.branchId)
+        : dayOrTimeZone;
+    const timeZone = day.timeZone;
+
     const definitions = await this.prisma.shiftDefinition.findMany({
       where: { branchId: context.branchId!, status: 'ACTIVE' },
       orderBy: { startLocalTime: 'asc' },
     });
     if (definitions.length === 0) return null;
 
-    const now = new Date();
+    // Roster: coverage is day-based and mirrored across shifts. Prefer today's
+    // day plan, else the first active definition — never flip mid-day by window.
+    if (day.waiterFloorMode === 'ROSTER') {
+      if (context.staffMembershipId) {
+        const dayPlan = await this.prisma.staffDayShift.findFirst({
+          where: {
+            staffMembershipId: context.staffMembershipId,
+            dayCode: day.dayCode,
+          },
+          select: { shiftDefinitionId: true },
+          orderBy: { shiftDefinitionId: 'asc' },
+        });
+        if (dayPlan?.shiftDefinitionId) {
+          return dayPlan.shiftDefinitionId;
+        }
+      }
+      return definitions[0]?.id ?? null;
+    }
+
+    const now = day.now;
     const minutes = calendarMinutes(now, timeZone);
     const inWindowShiftIds = new Set<string>();
     for (const definition of definitions) {
@@ -1559,8 +1621,8 @@ export class FloorService {
     }
     const firstWindowShiftId = inWindowShiftIds.values().next().value ?? null;
 
-    // Only honor the waiter's open ShiftSession if it is from today and its
-    // shift window is currently active (ignore stale yesterday/ended sessions).
+    // Only honor the waiter's open ShiftSession if it is from today's business
+    // day and its shift window is currently active (ignore stale/ended sessions).
     if (context.shiftSessionId) {
       const session = await this.prisma.shiftSession.findFirst({
         where: { id: context.shiftSessionId, branchId: context.branchId! },
@@ -1569,7 +1631,7 @@ export class FloorService {
       const sessionShiftId = session?.assignment?.shiftDefinitionId ?? null;
       const isTodaySession =
         session?.businessDate != null &&
-        calendarYmd(session.businessDate, 'UTC') === calendarYmd(now, timeZone);
+        calendarYmd(session.businessDate, 'UTC') === day.ymd;
       if (
         isTodaySession &&
         sessionShiftId &&
@@ -1580,11 +1642,10 @@ export class FloorService {
     }
 
     if (context.staffMembershipId) {
-      const todayCode = calendarDayCode(now, timeZone);
       const dayPlans = await this.prisma.staffDayShift.findMany({
         where: {
           staffMembershipId: context.staffMembershipId,
-          dayCode: todayCode,
+          dayCode: day.dayCode,
         },
         select: { shiftDefinitionId: true },
       });
@@ -1600,6 +1661,27 @@ export class FloorService {
     }
 
     return firstWindowShiftId ?? definitions[0]?.id ?? null;
+  }
+
+  /** Branch timezone + cutoff → one business day for coverage / sessions. */
+  private async resolveBranchBusinessDay(
+    branchId: string | null | undefined,
+    now = new Date(),
+  ): Promise<BranchBusinessDay> {
+    const floor: BranchFloorSettings | null = branchId
+      ? await loadBranchFloorSettings(this.prisma, branchId)
+      : null;
+    const timeZone = floor?.timezone || DEFAULT_BRANCH_TIMEZONE;
+    const cutoffHour = floor?.businessDayCutoffHour ?? 0;
+    return {
+      now,
+      timeZone,
+      cutoffHour,
+      dayCode: businessDayCode(now, timeZone, cutoffHour),
+      ymd: businessYmd(now, timeZone, cutoffHour),
+      businessDate: businessDateUtc(now, timeZone, cutoffHour),
+      waiterFloorMode: floor?.waiterFloorMode ?? 'SHIFT',
+    };
   }
 
   private async requireBranch(userId: string): Promise<AuthContextDto> {
@@ -1622,15 +1704,11 @@ export class FloorService {
       'Table',
       'Only a waiter can take a table.',
     );
-    if (!context.staffMembershipId || !context.shiftSessionId) {
-      throw new ForbiddenException({
-        status: 403,
-        code: 'SHIFT_REQUIRED',
-        message: 'You must clock in to an active shift before taking orders.',
-        errors: { shift: 'SHIFT_REQUIRED' },
-      });
-    }
-    return context;
+    const { context: withSession } = await resolveWaiterFloorAccess(
+      this.prisma,
+      context,
+    );
+    return withSession;
   }
 
   private async requireDispatcherOnShift(
@@ -1640,16 +1718,11 @@ export class FloorService {
     if (context.roleCode !== 'DISPATCHER') {
       throw new ForbiddenException('Call pickup board is for dispatchers.');
     }
-    if (!context.staffMembershipId || !context.shiftSessionId) {
-      throw new ForbiddenException({
-        status: 403,
-        code: 'SHIFT_REQUIRED',
-        message:
-          'You must clock in to an active shift before using the call pickup board.',
-        errors: { shift: 'SHIFT_REQUIRED' },
-      });
-    }
-    return context;
+    const { context: withSession } = await resolveWaiterFloorAccess(
+      this.prisma,
+      context,
+    );
+    return withSession;
   }
 
   private requireIdempotencyKey(key?: string): string {

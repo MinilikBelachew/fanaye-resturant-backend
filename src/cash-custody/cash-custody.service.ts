@@ -19,6 +19,10 @@ import {
   localDayRange,
 } from '../common/business-date';
 import { AuthContextDto } from '../identity/dto/auth-context.dto';
+import {
+  resolveStationDirectOrderShift,
+  resolveWaiterFloorAccess,
+} from '../common/waiter-floor-access';
 import { OpsEventType } from '../realtime/ops-events';
 import { OpsNotifyService } from '../realtime/ops-notify.service';
 import {
@@ -786,22 +790,31 @@ export class CashCustodyService {
       if (!station?.directOrderEnabled) {
         throw new ForbiddenException('Cash pouch is not enabled for this station.');
       }
-    } else {
-      this.casl.assertCan(
+      const withSession = await resolveStationDirectOrderShift(
+        this.prisma,
         context,
-        'read',
-        'CashPouch',
-        'Cash pouch is for waiters.',
+        { directOrderEnabled: true, require: true },
       );
+      if (!withSession.staffMembershipId || !withSession.shiftSessionId) {
+        throw new ForbiddenException({
+          status: 403,
+          code: 'SHIFT_REQUIRED',
+          errors: { shift: 'SHIFT_REQUIRED' },
+        });
+      }
+      return withSession;
     }
-    if (!context.staffMembershipId || !context.shiftSessionId) {
-      throw new ForbiddenException({
-        status: 403,
-        code: 'SHIFT_REQUIRED',
-        errors: { shift: 'SHIFT_REQUIRED' },
-      });
-    }
-    return context;
+    this.casl.assertCan(
+      context,
+      'read',
+      'CashPouch',
+      'Cash pouch is for waiters.',
+    );
+    const { context: withSession } = await resolveWaiterFloorAccess(
+      this.prisma,
+      context,
+    );
+    return withSession;
   }
 
   private async requireCashier(userId: string): Promise<AuthContextDto> {

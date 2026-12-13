@@ -478,7 +478,11 @@ export class OutsideOrdersService {
 
     const materialIds = dto.lines.map((l) => l.materialId);
     const materials = await this.prisma.inventoryMaterial.findMany({
-      where: { id: { in: materialIds }, tenantId: ctx.tenantId! },
+      where: {
+        id: { in: materialIds },
+        tenantId: ctx.tenantId!,
+        branchId: ctx.branchId!,
+      },
     });
     const materialMap = new Map(materials.map((m) => [m.id, m]));
 

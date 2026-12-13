@@ -1,14 +1,16 @@
 const ADDIS = 'Africa/Addis_Ababa';
 export const DEFAULT_BRANCH_TIMEZONE = ADDIS;
 
+export type WeekdayCode = 'Mon' | 'Tue' | 'Wed' | 'Thu' | 'Fri' | 'Sat' | 'Sun';
+
 export function calendarDayCode(
   now = new Date(),
   timeZone = ADDIS,
-): 'Mon' | 'Tue' | 'Wed' | 'Thu' | 'Fri' | 'Sat' | 'Sun' {
+): WeekdayCode {
   return new Intl.DateTimeFormat('en-US', {
     timeZone,
     weekday: 'short',
-  }).format(now) as any;
+  }).format(now) as WeekdayCode;
 }
 
 export function calendarYmd(now = new Date(), timeZone = ADDIS): string {
@@ -33,9 +35,47 @@ export function calendarMinutes(now = new Date(), timeZone = ADDIS): number {
   return hour * 60 + minute;
 }
 
-/** Date-only value for Prisma `@db.Date` (UTC midnight of the calendar day). */
-export function businessDateUtc(now = new Date(), timeZone = ADDIS): Date {
-  return new Date(`${calendarYmd(now, timeZone)}T00:00:00.000Z`);
+/**
+ * Instant used for "which business day is it?" when the day rolls at
+ * `cutoffHour` local time (0 = midnight, 6 = keep late night on previous day).
+ */
+export function businessClock(
+  now = new Date(),
+  timeZone = ADDIS,
+  cutoffHour = 0,
+): Date {
+  const hour = Math.max(0, Math.min(23, Math.floor(cutoffHour || 0)));
+  if (hour <= 0) return now;
+  const minutes = calendarMinutes(now, timeZone);
+  if (minutes >= hour * 60) return now;
+  return new Date(now.getTime() - hour * 60 * 60 * 1000);
+}
+
+export function businessYmd(
+  now = new Date(),
+  timeZone = ADDIS,
+  cutoffHour = 0,
+): string {
+  return calendarYmd(businessClock(now, timeZone, cutoffHour), timeZone);
+}
+
+export function businessDayCode(
+  now = new Date(),
+  timeZone = ADDIS,
+  cutoffHour = 0,
+): WeekdayCode {
+  return calendarDayCode(businessClock(now, timeZone, cutoffHour), timeZone);
+}
+
+/** Date-only value for Prisma `@db.Date` (UTC midnight of the business day). */
+export function businessDateUtc(
+  now = new Date(),
+  timeZone = ADDIS,
+  cutoffHour = 0,
+): Date {
+  return new Date(
+    `${businessYmd(now, timeZone, cutoffHour)}T00:00:00.000Z`,
+  );
 }
 
 export function addCalendarDays(ymd: string, days: number): string {

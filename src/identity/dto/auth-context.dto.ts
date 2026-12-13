@@ -116,6 +116,16 @@ export class AuthContextDto {
   @Expose()
   shiftSessionId: string | null;
 
+  /** SHIFT = clock-in required. ROSTER = no clock-in; quiet session + daily tables. */
+  @ApiProperty({ enum: ['SHIFT', 'ROSTER'], default: 'SHIFT' })
+  @Expose()
+  waiterFloorMode: 'SHIFT' | 'ROSTER';
+
+  /** Local hour (0–23) when business day rolls. 0 = midnight. */
+  @ApiProperty({ example: 0 })
+  @Expose()
+  businessDayCutoffHour: number;
+
   @ApiProperty({ type: [String] })
   @Expose()
   permissions: string[];

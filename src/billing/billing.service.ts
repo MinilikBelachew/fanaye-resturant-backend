@@ -17,6 +17,7 @@ import { PrismaService } from '../database/prisma.service';
 import { IdentityContextService } from '../identity/identity-context.service';
 import { AuthContextDto } from '../identity/dto/auth-context.dto';
 import { businessDateUtc } from '../common/business-date';
+import { resolveWaiterFloorAccess } from '../common/waiter-floor-access';
 import { OpsEventType } from '../realtime/ops-events';
 import { OpsNotifyService } from '../realtime/ops-notify.service';
 import { BankVerifyService } from '../bank-verify/bank-verify.service';
@@ -4211,6 +4212,9 @@ export class BillingService {
     if (!SHIFT_OWNER_ROLES.includes(context.roleCode) && !isDirectStation) {
       throw new ForbiddenException('Only the waiter can request the bill.');
     }
+    if (SHIFT_OWNER_ROLES.includes(context.roleCode)) {
+      return (await resolveWaiterFloorAccess(this.prisma, context)).context;
+    }
     if (!context.staffMembershipId || !context.shiftSessionId) {
       throw new ForbiddenException({
         status: 403,
@@ -4258,6 +4262,9 @@ export class BillingService {
         'Payment',
         'Only the waiter can collect payment.',
       );
+    }
+    if (SHIFT_OWNER_ROLES.includes(context.roleCode)) {
+      return (await resolveWaiterFloorAccess(this.prisma, context)).context;
     }
     if (!context.staffMembershipId || !context.shiftSessionId) {
       throw new ForbiddenException({

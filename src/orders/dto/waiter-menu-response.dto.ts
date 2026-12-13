@@ -97,6 +97,18 @@ export class WaiterMenuItemDto {
   @Expose()
   price: string;
 
+  @ApiPropertyOptional({
+    description: 'Menu base price before timed adjustment (null if unchanged)',
+  })
+  @Expose()
+  basePrice?: string | null;
+
+  @ApiPropertyOptional({
+    description: 'Active timed price rule name when applied',
+  })
+  @Expose()
+  priceRuleName?: string | null;
+
   @ApiProperty()
   @Expose()
   currencyCode: string;

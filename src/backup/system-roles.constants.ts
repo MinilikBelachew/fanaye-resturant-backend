@@ -11,7 +11,8 @@ export type SystemRoleCode =
   | 'CHEF'
   | 'BUTCHER'
   | 'FNB_MANAGER'
-  | 'PURCHASER';
+  | 'PURCHASER'
+  | 'SUPERVISOR';
 
 export const SYSTEM_ROLES: Array<{ id: number; code: SystemRoleCode; name: string }> = [
   { id: 1, code: 'OWNER_ADMIN', name: 'Owner' },
@@ -27,6 +28,7 @@ export const SYSTEM_ROLES: Array<{ id: number; code: SystemRoleCode; name: strin
   { id: 11, code: 'BUTCHER', name: 'Butcher' },
   { id: 12, code: 'FNB_MANAGER', name: 'F&B Manager' },
   { id: 13, code: 'PURCHASER', name: 'Purchaser' },
+  { id: 14, code: 'SUPERVISOR', name: 'Supervisor' },
 ];
 
 export const SYSTEM_PERMISSIONS: Array<{ code: string; domain: string }> = [
@@ -84,6 +86,10 @@ export const SYSTEM_PERMISSIONS: Array<{ code: string; domain: string }> = [
   { code: 'inventory.count', domain: 'INVENTORY' },
   { code: 'inventory.waste', domain: 'INVENTORY' },
   { code: 'inventory.catalog', domain: 'INVENTORY' },
+  /** See unit cost / stock value / ETB in inventory UI. Default off for storekeepers. */
+  { code: 'inventory.view_cost', domain: 'INVENTORY' },
+  /** Create/add inventory ingredients & catalog items. */
+  { code: 'inventory.item.create', domain: 'INVENTORY' },
   { code: 'inventory.purchase.submit', domain: 'INVENTORY' },
   { code: 'inventory.receive_purchase', domain: 'INVENTORY' },
   { code: 'inventory.transfer.send', domain: 'INVENTORY' },
@@ -160,6 +166,8 @@ export const SYSTEM_ROLE_PERMISSIONS: Record<SystemRoleCode, string[] | '*'> = {
     'inventory.count',
     'inventory.waste',
     'inventory.catalog',
+    'inventory.view_cost',
+    'inventory.item.create',
     'inventory.purchase.submit',
     'inventory.receive_purchase',
     'inventory.transfer.receive',
@@ -274,6 +282,8 @@ export const SYSTEM_ROLE_PERMISSIONS: Record<SystemRoleCode, string[] | '*'> = {
     'inventory.view',
     'inventory.manage',
     'inventory.catalog',
+    // no inventory.view_cost — qty-only by default
+    // no inventory.item.create — cannot add items by default
     'inventory.purchase.submit',
     'inventory.receive_purchase',
     'inventory.transfer.send',
@@ -318,12 +328,30 @@ export const SYSTEM_ROLE_PERMISSIONS: Record<SystemRoleCode, string[] | '*'> = {
     'inventory.count',
     'inventory.waste',
     'inventory.catalog',
+    // inventory.view_cost off by default — manager can grant via Role access
+    'inventory.item.create',
     'inventory.material.read',
   ],
   PURCHASER: [
     'inventory.view',
     'inventory.catalog',
+    'inventory.view_cost',
+    'inventory.item.create',
     'inventory.purchase.submit',
+  ],
+  /**
+   * Lean floor role defaults (live telemetry, floor view, waiters).
+   * Extra assign/reassign still gated by branch manager grants in APIs/nav.
+   */
+  SUPERVISOR: [
+    'table.view_all',
+    'table.view_assigned',
+    'table.reassign',
+    'floor.manage',
+    'report.view',
+    'dashboard.manage',
+    'waiter_performance.manage',
+    'shift.manage',
   ],
 };
 
