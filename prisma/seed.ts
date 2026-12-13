@@ -206,7 +206,10 @@ async function main() {
   const userMap = new Map<string, string>();
 
   for (const person of STAFF) {
-    const passwordPlain = person.platformAdmin ? 'demo123' : person.pin;
+    // Strong platform password (not the staff PIN). Override with PLATFORM_ADMIN_PASSWORD.
+    const passwordPlain = person.platformAdmin
+      ? process.env.PLATFORM_ADMIN_PASSWORD || 'Rst0rch#Ops!2026mK'
+      : person.pin;
     const passwordHash = await bcrypt.hash(passwordPlain, 10);
 
     let dbUser = await prisma.appUser.findFirst({
@@ -276,7 +279,9 @@ async function main() {
       },
     });
   }
-  console.log('Platform super-admin role granted (selam@fanaye.et / demo123).');
+  console.log(
+    'Platform super-admin role granted (ops.admin@restorch.com / PLATFORM_ADMIN_PASSWORD or seed default).',
+  );
 
   await prisma.tenant.upsert({
     where: { id: TENANT_ID },

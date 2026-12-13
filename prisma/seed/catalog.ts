@@ -389,9 +389,9 @@ export const STAFF: Array<{
 }> = [
     {
       id: '55555555-5555-4555-8555-555555555551',
-      email: 'selam@fanaye.et',
+      email: 'ops.admin@restorch.com',
       phone: '+251911000001',
-      displayName: 'Selam Bekele',
+      displayName: 'Restorch Ops Admin',
       pin: '0000',
       platformAdmin: true,
     },
