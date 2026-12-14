@@ -277,6 +277,14 @@ export const ROLE_PERMISSIONS: Record<RestaurantRoleCode, string[] | '*'> = {
     'station.report_cannot_prepare',
     'inventory.material.issue',
     'inventory.material.approve',
+    'bill.request',
+    'bill.generate',
+    'payment.collect_cash',
+    'payment.verify_transfer',
+    'payment.settle',
+    'cash_drop.initiate',
+    'cash_drop.read',
+    'cash_pouch.read',
   ],
   // Main warehouse operator (tenant-level main store).
   // No view_cost / item.create by default — qty ops only; grant later if needed.
@@ -331,6 +339,7 @@ export const ROLE_PERMISSIONS: Record<RestaurantRoleCode, string[] | '*'> = {
     'inventory.catalog',
     'inventory.view_cost',
     'inventory.item.create',
+    'inventory.produce',
     'inventory.material.read',
   ],
   PURCHASER: [
@@ -466,6 +475,15 @@ export const STAFF: Array<{
       displayName: 'Helen Tadesse',
       pin: '2107',
       restaurantRole: 'DISPATCHER',
+      branchKey: 'bole',
+    },
+    {
+      id: '55555555-5555-4555-8555-555555555568',
+      email: 'fnb.bole@mamas.et',
+      phone: '+251911000018',
+      displayName: 'Selam F&B',
+      pin: '2110',
+      restaurantRole: 'FNB_MANAGER',
       branchKey: 'bole',
     },
     // Piassa

@@ -1031,7 +1031,7 @@ CREATE TABLE public.order_items (
     outside_order_id uuid,
     CONSTRAINT ck_order_items__price CHECK ((unit_price_snapshot >= (0)::numeric)),
     CONSTRAINT ck_order_items__quantity CHECK ((quantity > 0)),
-    CONSTRAINT ck_order_items__state CHECK (((state)::text = ANY ((ARRAY['CONFIRMED'::character varying, 'QUEUED'::character varying, 'ACKNOWLEDGED'::character varying, 'IN_PREPARATION'::character varying, 'READY'::character varying, 'SERVED'::character varying, 'CANCELLATION_REQUESTED'::character varying, 'CANCELLED'::character varying, 'CHANGE_REQUESTED'::character varying, 'BLOCKED'::character varying, 'REJECTED_BY_STATION'::character varying])::text[])))
+    CONSTRAINT ck_order_items__state CHECK (((state)::text = ANY ((ARRAY['CONFIRMED'::character varying, 'WAITING_BUTCHER'::character varying, 'QUEUED'::character varying, 'ACKNOWLEDGED'::character varying, 'IN_PREPARATION'::character varying, 'READY'::character varying, 'SERVED'::character varying, 'CANCELLATION_REQUESTED'::character varying, 'CANCELLED'::character varying, 'CHANGE_REQUESTED'::character varying, 'BLOCKED'::character varying, 'REJECTED_BY_STATION'::character varying, 'CANNOT_PREPARE'::character varying])::text[])))
 );
 
 CREATE TABLE public.order_material_issue_lines (

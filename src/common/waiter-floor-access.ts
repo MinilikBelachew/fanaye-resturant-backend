@@ -174,9 +174,12 @@ export async function resolveWaiterFloorAccess(
 }
 
 /**
- * Station Counter POS: when the branch is ROSTER and this station takes
- * its own orders, open/reuse a quiet daily session (same as waiters).
- * SHIFT mode still requires an explicit clock-in when `require` is true.
+ * Station Spot Orders (direct counter): always open/reuse a quiet daily
+ * session for the operator — ROSTER and SHIFT alike.
+ *
+ * Waiters on SHIFT still clock in via resolveWaiterFloorAccess; this path
+ * only covers station direct orders + station cash pouch when enabled.
+ * `require` is kept for call-site compatibility; membership is still needed.
  */
 export async function resolveStationDirectOrderShift(
   prisma: FloorDb,
@@ -191,26 +194,22 @@ export async function resolveStationDirectOrderShift(
     throw new ForbiddenException('No restaurant branch on this account.');
   }
 
-  const floor = await loadBranchFloorSettings(prisma, context.branchId);
-  if (floor.waiterFloorMode === 'ROSTER') {
-    const shiftSessionId = await ensureRosterShiftSession(
-      prisma,
-      context,
-      floor,
-      now,
-    );
-    return { ...context, shiftSessionId };
-  }
-
-  if (opts.require && (!context.staffMembershipId || !context.shiftSessionId)) {
+  if (opts.require && !context.staffMembershipId) {
     throw new ForbiddenException({
       status: 403,
       code: 'SHIFT_REQUIRED',
       message:
-        'You must clock in to an active shift before taking direct orders.',
+        'No restaurant membership for station spot orders.',
       errors: { shift: 'SHIFT_REQUIRED' },
     });
   }
 
-  return context;
+  const floor = await loadBranchFloorSettings(prisma, context.branchId);
+  const shiftSessionId = await ensureRosterShiftSession(
+    prisma,
+    context,
+    floor,
+    now,
+  );
+  return { ...context, shiftSessionId };
 }

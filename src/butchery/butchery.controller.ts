@@ -38,6 +38,7 @@ export class ButcheryController {
       butcheryEnabled?: boolean;
       butcheryCategoryId?: string | null;
       prepStyles?: string[];
+      approveOnlyMembershipIds?: string[];
     },
   ) {
     return this.service.updateSettings(String(req.user.id), body);
@@ -127,6 +128,32 @@ export class ButcheryController {
     },
   ) {
     return this.service.createKitchenOrder(String(req.user.id), body);
+  }
+
+  @Get('table-meat-jobs')
+  listTableMeatJobs(@Request() req) {
+    return this.service.listTableMeatJobs(String(req.user.id));
+  }
+
+  @Post('table-meat-jobs/:orderItemId/ready')
+  markMeatReady(
+    @Request() req,
+    @Param('orderItemId', ParseUUIDPipe) orderItemId: string,
+  ) {
+    return this.service.markMeatReady(String(req.user.id), orderItemId);
+  }
+
+  @Post('table-meat-jobs/:orderItemId/cant-fulfill')
+  markMeatCantFulfill(
+    @Request() req,
+    @Param('orderItemId', ParseUUIDPipe) orderItemId: string,
+    @Body() body?: { reason?: string },
+  ) {
+    return this.service.markMeatCantFulfill(
+      String(req.user.id),
+      orderItemId,
+      body?.reason,
+    );
   }
 
   @Get('unclaimed-orders')

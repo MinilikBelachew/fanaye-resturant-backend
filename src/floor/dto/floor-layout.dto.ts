@@ -1,11 +1,15 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
+  ArrayMinSize,
+  IsArray,
   IsBoolean,
   IsInt,
   IsOptional,
   IsString,
   IsUUID,
+  Max,
   MaxLength,
   Min,
   ValidateIf,
@@ -144,4 +148,58 @@ export class UpdateDiningTableDto {
   @IsOptional()
   @IsBoolean()
   isVip?: boolean;
+}
+
+export class BulkCreateDiningTablesDto {
+  @ApiProperty()
+  @IsUUID()
+  locationId: string;
+
+  @ApiProperty({
+    example: 1,
+    description: 'First number in the range (inclusive)',
+  })
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(9999)
+  startNumber: number;
+
+  @ApiProperty({
+    example: 50,
+    description: 'How many tables to create',
+  })
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(200)
+  count: number;
+
+  @ApiPropertyOptional({
+    example: 'B',
+    description: 'Optional prefix before the number (e.g. B → B1, B2)',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(20)
+  prefix?: string;
+
+  @ApiPropertyOptional({
+    description: 'Apply VIP to every table in this batch',
+  })
+  @IsOptional()
+  @IsBoolean()
+  isVip?: boolean;
+}
+
+export class BulkDeleteDiningTablesDto {
+  @ApiProperty({
+    type: [String],
+    description: 'Dining table IDs to delete',
+  })
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(200)
+  @IsUUID('4', { each: true })
+  tableIds: string[];
 }

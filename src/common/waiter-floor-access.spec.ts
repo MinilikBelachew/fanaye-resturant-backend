@@ -1,6 +1,7 @@
 import {
   asWaiterFloorMode,
   ensureRosterShiftSession,
+  resolveStationDirectOrderShift,
 } from './waiter-floor-access';
 
 describe('waiter floor access', () => {
@@ -81,5 +82,41 @@ describe('waiter floor access', () => {
     });
     expect(prisma.shiftSession.create).toHaveBeenCalled();
     expect(id).toBe('sess-new');
+  });
+
+  it('should opens quiet session for Spot Orders in SHIFT mode', async () => {
+    const prisma = {
+      branch: {
+        findUnique: jest.fn().mockResolvedValue({
+          timezone: 'Africa/Addis_Ababa',
+        }),
+      },
+      branchSettings: {
+        findUnique: jest.fn().mockResolvedValue({
+          waiterFloorMode: 'SHIFT',
+          businessDayCutoffHour: 6,
+        }),
+      },
+      shiftSession: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        update: jest.fn(),
+        create: jest.fn().mockResolvedValue({ id: 'sess-quiet' }),
+      },
+    };
+
+    const result = await resolveStationDirectOrderShift(
+      prisma as any,
+      {
+        tenantId: 't1',
+        branchId: 'b1',
+        staffMembershipId: 'm1',
+        shiftSessionId: null,
+      } as any,
+      { directOrderEnabled: true, require: true },
+      new Date('2026-12-12T07:00:00.000Z'),
+    );
+
+    expect(result.shiftSessionId).toBe('sess-quiet');
+    expect(prisma.shiftSession.create).toHaveBeenCalled();
   });
 });

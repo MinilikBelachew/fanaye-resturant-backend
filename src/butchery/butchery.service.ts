@@ -99,33 +99,166 @@ export class ButcheryService {
       : DEFAULT_BUTCHERY_PREP_STYLES;
   }
 
+  private async getApproveOnlyMembershipIds(
+    tenantId: string,
+    branchId: string,
+  ): Promise<string[]> {
+    const row = await this.prisma.tenantEntitlement.findFirst({
+      where: {
+        tenantId,
+        entitlementKey: 'BUTCHERY_APPROVE_ONLY_BY_BRANCH',
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+    const map = (row?.valueJson as Record<string, string[]> | null) ?? {};
+    const list = map[branchId];
+    return Array.isArray(list) ? list.filter(Boolean) : [];
+  }
+
+  private async listButcheryStaff(tenantId: string, branchId: string) {
+    // Butcher role only — same branch on the role row, or tenant-wide (null branch).
+    const rows = await this.prisma.staffRoleAssignment.findMany({
+      where: {
+        tenantId,
+        status: 'ACTIVE',
+        role: { code: 'BUTCHER' },
+        membership: { status: 'ACTIVE' },
+        OR: [{ branchId }, { branchId: null }],
+      },
+      select: {
+        staffMembershipId: true,
+        membership: {
+          select: {
+            employeeDisplayName: true,
+            user: { select: { email: true } },
+          },
+        },
+      },
+      orderBy: { grantedAt: 'desc' },
+    });
+    const seen = new Set<string>();
+    const out: Array<{
+      membershipId: string;
+      name: string;
+      email?: string | null;
+    }> = [];
+    for (const row of rows) {
+      if (seen.has(row.staffMembershipId)) continue;
+      seen.add(row.staffMembershipId);
+      out.push({
+        membershipId: row.staffMembershipId,
+        name: row.membership.employeeDisplayName,
+        email: row.membership.user?.email ?? null,
+      });
+    }
+    out.sort((a, b) => a.name.localeCompare(b.name));
+    return out;
+  }
+
+  private async assertCanSellButchery(ctx: AuthContextDto) {
+    this.assertCanOperateButchery(ctx);
+    // Managers / owners always sell + approve
+    if (['MANAGER', 'OWNER_ADMIN'].includes(ctx.roleCode)) return;
+    const approveOnly = await this.getApproveOnlyMembershipIds(
+      ctx.tenantId!,
+      ctx.branchId!,
+    );
+    if (
+      ctx.staffMembershipId &&
+      approveOnly.includes(ctx.staffMembershipId)
+    ) {
+      throw new ForbiddenException(
+        'This butcher is set to Approve only — cannot record sales or send kitchen orders. Change this in Owner Settings → Butchery.',
+      );
+    }
+  }
+
+  private async upsertBranchEntitlementMap(
+    tenantId: string,
+    userId: string,
+    entitlementKey: string,
+    branchId: string,
+    value: Prisma.InputJsonValue | null,
+  ) {
+    const existingRow = await this.prisma.tenantEntitlement.findFirst({
+      where: { tenantId, entitlementKey },
+      orderBy: { createdAt: 'desc' },
+    });
+    const prevMap =
+      (existingRow?.valueJson as Record<
+        string,
+        Prisma.InputJsonValue | null
+      > | null) ?? {};
+    const nextMap = {
+      ...prevMap,
+      [branchId]: value,
+    } as Prisma.InputJsonObject;
+    if (existingRow) {
+      await this.prisma.tenantEntitlement.update({
+        where: { id: existingRow.id },
+        data: { valueJson: nextMap, changedByUserId: userId },
+      });
+    } else {
+      await this.prisma.tenantEntitlement.create({
+        data: {
+          tenantId,
+          entitlementKey,
+          valueJson: nextMap,
+          effectiveFrom: new Date(),
+          changedByUserId: userId,
+        },
+      });
+    }
+  }
+
   async getSettings(userId: string, branchId?: string) {
     const ctx = await this.requireContext(userId);
     const targetBranchId = branchId || ctx.branchId!;
-    const [settings, butcheryCategoryId, prepStyles, categories] =
-      await Promise.all([
-        this.prisma.branchSettings.findUnique({
-          where: { branchId: targetBranchId },
-          select: { butcheryEnabled: true },
-        }),
-        this.getButcheryCategoryId(ctx.tenantId!, targetBranchId),
-        this.getButcheryPrepStyles(ctx.tenantId!, targetBranchId),
-        this.prisma.menuCategory.findMany({
-          where: {
-            tenantId: ctx.tenantId!,
-            status: 'ACTIVE',
-            menu: { branchId: targetBranchId },
-          },
-          select: { id: true, name: true },
-          orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
-        }),
-      ]);
+    const [
+      settings,
+      butcheryCategoryId,
+      prepStyles,
+      categories,
+      approveOnlyMembershipIds,
+      butchers,
+    ] = await Promise.all([
+      this.prisma.branchSettings.findUnique({
+        where: { branchId: targetBranchId },
+        select: { butcheryEnabled: true },
+      }),
+      this.getButcheryCategoryId(ctx.tenantId!, targetBranchId),
+      this.getButcheryPrepStyles(ctx.tenantId!, targetBranchId),
+      this.prisma.menuCategory.findMany({
+        where: {
+          tenantId: ctx.tenantId!,
+          status: 'ACTIVE',
+          menu: { branchId: targetBranchId },
+        },
+        select: { id: true, name: true },
+        orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
+      }),
+      this.getApproveOnlyMembershipIds(ctx.tenantId!, targetBranchId),
+      this.listButcheryStaff(ctx.tenantId!, targetBranchId),
+    ]);
+
+    const isManagerOrOwner = ['MANAGER', 'OWNER_ADMIN', 'FNB_MANAGER'].includes(
+      ctx.roleCode,
+    );
+    const isApproveOnly =
+      Boolean(ctx.staffMembershipId) &&
+      approveOnlyMembershipIds.includes(ctx.staffMembershipId!);
+    const canSell = isManagerOrOwner || !isApproveOnly;
+
     return {
       branchId: targetBranchId,
       butcheryEnabled: settings?.butcheryEnabled ?? false,
       butcheryCategoryId,
       prepStyles,
       categories,
+      approveOnlyMembershipIds,
+      butchers,
+      canSell,
+      isApproveOnly: !isManagerOrOwner && isApproveOnly,
     };
   }
 
@@ -136,6 +269,7 @@ export class ButcheryService {
       butcheryEnabled?: boolean;
       butcheryCategoryId?: string | null;
       prepStyles?: string[];
+      approveOnlyMembershipIds?: string[];
     },
   ) {
     const ctx = await this.requireContext(userId);
@@ -177,35 +311,13 @@ export class ButcheryService {
     }
 
     if (dto.butcheryCategoryId !== undefined) {
-      const existingRow = await this.prisma.tenantEntitlement.findFirst({
-        where: {
-          tenantId: ctx.tenantId!,
-          entitlementKey: 'BUTCHERY_CATEGORY_BY_BRANCH',
-        },
-        orderBy: { createdAt: 'desc' },
-      });
-      const prevMap =
-        (existingRow?.valueJson as Record<string, string | null> | null) ?? {};
-      const nextMap = {
-        ...prevMap,
-        [targetBranchId]: dto.butcheryCategoryId || null,
-      };
-      if (existingRow) {
-        await this.prisma.tenantEntitlement.update({
-          where: { id: existingRow.id },
-          data: { valueJson: nextMap, changedByUserId: userId },
-        });
-      } else {
-        await this.prisma.tenantEntitlement.create({
-          data: {
-            tenantId: ctx.tenantId!,
-            entitlementKey: 'BUTCHERY_CATEGORY_BY_BRANCH',
-            valueJson: nextMap,
-            effectiveFrom: new Date(),
-            changedByUserId: userId,
-          },
-        });
-      }
+      await this.upsertBranchEntitlementMap(
+        ctx.tenantId!,
+        userId,
+        'BUTCHERY_CATEGORY_BY_BRANCH',
+        targetBranchId,
+        dto.butcheryCategoryId || null,
+      );
     }
 
     if (dto.prepStyles !== undefined) {
@@ -216,48 +328,52 @@ export class ButcheryService {
             .filter((s) => s.length > 0),
         ),
       );
-      const existingRow = await this.prisma.tenantEntitlement.findFirst({
-        where: {
-          tenantId: ctx.tenantId!,
-          entitlementKey: 'BUTCHERY_PREP_STYLES_BY_BRANCH',
-        },
-        orderBy: { createdAt: 'desc' },
-      });
-      const prevMap =
-        (existingRow?.valueJson as Record<string, string[]> | null) ?? {};
-      const nextMap = {
-        ...prevMap,
-        [targetBranchId]:
-          cleaned.length > 0 ? cleaned : DEFAULT_BUTCHERY_PREP_STYLES,
-      };
-      if (existingRow) {
-        await this.prisma.tenantEntitlement.update({
-          where: { id: existingRow.id },
-          data: { valueJson: nextMap, changedByUserId: userId },
-        });
-      } else {
-        await this.prisma.tenantEntitlement.create({
-          data: {
-            tenantId: ctx.tenantId!,
-            entitlementKey: 'BUTCHERY_PREP_STYLES_BY_BRANCH',
-            valueJson: nextMap,
-            effectiveFrom: new Date(),
-            changedByUserId: userId,
-          },
-        });
-      }
+      await this.upsertBranchEntitlementMap(
+        ctx.tenantId!,
+        userId,
+        'BUTCHERY_PREP_STYLES_BY_BRANCH',
+        targetBranchId,
+        cleaned.length > 0 ? cleaned : DEFAULT_BUTCHERY_PREP_STYLES,
+      );
     }
 
-    const [butcheryCategoryId, prepStyles] = await Promise.all([
-      this.getButcheryCategoryId(ctx.tenantId!, targetBranchId),
-      this.getButcheryPrepStyles(ctx.tenantId!, targetBranchId),
-    ]);
+    if (dto.approveOnlyMembershipIds !== undefined) {
+      const butcherStaff = await this.listButcheryStaff(
+        ctx.tenantId!,
+        targetBranchId,
+      );
+      const allowed = new Set(butcherStaff.map((b) => b.membershipId));
+      const cleaned = Array.from(
+        new Set(
+          dto.approveOnlyMembershipIds
+            .map((id) => String(id).trim())
+            .filter((id) => allowed.has(id)),
+        ),
+      );
+      await this.upsertBranchEntitlementMap(
+        ctx.tenantId!,
+        userId,
+        'BUTCHERY_APPROVE_ONLY_BY_BRANCH',
+        targetBranchId,
+        cleaned,
+      );
+    }
+
+    const [butcheryCategoryId, prepStyles, approveOnlyMembershipIds, butchers] =
+      await Promise.all([
+        this.getButcheryCategoryId(ctx.tenantId!, targetBranchId),
+        this.getButcheryPrepStyles(ctx.tenantId!, targetBranchId),
+        this.getApproveOnlyMembershipIds(ctx.tenantId!, targetBranchId),
+        this.listButcheryStaff(ctx.tenantId!, targetBranchId),
+      ]);
 
     return {
       branchId: targetBranchId,
       butcheryEnabled,
       butcheryCategoryId,
       prepStyles,
+      approveOnlyMembershipIds,
+      butchers,
     };
   }
 
@@ -376,7 +492,7 @@ export class ButcheryService {
   ) {
     const ctx = await this.requireContext(userId);
     await this.assertButcheryEnabled(ctx.branchId!);
-    this.assertCanOperateButchery(ctx);
+    await this.assertCanSellButchery(ctx);
 
     const weight = Number(dto.weightKg);
     if (!Number.isFinite(weight) || weight <= 0) {
@@ -553,7 +669,7 @@ export class ButcheryService {
   ) {
     const ctx = await this.requireContext(userId);
     await this.assertButcheryEnabled(ctx.branchId!);
-    this.assertCanOperateButchery(ctx);
+    await this.assertCanSellButchery(ctx);
 
     const rawLines =
       Array.isArray(dto.items) && dto.items.length > 0
@@ -863,6 +979,183 @@ export class ButcheryService {
         page,
         limit,
         totalPages: Math.max(1, Math.ceil(total / limit)),
+      },
+    };
+  }
+
+  async listTableMeatJobs(userId: string) {
+    const ctx = await this.requireContext(userId);
+    await this.assertButcheryEnabled(ctx.branchId!);
+    this.assertCanOperateButchery(ctx);
+
+    const tz = await this.getBranchTimezone(ctx.branchId!);
+    const today = businessDateUtc(new Date(), tz);
+
+    const items = await this.prisma.orderItem.findMany({
+      where: {
+        tenantId: ctx.tenantId!,
+        branchId: ctx.branchId!,
+        businessDate: today,
+        state: 'WAITING_BUTCHER',
+        cancelledAt: null,
+        tableSessionId: { not: null },
+      },
+      include: {
+        tableSession: {
+          include: {
+            table: {
+              select: { displayName: true, displayNumber: true },
+            },
+          },
+        },
+        order: {
+          include: {
+            createdBy: { select: { employeeDisplayName: true } },
+          },
+        },
+      },
+      orderBy: { confirmedAt: 'asc' },
+      take: 100,
+    });
+
+    return {
+      data: items.map((item) => ({
+        orderItemId: item.id,
+        orderId: item.orderId,
+        itemName: item.itemNameSnapshot,
+        quantity: item.quantity,
+        specialInstruction: item.specialInstruction,
+        confirmedAt: item.confirmedAt,
+        version: item.version,
+        tableDisplayName:
+          item.tableSession?.table.displayNumber
+            ? `Table ${item.tableSession.table.displayNumber}`
+            : item.tableSession?.table.displayName ?? 'Table',
+        waiterName: item.order.createdBy?.employeeDisplayName ?? 'Waiter',
+        stationName: item.stationNameSnapshot,
+      })),
+    };
+  }
+
+  async markMeatReady(userId: string, orderItemId: string) {
+    const ctx = await this.requireContext(userId);
+    await this.assertButcheryEnabled(ctx.branchId!);
+    this.assertCanOperateButchery(ctx);
+
+    const item = await this.prisma.orderItem.findFirst({
+      where: {
+        id: orderItemId,
+        tenantId: ctx.tenantId!,
+        branchId: ctx.branchId!,
+      },
+      include: {
+        tableSession: {
+          include: { table: { select: { displayName: true, displayNumber: true } } },
+        },
+      },
+    });
+    if (!item) throw new NotFoundException('Meat job not found.');
+    if (item.state !== 'WAITING_BUTCHER') {
+      throw new ConflictException(`Item is already ${item.state}.`);
+    }
+
+    const now = new Date();
+    const updated = await this.prisma.orderItem.update({
+      where: { id: item.id },
+      data: {
+        state: 'QUEUED',
+        queuedAt: now,
+        version: { increment: 1 },
+      },
+    });
+
+    const tableLabel =
+      item.tableSession?.table.displayNumber
+        ? `Table ${item.tableSession.table.displayNumber}`
+        : item.tableSession?.table.displayName ?? 'Table';
+
+    this.opsNotify.broadcast({
+      type: OpsEventType.TICKET_QUEUED,
+      tenantId: ctx.tenantId!,
+      branchId: ctx.branchId!,
+      severity: 'INFO',
+      title: `Meat ready · ${tableLabel}`,
+      body: `${item.itemNameSnapshot} released to kitchen by ${ctx.displayName || 'Butcher'}.`,
+      relatedEntityType: 'OrderItem',
+      relatedEntityId: item.id,
+      payload: { orderItemId: item.id, state: 'QUEUED' },
+    });
+
+    return {
+      data: {
+        orderItemId: updated.id,
+        state: updated.state,
+        queuedAt: updated.queuedAt,
+      },
+    };
+  }
+
+  async markMeatCantFulfill(
+    userId: string,
+    orderItemId: string,
+    reason?: string,
+  ) {
+    const ctx = await this.requireContext(userId);
+    await this.assertButcheryEnabled(ctx.branchId!);
+    this.assertCanOperateButchery(ctx);
+
+    const item = await this.prisma.orderItem.findFirst({
+      where: {
+        id: orderItemId,
+        tenantId: ctx.tenantId!,
+        branchId: ctx.branchId!,
+      },
+      include: {
+        tableSession: {
+          include: { table: { select: { displayName: true, displayNumber: true } } },
+        },
+      },
+    });
+    if (!item) throw new NotFoundException('Meat job not found.');
+    if (item.state !== 'WAITING_BUTCHER') {
+      throw new ConflictException(`Item is already ${item.state}.`);
+    }
+
+    const note = reason?.trim() || 'Butcher cannot fulfill';
+    const now = new Date();
+    const updated = await this.prisma.orderItem.update({
+      where: { id: item.id },
+      data: {
+        state: 'CANCELLED',
+        cancelledAt: now,
+        cancelledByMembershipId: ctx.staffMembershipId!,
+        cancellationReason: note,
+        version: { increment: 1 },
+      },
+    });
+
+    const tableLabel =
+      item.tableSession?.table.displayNumber
+        ? `Table ${item.tableSession.table.displayNumber}`
+        : item.tableSession?.table.displayName ?? 'Table';
+
+    this.opsNotify.broadcast({
+      type: OpsEventType.TICKET_QUEUED,
+      tenantId: ctx.tenantId!,
+      branchId: ctx.branchId!,
+      severity: 'ATTENTION',
+      title: `Meat unavailable · ${tableLabel}`,
+      body: `${item.itemNameSnapshot}: ${note}`,
+      relatedEntityType: 'OrderItem',
+      relatedEntityId: item.id,
+      payload: { orderItemId: item.id, state: 'CANCELLED' },
+    });
+
+    return {
+      data: {
+        orderItemId: updated.id,
+        state: updated.state,
+        cancellationReason: updated.cancellationReason,
       },
     };
   }
@@ -1180,7 +1473,7 @@ export class ButcheryService {
       branchId: ctx.branchId!,
       severity: 'ATTENTION',
       title: 'Butchery Cash Handover Pending',
-      body: `${created.handedOverBy?.employeeDisplayName || 'Butcher'} handed over ETB ${amount.toFixed(2)} for manager confirmation.`,
+      body: `${created.handedOverBy?.employeeDisplayName || 'Butcher'} handed over ETB ${amount.toFixed(2)} for cashier confirmation.`,
       relatedEntityType: 'ButcheryCashHandover',
       relatedEntityId: created.id,
       payload: { handoverId: created.id, amount },
@@ -1192,9 +1485,9 @@ export class ButcheryService {
   async confirmCashHandover(userId: string, handoverId: string) {
     const ctx = await this.requireContext(userId);
     await this.assertButcheryEnabled(ctx.branchId!);
-    if (!['OWNER_ADMIN', 'MANAGER'].includes(ctx.roleCode)) {
+    if (!['OWNER_ADMIN', 'MANAGER', 'CASHIER'].includes(ctx.roleCode)) {
       throw new ForbiddenException(
-        'Only Owner or Branch Manager can confirm butchery cash handovers.',
+        'Only Cashier, Manager, or Owner can confirm butchery cash handovers.',
       );
     }
 

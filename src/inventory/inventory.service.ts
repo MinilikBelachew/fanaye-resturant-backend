@@ -219,12 +219,12 @@ export class InventoryService {
   async createCustomUnit(userId: string, dto: CreateCustomUnitDto) {
     const ctx = await this.requireInventoryAccess(userId, {
       requireBranch: false,
-      action: 'create',
+      action: ['catalog', 'manage'],
       message: 'Not allowed to manage units.',
     });
-    this.assertCentralInventoryRole(
+    this.assertUnitCatalogRole(
       ctx,
-      'Only owners or store managers can manage units.',
+      'Only owners, managers, F&B, or store managers can manage units.',
     );
     const code = dto.code.trim().toLowerCase();
     const globalClash = await this.prisma.inventoryUnit.findFirst({
@@ -260,12 +260,12 @@ export class InventoryService {
   async updateCustomUnit(userId: string, id: string, dto: UpdateCustomUnitDto) {
     const ctx = await this.requireInventoryAccess(userId, {
       requireBranch: false,
-      action: 'update',
+      action: ['catalog', 'manage'],
       message: 'Not allowed to manage units.',
     });
-    this.assertCentralInventoryRole(
+    this.assertUnitCatalogRole(
       ctx,
-      'Only owners or store managers can manage units.',
+      'Only owners, managers, F&B, or store managers can manage units.',
     );
     const unit = await this.prisma.inventoryUnit.findFirst({
       where: { id, tenantId: ctx.tenantId! },
@@ -290,12 +290,12 @@ export class InventoryService {
   async deleteCustomUnit(userId: string, id: string) {
     const ctx = await this.requireInventoryAccess(userId, {
       requireBranch: false,
-      action: 'update',
+      action: ['catalog', 'manage'],
       message: 'Not allowed to manage units.',
     });
-    this.assertCentralInventoryRole(
+    this.assertUnitCatalogRole(
       ctx,
-      'Only owners or store managers can manage units.',
+      'Only owners, managers, F&B, or store managers can manage units.',
     );
     const unit = await this.prisma.inventoryUnit.findFirst({
       where: { id, tenantId: ctx.tenantId! },
@@ -337,12 +337,12 @@ export class InventoryService {
   async createUnitConversion(userId: string, dto: CreateUnitConversionDto) {
     const ctx = await this.requireInventoryAccess(userId, {
       requireBranch: false,
-      action: 'create',
+      action: ['catalog', 'manage'],
       message: 'Not allowed to manage unit conversions.',
     });
-    this.assertCentralInventoryRole(
+    this.assertUnitCatalogRole(
       ctx,
-      'Only owners or store managers can manage unit conversions.',
+      'Only owners, managers, F&B, or store managers can manage unit conversions.',
     );
     const fromUnit = dto.fromUnit.trim();
     const toUnit = dto.toUnit.trim();
@@ -382,12 +382,12 @@ export class InventoryService {
   ) {
     const ctx = await this.requireInventoryAccess(userId, {
       requireBranch: false,
-      action: 'update',
+      action: ['catalog', 'manage'],
       message: 'Not allowed to manage unit conversions.',
     });
-    this.assertCentralInventoryRole(
+    this.assertUnitCatalogRole(
       ctx,
-      'Only owners or store managers can manage unit conversions.',
+      'Only owners, managers, F&B, or store managers can manage unit conversions.',
     );
     const existing = await this.prisma.inventoryUnitConversion.findFirst({
       where: { id, tenantId: ctx.tenantId! },
@@ -406,12 +406,12 @@ export class InventoryService {
   async deleteUnitConversion(userId: string, id: string) {
     const ctx = await this.requireInventoryAccess(userId, {
       requireBranch: false,
-      action: 'update',
+      action: ['catalog', 'manage'],
       message: 'Not allowed to manage unit conversions.',
     });
-    this.assertCentralInventoryRole(
+    this.assertUnitCatalogRole(
       ctx,
-      'Only owners or store managers can manage unit conversions.',
+      'Only owners, managers, F&B, or store managers can manage unit conversions.',
     );
     const existing = await this.prisma.inventoryUnitConversion.findFirst({
       where: { id, tenantId: ctx.tenantId! },
@@ -6252,6 +6252,25 @@ export class InventoryService {
     message: string,
   ): void {
     if (!this.isCentralInventoryRole(ctx.roleCode)) {
+      throw new ForbiddenException(message);
+    }
+  }
+
+  /** Units & conversions: owner, storekeeper, branch manager, F&B. */
+  private isUnitCatalogRole(roleCode?: string | null): boolean {
+    return (
+      roleCode === 'OWNER_ADMIN' ||
+      roleCode === 'STORE_MANAGER' ||
+      roleCode === 'MANAGER' ||
+      roleCode === 'FNB_MANAGER'
+    );
+  }
+
+  private assertUnitCatalogRole(
+    ctx: AuthContextDto,
+    message: string,
+  ): void {
+    if (!this.isUnitCatalogRole(ctx.roleCode)) {
       throw new ForbiddenException(message);
     }
   }

@@ -22,6 +22,8 @@ import {
 } from '@nestjs/swagger';
 import { FloorLayoutService } from './floor-layout.service';
 import {
+  BulkCreateDiningTablesDto,
+  BulkDeleteDiningTablesDto,
   CreateDiningTableDto,
   CreateTableLocationDto,
   UpdateDiningTableDto,
@@ -96,6 +98,24 @@ export class FloorLayoutController {
     @Body() dto: CreateDiningTableDto,
   ): Promise<AdminDiningTableResponseDto> {
     return this.layout.createTable(String(request.user.id), dto);
+  }
+
+  @Post('dining-tables/bulk')
+  @HttpCode(HttpStatus.OK)
+  bulkCreateTables(
+    @Request() request,
+    @Body() dto: BulkCreateDiningTablesDto,
+  ) {
+    return this.layout.bulkCreateTables(String(request.user.id), dto);
+  }
+
+  @Post('dining-tables/bulk-delete')
+  @HttpCode(HttpStatus.OK)
+  bulkDeleteTables(
+    @Request() request,
+    @Body() dto: BulkDeleteDiningTablesDto,
+  ) {
+    return this.layout.bulkDeleteTables(String(request.user.id), dto);
   }
 
   @Get('dining-tables/:id/detail')

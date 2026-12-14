@@ -3495,12 +3495,13 @@ export class BillingService {
     const context = await this.requireBranch(userId);
     const scope = options?.scope === 'mine' ? 'mine' : 'branch';
     if (scope === 'mine') {
-      this.casl.assertCan(
-        context,
-        'collect',
-        'Payment',
-        'Only collectors can view their own payments.',
-      );
+      const canCollect = this.casl.can(context, 'collect', 'Payment');
+      const canOperateStation = this.casl.can(context, 'operate', 'Station');
+      if (!canCollect && !canOperateStation) {
+        throw new ForbiddenException(
+          'Only collectors can view their own payments.',
+        );
+      }
       if (!context.staffMembershipId) {
         throw new ForbiddenException('Active staff membership required.');
       }

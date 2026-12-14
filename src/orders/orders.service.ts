@@ -686,6 +686,10 @@ export class OrdersService {
     const isRoom = confirmSession.kind === 'room';
     const isOutside = confirmSession.kind === 'outside';
     const isTable = confirmSession.kind === 'table';
+    const butcheryCategoryId = await this.getButcheryCategoryId(
+      context.tenantId!,
+      context.branchId!,
+    );
     const created = await this.prisma.$transaction(async (tx) => {
       const order = await tx.order.create({
         data: {
@@ -713,6 +717,9 @@ export class OrdersService {
                 timeZone,
                 resolveVip: resolveVipUnitPrice,
               });
+              const needsButcher =
+                Boolean(butcheryCategoryId) &&
+                item.menuCategoryId === butcheryCategoryId;
               return {
                 tenantId: context.tenantId!,
                 branchId: context.branchId!,
@@ -733,9 +740,9 @@ export class OrdersService {
                 expectedPrepMinutesSnapshot:
                   (item.expectedPrepMinutes ?? 15) + rushBuffer,
                 specialInstruction: line.specialInstruction?.trim() || null,
-                state: 'QUEUED',
+                state: needsButcher ? 'WAITING_BUTCHER' : 'QUEUED',
                 confirmedAt: now,
-                queuedAt: now,
+                queuedAt: needsButcher ? null : now,
                 modifiers: {
                   create: selected.map((entry, sortOrder) => ({
                     tenantId: context.tenantId!,
@@ -1190,15 +1197,41 @@ export class OrdersService {
     }
 
     const now = new Date();
+    const butcheryCategoryId = await this.getButcheryCategoryId(
+      context.tenantId!,
+      context.branchId!,
+    );
+    const menuIds = [
+      ...new Set(
+        confirmedItems
+          .map((i) => i.menuItemId)
+          .filter((id): id is string => Boolean(id)),
+      ),
+    ];
+    const menuCats =
+      menuIds.length > 0
+        ? await this.prisma.menuItem.findMany({
+            where: { id: { in: menuIds } },
+            select: { id: true, menuCategoryId: true },
+          })
+        : [];
+    const catByMenu = new Map(menuCats.map((m) => [m.id, m.menuCategoryId]));
+
     await this.prisma.$transaction(async (tx) => {
-      await tx.orderItem.updateMany({
-        where: filter,
-        data: {
-          state: 'QUEUED',
-          queuedAt: now,
-          version: { increment: 1 },
-        },
-      });
+      for (const item of confirmedItems) {
+        const needsButcher =
+          Boolean(butcheryCategoryId) &&
+          item.menuItemId != null &&
+          catByMenu.get(item.menuItemId) === butcheryCategoryId;
+        await tx.orderItem.update({
+          where: { id: item.id },
+          data: {
+            state: needsButcher ? 'WAITING_BUTCHER' : 'QUEUED',
+            queuedAt: needsButcher ? null : now,
+            version: { increment: 1 },
+          },
+        });
+      }
 
       await tx.tableSession.update({
         where: { id: session.id },
@@ -1366,6 +1399,18 @@ export class OrdersService {
         completedAt: new Date(),
       },
     });
+  }
+
+  private async getButcheryCategoryId(
+    tenantId: string,
+    branchId: string,
+  ): Promise<string | null> {
+    const row = await this.prisma.tenantEntitlement.findFirst({
+      where: { tenantId, entitlementKey: 'BUTCHERY_CATEGORY_BY_BRANCH' },
+      orderBy: { createdAt: 'desc' },
+    });
+    const map = (row?.valueJson as Record<string, string | null> | null) ?? {};
+    return map[branchId] ?? null;
   }
 }
 

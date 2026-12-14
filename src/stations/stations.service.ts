@@ -60,6 +60,7 @@ import {
 import { CreateStationDirectOrderDto } from './dto/station-direct-order.dto';
 
 const DEFAULT_STATES = [
+  'WAITING_BUTCHER',
   'QUEUED',
   'ACKNOWLEDGED',
   'IN_PREPARATION',
@@ -68,6 +69,7 @@ const DEFAULT_STATES = [
 ];
 
 const ACTIVE_COOKING = ['QUEUED', 'ACKNOWLEDGED', 'IN_PREPARATION'];
+const WAITING_BUTCHER = 'WAITING_BUTCHER';
 /** Station queue only returns tickets queued within this window. */
 const QUEUE_WINDOW_HOURS = 24;
 /** Hard cap so a bad day can't ship thousands of rows to the KDS. */
@@ -1609,6 +1611,7 @@ export class StationsService {
     orderItemId: string,
     dto: ExpectedVersionDto,
   ): Promise<StationQueueItemDto> {
+    await this.assertNotWaitingButcher(userId, orderItemId);
     const result = await this.transition(
       userId,
       orderItemId,
@@ -1628,6 +1631,7 @@ export class StationsService {
     orderItemId: string,
     dto: ExpectedVersionDto,
   ): Promise<StationQueueItemDto> {
+    await this.assertNotWaitingButcher(userId, orderItemId);
     return this.transition(userId, orderItemId, dto.expectedVersion, {
       from: ['QUEUED', 'ACKNOWLEDGED'],
       to: 'IN_PREPARATION',
@@ -3190,6 +3194,25 @@ export class StationsService {
         },
       ],
     };
+  }
+
+  private async assertNotWaitingButcher(userId: string, orderItemId: string) {
+    const context = await this.requireBranch(userId);
+    const item = await this.prisma.orderItem.findFirst({
+      where: { id: orderItemId, branchId: context.branchId! },
+      select: { state: true },
+    });
+    if (!item) {
+      throw new NotFoundException('Order item not found.');
+    }
+    if (item.state === WAITING_BUTCHER) {
+      throw new UnprocessableEntityException({
+        status: 422,
+        code: 'WAITING_BUTCHER',
+        message:
+          'Meat is still with the butcher. Wait until they mark it ready.',
+      });
+    }
   }
 
   private async requireBranch(userId: string): Promise<AuthContextDto> {

@@ -15,6 +15,8 @@ import { PrismaService } from '../database/prisma.service';
 import { IdentityContextService } from '../identity/identity-context.service';
 import { AuthContextDto } from '../identity/dto/auth-context.dto';
 import {
+  BulkCreateDiningTablesDto,
+  BulkDeleteDiningTablesDto,
   CreateDiningTableDto,
   CreateTableLocationDto,
   UpdateDiningTableDto,
@@ -719,6 +721,180 @@ export class FloorLayoutService {
     return {
       success: true,
       message: `"${existing.displayName}" removed from the floor.`,
+    };
+  }
+
+  async bulkCreateTables(
+    userId: string,
+    dto: BulkCreateDiningTablesDto,
+  ): Promise<{
+    created: number;
+    skipped: number;
+    skippedNumbers: string[];
+    message: string;
+  }> {
+    const context = await this.requireAdmin(userId);
+    await this.requireLocation(context, dto.locationId);
+
+    const prefix = (dto.prefix ?? '').trim();
+    const start = dto.startNumber;
+    const count = dto.count;
+    const isVip = dto.isVip ?? false;
+
+    const plannedNumbers: string[] = [];
+    for (let i = 0; i < count; i += 1) {
+      plannedNumbers.push(`${prefix}${start + i}`);
+    }
+
+    const existing = await this.prisma.diningTable.findMany({
+      where: {
+        branchId: context.branchId!,
+        archivedAt: null,
+        displayNumber: { in: plannedNumbers },
+      },
+      select: { displayNumber: true },
+    });
+    const taken = new Set(existing.map((row) => row.displayNumber));
+    const toCreate = plannedNumbers.filter((num) => !taken.has(num));
+    const skippedNumbers = plannedNumbers.filter((num) => taken.has(num));
+
+    if (toCreate.length === 0) {
+      return {
+        created: 0,
+        skipped: skippedNumbers.length,
+        skippedNumbers,
+        message: `All ${skippedNumbers.length} numbers already exist. Nothing created.`,
+      };
+    }
+
+    const baseSort = await this.prisma.diningTable.count({
+      where: { branchId: context.branchId!, archivedAt: null },
+    });
+
+    await this.prisma.diningTable.createMany({
+      data: toCreate.map((displayNumber, index) => ({
+        tenantId: context.tenantId!,
+        branchId: context.branchId!,
+        locationId: dto.locationId,
+        displayName: `Table ${displayNumber}`,
+        displayNumber,
+        status: 'AVAILABLE' as const,
+        sortOrder: baseSort + index,
+        isVip,
+      })),
+    });
+
+    return {
+      created: toCreate.length,
+      skipped: skippedNumbers.length,
+      skippedNumbers,
+      message:
+        skippedNumbers.length > 0
+          ? `Created ${toCreate.length} tables; skipped ${skippedNumbers.length} existing numbers.`
+          : `Created ${toCreate.length} tables.`,
+    };
+  }
+
+  async bulkDeleteTables(
+    userId: string,
+    dto: BulkDeleteDiningTablesDto,
+  ): Promise<{
+    deleted: number;
+    skipped: number;
+    skippedItems: Array<{
+      id: string;
+      displayNumber: string;
+      reason: string;
+    }>;
+    message: string;
+  }> {
+    const context = await this.requireAdmin(userId);
+    const uniqueIds = [...new Set(dto.tableIds)];
+
+    const tables = await this.prisma.diningTable.findMany({
+      where: {
+        id: { in: uniqueIds },
+        branchId: context.branchId!,
+        archivedAt: null,
+      },
+      select: {
+        id: true,
+        displayNumber: true,
+        displayName: true,
+      },
+    });
+    const foundIds = new Set(tables.map((t) => t.id));
+    const skippedItems: Array<{
+      id: string;
+      displayNumber: string;
+      reason: string;
+    }> = [];
+
+    for (const id of uniqueIds) {
+      if (!foundIds.has(id)) {
+        skippedItems.push({
+          id,
+          displayNumber: '',
+          reason: 'Table not found.',
+        });
+      }
+    }
+
+    const openSessions = await this.prisma.tableSession.findMany({
+      where: {
+        tableId: { in: [...foundIds] },
+        status: { not: 'CLOSED' },
+        closedAt: null,
+      },
+      select: { tableId: true },
+    });
+    const blockedIds = new Set(openSessions.map((s) => s.tableId));
+
+    const deletable = tables.filter((t) => {
+      if (blockedIds.has(t.id)) {
+        skippedItems.push({
+          id: t.id,
+          displayNumber: t.displayNumber ?? '',
+          reason: 'Open session — close it first.',
+        });
+        return false;
+      }
+      return true;
+    });
+
+    if (deletable.length === 0) {
+      return {
+        deleted: 0,
+        skipped: skippedItems.length,
+        skippedItems,
+        message: 'No tables deleted. Close open sessions first.',
+      };
+    }
+
+    const now = new Date();
+    const deletableIds = deletable.map((t) => t.id);
+    await this.prisma.$transaction(async (tx) => {
+      await tx.diningTableShiftCoverage.deleteMany({
+        where: { diningTableId: { in: deletableIds } },
+      });
+      await tx.diningTable.updateMany({
+        where: { id: { in: deletableIds } },
+        data: {
+          archivedAt: now,
+          status: 'INACTIVE',
+          assignedWaiterMembershipId: null,
+        },
+      });
+    });
+
+    return {
+      deleted: deletable.length,
+      skipped: skippedItems.length,
+      skippedItems,
+      message:
+        skippedItems.length > 0
+          ? `Deleted ${deletable.length} tables; skipped ${skippedItems.length}.`
+          : `Deleted ${deletable.length} tables.`,
     };
   }
 

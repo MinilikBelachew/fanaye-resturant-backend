@@ -3,8 +3,10 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  UnauthorizedException,
   UnprocessableEntityException,
 } from '@nestjs/common';
+import bcrypt from 'bcryptjs';
 import { createHash } from 'crypto';
 import { Prisma } from '@prisma/client';
 import { CaslService } from '../casl/casl.service';
@@ -669,6 +671,11 @@ export class FloorService {
       context.branchId!,
       dto.waiterMembershipId,
     );
+    await this.assertMembershipPin(
+      dto.waiterMembershipId,
+      dto.targetWaiterPin,
+      'Receiving waiter must enter their PIN to take this table.',
+    );
 
     const now = new Date();
     const updated = await this.prisma.$transaction(async (tx) => {
@@ -759,10 +766,21 @@ export class FloorService {
             targetTableId: 'Target table is occupied. Confirm merge to continue.',
           },
           targetTableSessionId: targetSession.id,
+          targetWaiterMembershipId: targetSession.primaryWaiterMembershipId,
           targetWaiterName: targetSession.primaryWaiter.employeeDisplayName,
         });
       }
       this.assertSessionTransferable(targetSession.status);
+      if (
+        targetSession.primaryWaiterMembershipId !==
+        session.primaryWaiterMembershipId
+      ) {
+        await this.assertMembershipPin(
+          targetSession.primaryWaiterMembershipId,
+          dto.targetWaiterPin,
+          'Receiving waiter must enter their PIN to merge into their table.',
+        );
+      }
       return this.mergeSessions(context, session, targetSession);
     }
 
@@ -772,6 +790,18 @@ export class FloorService {
       targetTable.id,
       timeZone,
     );
+
+    // Section follows table: if destination coverage waiter is clocked in, hand off.
+    const willHandOff =
+      Boolean(coverageOwner) &&
+      coverageOwner!.membershipId !== session.primaryWaiterMembershipId;
+    if (willHandOff) {
+      await this.assertMembershipPin(
+        coverageOwner!.membershipId,
+        dto.targetWaiterPin,
+        'Section waiter must enter their PIN to receive this table.',
+      );
+    }
 
     const now = new Date();
     const updated = await this.prisma.$transaction(async (tx) => {
@@ -791,11 +821,7 @@ export class FloorService {
         data: { status: 'OCCUPIED', version: { increment: 1 } },
       });
 
-      // Section follows table: if destination coverage waiter is clocked in, hand off.
-      if (
-        coverageOwner &&
-        coverageOwner.membershipId !== session.primaryWaiterMembershipId
-      ) {
+      if (willHandOff && coverageOwner) {
         await this.reassignSessionWaiterTx(tx, {
           sessionId: session.id,
           tenantId: context.tenantId!,
@@ -992,6 +1018,43 @@ export class FloorService {
         version: { increment: 1 },
       },
     });
+  }
+
+  private async assertMembershipPin(
+    membershipId: string,
+    pin: string | undefined,
+    message: string,
+  ) {
+    const trimmed = String(pin ?? '').trim();
+    if (!/^\d{4}$/.test(trimmed)) {
+      throw new UnauthorizedException({
+        status: 401,
+        code: 'TARGET_WAITER_PIN_REQUIRED',
+        message,
+        errors: { targetWaiterPin: 'required' },
+      });
+    }
+    const membership = await this.prisma.tenantStaffMembership.findFirst({
+      where: { id: membershipId, status: 'ACTIVE' },
+      include: { user: { include: { credential: true } } },
+    });
+    if (!membership?.user?.credential?.passwordHash) {
+      throw new ForbiddenException(
+        'Receiving waiter has no PIN configured.',
+      );
+    }
+    const ok = await bcrypt.compare(
+      trimmed,
+      membership.user.credential.passwordHash,
+    );
+    if (!ok) {
+      throw new UnauthorizedException({
+        status: 401,
+        code: 'TARGET_WAITER_PIN_INVALID',
+        message: 'Invalid PIN for receiving waiter.',
+        errors: { targetWaiterPin: 'invalid' },
+      });
+    }
   }
 
   private async requireClockedInWaiter(
