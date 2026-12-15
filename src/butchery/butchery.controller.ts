@@ -36,6 +36,7 @@ export class ButcheryController {
     body: {
       branchId?: string;
       butcheryEnabled?: boolean;
+      butcherTicketsEnabled?: boolean;
       butcheryCategoryId?: string | null;
       prepStyles?: string[];
       approveOnlyMembershipIds?: string[];
@@ -133,6 +134,30 @@ export class ButcheryController {
   @Get('table-meat-jobs')
   listTableMeatJobs(@Request() req) {
     return this.service.listTableMeatJobs(String(req.user.id));
+  }
+
+  @Get('meat-tickets')
+  listWaiterMeatTickets(@Request() req) {
+    return this.service.listWaiterMeatTickets(String(req.user.id));
+  }
+
+  @Post('table-meat-jobs/:orderItemId/issue-ticket')
+  issueMeatTicket(
+    @Request() req,
+    @Param('orderItemId', ParseUUIDPipe) orderItemId: string,
+  ) {
+    return this.service.issueMeatTicket(String(req.user.id), orderItemId);
+  }
+
+  @Post('table-meat-jobs/:orderItemId/mark-ticket-printed')
+  markMeatTicketPrinted(
+    @Request() req,
+    @Param('orderItemId', ParseUUIDPipe) orderItemId: string,
+  ) {
+    return this.service.markMeatTicketPrinted(
+      String(req.user.id),
+      orderItemId,
+    );
   }
 
   @Post('table-meat-jobs/:orderItemId/ready')

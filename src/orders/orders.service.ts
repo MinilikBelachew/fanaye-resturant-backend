@@ -33,6 +33,10 @@ import {
 } from './timed-pricing.loader';
 import { resolveUnitPrice } from './timed-pricing.util';
 import { resolveWaiterFloorAccess } from '../common/waiter-floor-access';
+import {
+  createButcherTicketForOrderItem,
+  isButcherTicketsEnabledForBranch,
+} from '../butchery/butcher-ticket.util';
 
 /** Floor ownership roles (table assignment) — not a CASL subject alone. */
 const ORDER_ROLES = ['WAITER', 'DISPATCHER'];
@@ -767,6 +771,29 @@ export class OrdersService {
         },
       });
 
+      if (isTable) {
+        const ticketsOn = await isButcherTicketsEnabledForBranch(
+          tx,
+          context.branchId!,
+        );
+        if (ticketsOn) {
+          for (const item of order.items) {
+            if (item.state !== 'WAITING_BUTCHER' || !item.tableSessionId) {
+              continue;
+            }
+            await createButcherTicketForOrderItem(tx, {
+              tenantId: context.tenantId!,
+              branchId: context.branchId!,
+              businessDate: confirmSession.businessDate,
+              orderItemId: item.id,
+              source: 'WAITER_TABLE',
+              issuedByMembershipId: context.staffMembershipId,
+              issuedAt: now,
+            });
+          }
+        }
+      }
+
       for (const item of order.items) {
         await this.inventory.depleteForOrderItem(
           tx,
@@ -1218,6 +1245,10 @@ export class OrdersService {
     const catByMenu = new Map(menuCats.map((m) => [m.id, m.menuCategoryId]));
 
     await this.prisma.$transaction(async (tx) => {
+      const ticketsOn = await isButcherTicketsEnabledForBranch(
+        tx,
+        context.branchId!,
+      );
       for (const item of confirmedItems) {
         const needsButcher =
           Boolean(butcheryCategoryId) &&
@@ -1231,6 +1262,17 @@ export class OrdersService {
             version: { increment: 1 },
           },
         });
+        if (needsButcher && ticketsOn && item.tableSessionId) {
+          await createButcherTicketForOrderItem(tx, {
+            tenantId: context.tenantId!,
+            branchId: context.branchId!,
+            businessDate: item.businessDate,
+            orderItemId: item.id,
+            source: 'WAITER_TABLE',
+            issuedByMembershipId: context.staffMembershipId,
+            issuedAt: now,
+          });
+        }
       }
 
       await tx.tableSession.update({

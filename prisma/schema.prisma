@@ -208,6 +208,7 @@ model Tenant {
   roomStayPayments           RoomStayPayment[]
   roomCashHandovers          RoomCashHandover[]
   butcheryCashHandovers      ButcheryCashHandover[]
+  butcherTickets             ButcherTicket[]
   roomFloorCoverages         RoomFloorCoverage[]
   orders                     Order[]
   orderItems                 OrderItem[]
@@ -409,6 +410,7 @@ model Branch {
   roomStayPayments          RoomStayPayment[]
   roomCashHandovers         RoomCashHandover[]
   butcheryCashHandovers     ButcheryCashHandover[]
+  butcherTickets            ButcherTicket[]
   roomFloorCoverages        RoomFloorCoverage[]
   orders                    Order[]
   orderItems                OrderItem[]
@@ -472,6 +474,8 @@ model BranchSettings {
   floorKioskViewMode                       String   @default("TABLE_GRID") @map("floor_kiosk_view_mode") @db.VarChar(24)
   chefAssignmentEnabled                    Boolean  @default(false) @map("chef_assignment_enabled")
   butcheryEnabled                          Boolean  @default(false) @map("butchery_enabled")
+  /// When true, waiter table meat orders get a short butcher ticket number on send.
+  butcherTicketsEnabled                    Boolean  @default(false) @map("butcher_tickets_enabled")
   stationInventoryEnabled                  Boolean  @default(false) @map("station_inventory_enabled")
   readyOverdueMinutes                      Int      @default(3) @map("ready_overdue_minutes")
   waiterCanGenerateBill                    Boolean  @default(false) @map("waiter_can_generate_bill")
@@ -591,6 +595,7 @@ model TenantStaffMembership {
   roomCashHandoversReceived  RoomCashHandover[]             @relation("RoomCashHandoverReceivedBy")
   butcheryCashHandoversSent  ButcheryCashHandover[]         @relation("ButcheryCashHandoverSentBy")
   butcheryCashHandoversRecv  ButcheryCashHandover[]         @relation("ButcheryCashHandoverReceivedBy")
+  butcherTicketsIssued       ButcherTicket[]                @relation("ButcherTicketIssuedBy")
   roomFloorCoverages         RoomFloorCoverage[]            @relation("RoomFloorCoverageWaiter")
   createdOrders              Order[]
   cancelledOrderItems        OrderItem[]                    @relation("OrderItemCancelledBy")
@@ -1775,6 +1780,7 @@ model OrderItem {
   cancellationRequests   CancellationRequest[]
   productionExceptions   ProductionException[]
   inventoryLedgerEntries InventoryLedgerEntry[]
+  butcherTicket          ButcherTicket?
 
   @@index([tenantId, tableSessionId, state, confirmedAt], map: "ix_order_items__table_live")
   @@index([tenantId, roomSessionId, state, confirmedAt], map: "ix_order_items__room_live")
@@ -3672,6 +3678,32 @@ model ButcheryCashHandover {
 
   @@index([tenantId, branchId, businessDate], map: "ix_butchery_cash_handovers__branch_date")
   @@map("butchery_cash_handovers")
+}
+
+/// Short daily ticket for dine-in butcher meat matching (waiter table and/or customer walk-up).
+model ButcherTicket {
+  id                     String    @id @default(uuid()) @db.Uuid
+  tenantId               String    @map("tenant_id") @db.Uuid
+  branchId               String    @map("branch_id") @db.Uuid
+  businessDate           DateTime  @map("business_date") @db.Date
+  ticketNumber           Int       @map("ticket_number")
+  orderItemId            String    @unique @map("order_item_id") @db.Uuid
+  /// WAITER_TABLE | CUSTOMER_WALKUP
+  source                 String    @default("WAITER_TABLE") @db.VarChar(24)
+  issuedAt               DateTime  @default(now()) @map("issued_at") @db.Timestamptz(6)
+  issuedByMembershipId   String?   @map("issued_by_membership_id") @db.Uuid
+  printedAt              DateTime? @map("printed_at") @db.Timestamptz(6)
+  createdAt              DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt              DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant     Tenant                 @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  branch     Branch                 @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  orderItem  OrderItem              @relation(fields: [orderItemId], references: [id], onDelete: Cascade)
+  issuedBy   TenantStaffMembership? @relation("ButcherTicketIssuedBy", fields: [issuedByMembershipId], references: [id], onDelete: SetNull)
+
+  @@unique([tenantId, branchId, businessDate, ticketNumber], map: "uq_butcher_tickets__branch_date_number")
+  @@index([tenantId, branchId, businessDate], map: "ix_butcher_tickets__branch_date")
+  @@map("butcher_tickets")
 }
 
 model SystemErrorEvent {

@@ -12,6 +12,7 @@ import { AuthContextDto } from '../identity/dto/auth-context.dto';
 import { IdentityContextService } from '../identity/identity-context.service';
 import { OpsEventType } from '../realtime/ops-events';
 import { OpsNotifyService } from '../realtime/ops-notify.service';
+import { createButcherTicketForOrderItem } from './butcher-ticket.util';
 
 const DEFAULT_BUTCHERY_PREP_STYLES = [
   'Tibs',
@@ -224,7 +225,7 @@ export class ButcheryService {
     ] = await Promise.all([
       this.prisma.branchSettings.findUnique({
         where: { branchId: targetBranchId },
-        select: { butcheryEnabled: true },
+        select: { butcheryEnabled: true, butcherTicketsEnabled: true },
       }),
       this.getButcheryCategoryId(ctx.tenantId!, targetBranchId),
       this.getButcheryPrepStyles(ctx.tenantId!, targetBranchId),
@@ -252,6 +253,7 @@ export class ButcheryService {
     return {
       branchId: targetBranchId,
       butcheryEnabled: settings?.butcheryEnabled ?? false,
+      butcherTicketsEnabled: settings?.butcherTicketsEnabled ?? false,
       butcheryCategoryId,
       prepStyles,
       categories,
@@ -267,6 +269,7 @@ export class ButcheryService {
     dto: {
       branchId?: string;
       butcheryEnabled?: boolean;
+      butcherTicketsEnabled?: boolean;
       butcheryCategoryId?: string | null;
       prepStyles?: string[];
       approveOnlyMembershipIds?: string[];
@@ -286,28 +289,40 @@ export class ButcheryService {
     if (!branch) throw new NotFoundException('Branch not found.');
 
     let butcheryEnabled = false;
-    if (dto.butcheryEnabled !== undefined) {
+    let butcherTicketsEnabled = false;
+    if (
+      dto.butcheryEnabled !== undefined ||
+      dto.butcherTicketsEnabled !== undefined
+    ) {
       const updated = await this.prisma.branchSettings.upsert({
         where: { branchId: targetBranchId },
         create: {
           branchId: targetBranchId,
           tenantId: ctx.tenantId!,
-          butcheryEnabled: Boolean(dto.butcheryEnabled),
+          butcheryEnabled: Boolean(dto.butcheryEnabled ?? false),
+          butcherTicketsEnabled: Boolean(dto.butcherTicketsEnabled ?? false),
           updatedByMembershipId: ctx.staffMembershipId ?? null,
         },
         update: {
-          butcheryEnabled: Boolean(dto.butcheryEnabled),
+          ...(dto.butcheryEnabled !== undefined
+            ? { butcheryEnabled: Boolean(dto.butcheryEnabled) }
+            : {}),
+          ...(dto.butcherTicketsEnabled !== undefined
+            ? { butcherTicketsEnabled: Boolean(dto.butcherTicketsEnabled) }
+            : {}),
           updatedByMembershipId: ctx.staffMembershipId ?? null,
         },
-        select: { butcheryEnabled: true },
+        select: { butcheryEnabled: true, butcherTicketsEnabled: true },
       });
       butcheryEnabled = updated.butcheryEnabled;
+      butcherTicketsEnabled = updated.butcherTicketsEnabled;
     } else {
       const existing = await this.prisma.branchSettings.findUnique({
         where: { branchId: targetBranchId },
-        select: { butcheryEnabled: true },
+        select: { butcheryEnabled: true, butcherTicketsEnabled: true },
       });
       butcheryEnabled = existing?.butcheryEnabled ?? false;
+      butcherTicketsEnabled = existing?.butcherTicketsEnabled ?? false;
     }
 
     if (dto.butcheryCategoryId !== undefined) {
@@ -370,6 +385,7 @@ export class ButcheryService {
     return {
       branchId: targetBranchId,
       butcheryEnabled,
+      butcherTicketsEnabled,
       butcheryCategoryId,
       prepStyles,
       approveOnlyMembershipIds,
@@ -788,23 +804,50 @@ export class ButcheryService {
       });
     }
 
-    const order = await this.prisma.order.create({
-      data: {
-        tenantId: ctx.tenantId!,
-        branchId: ctx.branchId!,
-        businessDate: today,
-        tableSessionId: null,
-        roomSessionId: null,
-        outsideOrderId: null,
-        createdByWaiterMembershipId: ctx.staffMembershipId!,
-        waiterShiftSessionId: shiftSessionId,
-        status: 'CONFIRMED',
-        confirmedAt: now,
-        items: {
-          create: itemCreates,
+    const { order, tickets } = await this.prisma.$transaction(async (tx) => {
+      const created = await tx.order.create({
+        data: {
+          tenantId: ctx.tenantId!,
+          branchId: ctx.branchId!,
+          businessDate: today,
+          tableSessionId: null,
+          roomSessionId: null,
+          outsideOrderId: null,
+          createdByWaiterMembershipId: ctx.staffMembershipId!,
+          waiterShiftSessionId: shiftSessionId,
+          status: 'CONFIRMED',
+          confirmedAt: now,
+          items: {
+            create: itemCreates,
+          },
         },
-      },
-      include: { items: true },
+        include: { items: true },
+      });
+
+      // Inside / Kitchen walk-up: always issue a numbered ticket so waiter can claim to a table.
+      const issued: Array<{
+        orderItemId: string;
+        ticketNumber: number;
+        issuedAt: Date;
+      }> = [];
+      for (const item of created.items) {
+        const ticket = await createButcherTicketForOrderItem(tx, {
+          tenantId: ctx.tenantId!,
+          branchId: ctx.branchId!,
+          businessDate: today,
+          orderItemId: item.id,
+          source: 'CUSTOMER_WALKUP',
+          issuedByMembershipId: ctx.staffMembershipId,
+          issuedAt: now,
+        });
+        issued.push({
+          orderItemId: item.id,
+          ticketNumber: ticket.ticketNumber,
+          issuedAt: ticket.issuedAt,
+        });
+      }
+
+      return { order: created, tickets: issued };
     });
 
     const summaryLabel = order.items.map((i) => i.itemNameSnapshot).join(', ');
@@ -820,6 +863,7 @@ export class ButcheryService {
       payload: {
         orderId: order.id,
         unclaimed: true,
+        ticketNumbers: tickets.map((t) => t.ticketNumber),
       },
     });
 
@@ -829,6 +873,7 @@ export class ButcheryService {
         itemName: summaryLabel,
         totalAmount: Number(totalAmount),
         stationName: order.items[0]?.stationNameSnapshot ?? 'Kitchen',
+        tickets,
       },
     };
   }
@@ -881,7 +926,18 @@ export class ButcheryService {
               table: { select: { displayName: true, displayNumber: true } },
             },
           },
-          items: true,
+          items: {
+            include: {
+              butcherTicket: {
+                select: {
+                  ticketNumber: true,
+                  issuedAt: true,
+                  printedAt: true,
+                  source: true,
+                },
+              },
+            },
+          },
         },
         orderBy: { confirmedAt: 'desc' },
         skip: (page - 1) * limit,
@@ -906,6 +962,10 @@ export class ButcheryService {
           state: i.state,
           stationName: i.stationNameSnapshot,
           specialInstruction: i.specialInstruction,
+          ticketNumber: i.butcherTicket?.ticketNumber ?? null,
+          ticketIssuedAt: i.butcherTicket?.issuedAt ?? null,
+          ticketPrintedAt: i.butcherTicket?.printedAt ?? null,
+          ticketSource: i.butcherTicket?.source ?? null,
         })),
       })),
       meta: {
@@ -945,7 +1005,18 @@ export class ButcheryService {
         where,
         include: {
           createdBy: { select: { employeeDisplayName: true } },
-          items: true,
+          items: {
+            include: {
+              butcherTicket: {
+                select: {
+                  ticketNumber: true,
+                  issuedAt: true,
+                  printedAt: true,
+                  source: true,
+                },
+              },
+            },
+          },
         },
         orderBy: { confirmedAt: 'desc' },
         skip: (page - 1) * limit,
@@ -956,24 +1027,36 @@ export class ButcheryService {
     return {
       data: orders
         .filter((o) => o.items.length > 0)
-        .map((o) => ({
-          orderId: o.id,
-          shortCode: `#${o.id.slice(0, 4).toUpperCase()}`,
-          confirmedAt: o.confirmedAt,
-          createdByName: o.createdBy.employeeDisplayName,
-          totalAmount: o.items.reduce(
-            (sum, i) => sum + Number(i.unitPriceSnapshot) * i.quantity,
-            0,
-          ),
-          items: o.items.map((i) => ({
-            orderItemId: i.id,
-            itemName: i.itemNameSnapshot,
-            unitPrice: Number(i.unitPriceSnapshot),
-            state: i.state,
-            stationName: i.stationNameSnapshot,
-            specialInstruction: i.specialInstruction,
-          })),
-        })),
+        .map((o) => {
+          const ticketNumbers = o.items
+            .map((i) => i.butcherTicket?.ticketNumber)
+            .filter((n): n is number => n != null);
+          const primaryTicket = ticketNumbers[0];
+          return {
+            orderId: o.id,
+            shortCode:
+              primaryTicket != null
+                ? `#${primaryTicket}`
+                : `#${o.id.slice(0, 4).toUpperCase()}`,
+            ticketNumbers,
+            confirmedAt: o.confirmedAt,
+            createdByName: o.createdBy.employeeDisplayName,
+            totalAmount: o.items.reduce(
+              (sum, i) => sum + Number(i.unitPriceSnapshot) * i.quantity,
+              0,
+            ),
+            items: o.items.map((i) => ({
+              orderItemId: i.id,
+              itemName: i.itemNameSnapshot,
+              unitPrice: Number(i.unitPriceSnapshot),
+              state: i.state,
+              stationName: i.stationNameSnapshot,
+              specialInstruction: i.specialInstruction,
+              ticketNumber: i.butcherTicket?.ticketNumber ?? null,
+              ticketIssuedAt: i.butcherTicket?.issuedAt ?? null,
+            })),
+          };
+        }),
       meta: {
         total,
         page,
@@ -1013,12 +1096,26 @@ export class ButcheryService {
             createdBy: { select: { employeeDisplayName: true } },
           },
         },
+        butcherTicket: {
+          select: {
+            ticketNumber: true,
+            issuedAt: true,
+            printedAt: true,
+            source: true,
+          },
+        },
       },
       orderBy: { confirmedAt: 'asc' },
       take: 100,
     });
 
+    const settings = await this.prisma.branchSettings.findUnique({
+      where: { branchId: ctx.branchId! },
+      select: { butcherTicketsEnabled: true },
+    });
+
     return {
+      butcherTicketsEnabled: settings?.butcherTicketsEnabled ?? false,
       data: items.map((item) => ({
         orderItemId: item.id,
         orderId: item.orderId,
@@ -1033,6 +1130,190 @@ export class ButcheryService {
             : item.tableSession?.table.displayName ?? 'Table',
         waiterName: item.order.createdBy?.employeeDisplayName ?? 'Waiter',
         stationName: item.stationNameSnapshot,
+        ticketNumber: item.butcherTicket?.ticketNumber ?? null,
+        ticketIssuedAt: item.butcherTicket?.issuedAt ?? null,
+        ticketPrintedAt: item.butcherTicket?.printedAt ?? null,
+        ticketSource: item.butcherTicket?.source ?? null,
+      })),
+    };
+  }
+
+  async issueMeatTicket(userId: string, orderItemId: string) {
+    const ctx = await this.requireContext(userId);
+    await this.assertButcheryEnabled(ctx.branchId!);
+    this.assertCanOperateButchery(ctx);
+
+    const item = await this.prisma.orderItem.findFirst({
+      where: {
+        id: orderItemId,
+        tenantId: ctx.tenantId!,
+        branchId: ctx.branchId!,
+        cancelledAt: null,
+      },
+      include: {
+        butcherTicket: {
+          select: {
+            ticketNumber: true,
+            issuedAt: true,
+            printedAt: true,
+            source: true,
+          },
+        },
+        tableSession: {
+          include: {
+            table: { select: { displayName: true, displayNumber: true } },
+          },
+        },
+      },
+    });
+    if (!item) throw new NotFoundException('Meat job not found.');
+    const hasTicket = Boolean(item.butcherTicket);
+    // New tickets only while queued/waiting; reprint always allowed if ticket exists.
+    if (
+      !hasTicket &&
+      item.state !== 'WAITING_BUTCHER' &&
+      item.state !== 'QUEUED'
+    ) {
+      throw new ConflictException(
+        `Cannot issue ticket while item is ${item.state}.`,
+      );
+    }
+
+    const settings = await this.prisma.branchSettings.findUnique({
+      where: { branchId: ctx.branchId! },
+      select: { butcherTicketsEnabled: true },
+    });
+    const waiterTicketsOn = settings?.butcherTicketsEnabled ?? false;
+    // Unassigned Inside/Kitchen meat is always CUSTOMER_WALKUP (waiter claims later).
+    const source = !item.tableSessionId
+      ? 'CUSTOMER_WALKUP'
+      : waiterTicketsOn
+        ? 'WAITER_TABLE'
+        : 'CUSTOMER_WALKUP';
+
+    // Customer walk-up / Inside-Kitchen print always allowed. Waiter-table auto path uses setting ON;
+    // issuing/reprinting an existing waiter job is always allowed for butcher.
+    const ticket = await this.prisma.$transaction(async (tx) => {
+      return createButcherTicketForOrderItem(tx, {
+        tenantId: ctx.tenantId!,
+        branchId: ctx.branchId!,
+        businessDate: item.businessDate,
+        orderItemId: item.id,
+        source: item.butcherTicket
+          ? (item.butcherTicket.source as 'WAITER_TABLE' | 'CUSTOMER_WALKUP')
+          : source,
+        issuedByMembershipId: ctx.staffMembershipId,
+      });
+    });
+
+    const tableDisplayName = item.tableSession?.table.displayNumber
+      ? `Table ${item.tableSession.table.displayNumber}`
+      : item.tableSession?.table.displayName ?? null;
+
+    return {
+      data: {
+        orderItemId: item.id,
+        ticketNumber: ticket.ticketNumber,
+        issuedAt: ticket.issuedAt,
+        printedAt: ticket.printedAt,
+        source: ticket.source,
+        itemName: item.itemNameSnapshot,
+        tableDisplayName,
+      },
+    };
+  }
+
+  async markMeatTicketPrinted(userId: string, orderItemId: string) {
+    const ctx = await this.requireContext(userId);
+    await this.assertButcheryEnabled(ctx.branchId!);
+    this.assertCanOperateButchery(ctx);
+
+    const ticket = await this.prisma.butcherTicket.findFirst({
+      where: {
+        orderItemId,
+        tenantId: ctx.tenantId!,
+        branchId: ctx.branchId!,
+      },
+    });
+    if (!ticket) throw new NotFoundException('Ticket not found.');
+
+    const updated = await this.prisma.butcherTicket.update({
+      where: { id: ticket.id },
+      data: { printedAt: new Date() },
+      select: {
+        ticketNumber: true,
+        issuedAt: true,
+        printedAt: true,
+        orderItemId: true,
+      },
+    });
+
+    return { data: updated };
+  }
+
+  async listWaiterMeatTickets(userId: string) {
+    const ctx = await this.requireContext(userId);
+    if (
+      !['WAITER', 'DISPATCHER', 'MANAGER', 'OWNER_ADMIN', 'FNB_MANAGER', 'BUTCHER'].includes(
+        ctx.roleCode,
+      )
+    ) {
+      throw new ForbiddenException('Not allowed to view butcher tickets.');
+    }
+
+    const tz = await this.getBranchTimezone(ctx.branchId!);
+    const today = businessDateUtc(new Date(), tz);
+
+    const tickets = await this.prisma.butcherTicket.findMany({
+      where: {
+        tenantId: ctx.tenantId!,
+        branchId: ctx.branchId!,
+        businessDate: today,
+        orderItem: {
+          cancelledAt: null,
+          state: { in: ['WAITING_BUTCHER', 'QUEUED', 'IN_PREP', 'READY'] },
+        },
+      },
+      include: {
+        orderItem: {
+          include: {
+            tableSession: {
+              include: {
+                table: {
+                  select: { displayName: true, displayNumber: true },
+                },
+              },
+            },
+            order: {
+              include: {
+                createdBy: { select: { employeeDisplayName: true } },
+              },
+            },
+          },
+        },
+      },
+      orderBy: { ticketNumber: 'asc' },
+      take: 200,
+    });
+
+    return {
+      data: tickets.map((t) => ({
+        ticketNumber: t.ticketNumber,
+        issuedAt: t.issuedAt,
+        printedAt: t.printedAt,
+        source: t.source,
+        orderItemId: t.orderItemId,
+        orderId: t.orderItem.orderId,
+        itemName: t.orderItem.itemNameSnapshot,
+        quantity: t.orderItem.quantity,
+        state: t.orderItem.state,
+        confirmedAt: t.orderItem.confirmedAt,
+        specialInstruction: t.orderItem.specialInstruction,
+        tableDisplayName: t.orderItem.tableSession?.table.displayNumber
+          ? `Table ${t.orderItem.tableSession.table.displayNumber}`
+          : t.orderItem.tableSession?.table.displayName ?? '—',
+        waiterName:
+          t.orderItem.order.createdBy?.employeeDisplayName ?? 'Waiter',
       })),
     };
   }
