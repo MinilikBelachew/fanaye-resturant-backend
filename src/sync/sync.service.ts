@@ -1011,9 +1011,11 @@ export class SyncService {
     }
 
     const buffer = Buffer.from(dto.base64Data, 'base64');
-    if (buffer.length === 0 || buffer.length > 15 * 1024 * 1024) {
+    // Align with /files max (~5MB): sync must not accept multi‑tens‑of‑MB base64 blobs.
+    const maxSyncUploadBytes = 5 * 1024 * 1024;
+    if (buffer.length === 0 || buffer.length > maxSyncUploadBytes) {
       throw new BadRequestException(
-        'Uploaded file must be between 1 byte and 15 MB.',
+        'Uploaded file must be between 1 byte and 5 MB.',
       );
     }
 

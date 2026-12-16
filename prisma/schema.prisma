@@ -57,17 +57,20 @@ model AppUser {
 }
 
 model UserCredential {
-  id           String   @id @default(uuid()) @db.Uuid
-  userId       String   @unique @map("user_id") @db.Uuid
-  passwordHash String?  @map("password_hash") @db.VarChar(255)
-  authProvider String   @default("email") @map("auth_provider") @db.VarChar(40)
-  socialId     String?  @map("social_id") @db.VarChar(255)
-  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt    DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  id            String   @id @default(uuid()) @db.Uuid
+  userId        String   @unique @map("user_id") @db.Uuid
+  passwordHash  String?  @map("password_hash") @db.VarChar(255)
+  /// HMAC fingerprint of staff PIN for O(1) login / uniqueness (not a password).
+  pinLookupHash String?  @map("pin_lookup_hash") @db.VarChar(64)
+  authProvider  String   @default("email") @map("auth_provider") @db.VarChar(40)
+  socialId      String?  @map("social_id") @db.VarChar(255)
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   user AppUser @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([socialId, authProvider], map: "ix_user_credentials__social")
+  @@index([pinLookupHash], map: "ix_user_credentials__pin_lookup")
   @@map("user_credentials")
 }
 

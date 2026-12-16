@@ -16,6 +16,7 @@ import { PrismaService } from '../database/prisma.service';
 import { IdentityContextService } from '../identity/identity-context.service';
 import { PLATFORM_ROLE_CODE } from '../identity/identity.constants';
 import { RoleEnum } from '../roles/roles.enum';
+import { pinLookupHash } from '../auth/pin-lookup.util';
 import { DESKTOP_DEVICE_LICENSE_KEY } from '../sync/desktop-license.util';
 import {
   CityDistributionItemDto,
@@ -3201,33 +3202,60 @@ export class SuperAdminService {
     const trimmedPin = pin.trim();
     if (!trimmedPin) return;
 
-    const memberships = await this.prisma.tenantStaffMembership.findMany({
+    const lookup = pinLookupHash(trimmedPin);
+    const conflictMessage = (staffName: string) =>
+      `This PIN is already in use by ${staffName} in this restaurant. Please choose a different PIN.`;
+
+    const byLookup = await this.prisma.tenantStaffMembership.findFirst({
       where: {
         tenantId,
         status: 'ACTIVE',
         ...(excludeUserId ? { userId: { not: excludeUserId } } : {}),
-      },
-      include: {
         user: {
-          include: { credential: true },
+          credential: { is: { pinLookupHash: lookup } },
         },
       },
+      include: { user: true },
+    });
+    if (byLookup) {
+      throw new ConflictException({
+        status: 409,
+        message: conflictMessage(
+          byLookup.employeeDisplayName ||
+            byLookup.user.displayName ||
+            'another staff member',
+        ),
+      });
+    }
+
+    const legacy = await this.prisma.tenantStaffMembership.findMany({
+      where: {
+        tenantId,
+        status: 'ACTIVE',
+        ...(excludeUserId ? { userId: { not: excludeUserId } } : {}),
+        user: {
+          credential: { is: { pinLookupHash: null } },
+        },
+      },
+      include: {
+        user: { include: { credential: true } },
+      },
+      take: 64,
     });
 
-    for (const membership of memberships) {
+    for (const membership of legacy) {
       const hash = membership.user.credential?.passwordHash;
-      if (hash) {
-        const isMatch = await bcrypt.compare(trimmedPin, hash);
-        if (isMatch) {
-          const staffName =
+      if (!hash) continue;
+      const isMatch = await bcrypt.compare(trimmedPin, hash);
+      if (isMatch) {
+        throw new ConflictException({
+          status: 409,
+          message: conflictMessage(
             membership.employeeDisplayName ||
-            membership.user.displayName ||
-            'another staff member';
-          throw new ConflictException({
-            status: 409,
-            message: `This PIN is already in use by ${staffName} in this restaurant. Please choose a different PIN.`,
-          });
-        }
+              membership.user.displayName ||
+              'another staff member',
+          ),
+        });
       }
     }
   }
@@ -3289,7 +3317,9 @@ export class SuperAdminService {
     }
 
     const branchId = tenant.branches[0]?.id;
-    const passwordHash = await bcrypt.hash(dto.pin.trim().slice(0, 72), 10);
+    const rawPin = dto.pin.trim();
+    const passwordHash = await bcrypt.hash(rawPin.slice(0, 72), 10);
+    const lookup = pinLookupHash(rawPin);
 
     const createdMembership = await this.prisma.$transaction(async (tx) => {
       const user = await tx.appUser.create({
@@ -3305,6 +3335,7 @@ export class SuperAdminService {
         data: {
           userId: user.id,
           passwordHash,
+          pinLookupHash: lookup,
           authProvider: 'email',
         },
       });
@@ -3399,7 +3430,9 @@ export class SuperAdminService {
       membership.userId,
     );
 
-    const passwordHash = await bcrypt.hash(dto.pin.trim().slice(0, 72), 10);
+    const rawPin = dto.pin.trim();
+    const passwordHash = await bcrypt.hash(rawPin.slice(0, 72), 10);
+    const lookup = pinLookupHash(rawPin);
 
     await this.prisma.$transaction(async (tx) => {
       const existingCred = await tx.userCredential.findUnique({
@@ -3409,13 +3442,14 @@ export class SuperAdminService {
       if (existingCred) {
         await tx.userCredential.update({
           where: { userId: membership.userId },
-          data: { passwordHash },
+          data: { passwordHash, pinLookupHash: lookup },
         });
       } else {
         await tx.userCredential.create({
           data: {
             userId: membership.userId,
             passwordHash,
+            pinLookupHash: lookup,
             authProvider: 'email',
           },
         });

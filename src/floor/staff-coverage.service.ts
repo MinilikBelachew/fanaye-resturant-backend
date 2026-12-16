@@ -34,6 +34,7 @@ import {
   actorMayAssignTables,
   loadFloorGrants,
 } from '../common/floor-grants';
+import { pinLookupHash } from '../auth/pin-lookup.util';
 import {
   CreateAdminStaffDto,
   CreateShiftDefinitionDto,
@@ -421,6 +422,7 @@ export class StaffCoverageService {
         : null;
 
     let passwordHash: string;
+    let credentialPinLookup: string | null = null;
     if (
       ['MANAGER', 'OWNER_ADMIN', 'FNB_MANAGER'].includes(roleCode) ||
       (roleCode === 'STORE_MANAGER' && Boolean(dto.password?.trim()))
@@ -447,6 +449,7 @@ export class StaffCoverageService {
       const rawPin = dto.pin?.trim() || '1234';
       await this.verifyPinUniqueInTenant(context.tenantId!, rawPin);
       passwordHash = await bcrypt.hash(rawPin.slice(0, 72), 10);
+      credentialPinLookup = pinLookupHash(rawPin);
     }
 
     const centralStoreActive =
@@ -482,6 +485,7 @@ export class StaffCoverageService {
         data: {
           userId: user.id,
           passwordHash,
+          pinLookupHash: credentialPinLookup,
           authProvider: 'email',
         },
       });
@@ -770,6 +774,7 @@ export class StaffCoverageService {
       ['MANAGER', 'OWNER_ADMIN', 'FNB_MANAGER'].includes(nextRoleCode) ||
       (nextRoleCode === 'STORE_MANAGER' && Boolean(dto.password?.trim()));
     let credentialPasswordHash: string | null = null;
+    let credentialPinLookup: string | null | undefined = undefined;
     if (usesPasswordCredential && dto.password?.trim()) {
       const strongErr = validateStrongPassword(dto.password.trim());
       if (strongErr) {
@@ -782,6 +787,7 @@ export class StaffCoverageService {
         dto.password.trim().slice(0, 72),
         10,
       );
+      credentialPinLookup = null;
     } else if (!usesPasswordCredential && dto.pin?.trim()) {
       await this.verifyPinUniqueInTenant(
         context.tenantId!,
@@ -792,6 +798,7 @@ export class StaffCoverageService {
         dto.pin.trim().slice(0, 72),
         10,
       );
+      credentialPinLookup = pinLookupHash(dto.pin.trim());
     }
 
     await this.prisma.$transaction(async (tx) => {
@@ -965,13 +972,19 @@ export class StaffCoverageService {
         if (existing.user.credential) {
           await tx.userCredential.update({
             where: { userId: existing.userId },
-            data: { passwordHash: credentialPasswordHash },
+            data: {
+              passwordHash: credentialPasswordHash,
+              ...(credentialPinLookup !== undefined
+                ? { pinLookupHash: credentialPinLookup }
+                : {}),
+            },
           });
         } else {
           await tx.userCredential.create({
             data: {
               userId: existing.userId,
               passwordHash: credentialPasswordHash,
+              pinLookupHash: credentialPinLookup ?? null,
               authProvider: 'email',
             },
           });
@@ -1324,6 +1337,8 @@ export class StaffCoverageService {
     if (!existing) {
       throw new NotFoundException('Shift not found.');
     }
+    // Always write provided times through timeToDate so HH:mm:ss from browsers
+    // is normalized and Prisma persists a fresh TIME value.
     const updated = await this.prisma.shiftDefinition.update({
       where: { id: existing.id },
       data: {
@@ -1770,7 +1785,9 @@ export class StaffCoverageService {
       membership.userId,
     );
 
-    const passwordHash = await bcrypt.hash(dto.pin.trim().slice(0, 72), 10);
+    const rawPin = dto.pin.trim();
+    const passwordHash = await bcrypt.hash(rawPin.slice(0, 72), 10);
+    const lookup = pinLookupHash(rawPin);
 
     await this.prisma.$transaction(async (tx) => {
       const existingCred = await tx.userCredential.findUnique({
@@ -1780,13 +1797,14 @@ export class StaffCoverageService {
       if (existingCred) {
         await tx.userCredential.update({
           where: { userId: membership.userId },
-          data: { passwordHash },
+          data: { passwordHash, pinLookupHash: lookup },
         });
       } else {
         await tx.userCredential.create({
           data: {
             userId: membership.userId,
             passwordHash,
+            pinLookupHash: lookup,
             authProvider: 'email',
           },
         });
@@ -2308,34 +2326,64 @@ export class StaffCoverageService {
     const trimmedPin = pin.trim();
     if (!trimmedPin) return;
 
-    const memberships = await this.prisma.tenantStaffMembership.findMany({
+    const lookup = pinLookupHash(trimmedPin);
+    const conflictMessage = (staffName: string) =>
+      `This PIN is already in use by ${staffName} in this restaurant. Please choose a different PIN.`;
+
+    // Fast path: indexed fingerprint.
+    const byLookup = await this.prisma.tenantStaffMembership.findFirst({
       where: {
         tenantId,
         status: 'ACTIVE',
         ...(excludeUserId ? { userId: { not: excludeUserId } } : {}),
-      },
-      include: {
         user: {
-          include: { credential: true },
+          credential: { is: { pinLookupHash: lookup } },
         },
       },
+      include: { user: true },
+    });
+    if (byLookup) {
+      throw new ConflictException({
+        status: 409,
+        errors: { pin: 'already_exists' },
+        message: conflictMessage(
+          byLookup.employeeDisplayName ||
+            byLookup.user.displayName ||
+            'another staff member',
+        ),
+      });
+    }
+
+    // Legacy: only credentials without pinLookupHash (bounded).
+    const legacy = await this.prisma.tenantStaffMembership.findMany({
+      where: {
+        tenantId,
+        status: 'ACTIVE',
+        ...(excludeUserId ? { userId: { not: excludeUserId } } : {}),
+        user: {
+          credential: { is: { pinLookupHash: null } },
+        },
+      },
+      include: {
+        user: { include: { credential: true } },
+      },
+      take: 64,
     });
 
-    for (const membership of memberships) {
+    for (const membership of legacy) {
       const hash = membership.user.credential?.passwordHash;
-      if (hash) {
-        const isMatch = await bcrypt.compare(trimmedPin, hash);
-        if (isMatch) {
-          const staffName =
+      if (!hash) continue;
+      const isMatch = await bcrypt.compare(trimmedPin, hash);
+      if (isMatch) {
+        throw new ConflictException({
+          status: 409,
+          errors: { pin: 'already_exists' },
+          message: conflictMessage(
             membership.employeeDisplayName ||
-            membership.user.displayName ||
-            'another staff member';
-          throw new ConflictException({
-            status: 409,
-            errors: { pin: 'already_exists' },
-            message: `This PIN is already in use by ${staffName} in this restaurant. Please choose a different PIN.`,
-          });
-        }
+              membership.user.displayName ||
+              'another staff member',
+          ),
+        });
       }
     }
   }
@@ -2518,14 +2566,48 @@ export class StaffCoverageService {
   }
 }
 
+/** Accepts "HH:mm" or "HH:mm:ss" (browsers often send seconds). */
+function parseHm(hhmm: string): { hours: number; minutes: number } {
+  const match = /^(\d{1,2}):(\d{2})/.exec(String(hhmm ?? '').trim());
+  if (!match) {
+    throw new UnprocessableEntityException({
+      status: 422,
+      errors: { time: 'Time must be HH:mm' },
+    });
+  }
+  const hours = Number(match[1]);
+  const minutes = Number(match[2]);
+  if (
+    !Number.isFinite(hours) ||
+    !Number.isFinite(minutes) ||
+    hours < 0 ||
+    hours > 23 ||
+    minutes < 0 ||
+    minutes > 59
+  ) {
+    throw new UnprocessableEntityException({
+      status: 422,
+      errors: { time: 'Time must be HH:mm' },
+    });
+  }
+  return { hours, minutes };
+}
+
 function timeToDate(hhmm: string): Date {
-  const [hours, minutes] = hhmm.split(':').map(Number);
+  const { hours, minutes } = parseHm(hhmm);
   return new Date(Date.UTC(1970, 0, 1, hours, minutes, 0));
 }
 
-function formatTime(value: Date): string {
-  const hours = value.getUTCHours().toString().padStart(2, '0');
-  const minutes = value.getUTCMinutes().toString().padStart(2, '0');
+function formatTime(value: Date | string): string {
+  if (typeof value === 'string') {
+    const match = /^(\d{1,2}):(\d{2})/.exec(value.trim());
+    if (match) {
+      return `${match[1].padStart(2, '0')}:${match[2]}`;
+    }
+  }
+  const date = value instanceof Date ? value : new Date(value);
+  const hours = date.getUTCHours().toString().padStart(2, '0');
+  const minutes = date.getUTCMinutes().toString().padStart(2, '0');
   return `${hours}:${minutes}`;
 }
 

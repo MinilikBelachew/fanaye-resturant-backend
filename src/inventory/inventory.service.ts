@@ -1671,6 +1671,8 @@ export class InventoryService {
       query.locationId,
     );
 
+    // Catalog + balances loaded for page summary; hard-cap SKUs so a huge
+    // tenant cannot unbounded-load. Pagination still slices in memory below.
     const ingredients = await this.prisma.inventoryIngredient.findMany({
       where: {
         tenantId: ctx.tenantId!,
@@ -1687,6 +1689,7 @@ export class InventoryService {
         },
       },
       orderBy: { name: 'asc' },
+      take: 2000,
     });
 
     let rows = ingredients.map((ing) => {

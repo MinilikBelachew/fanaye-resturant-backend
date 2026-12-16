@@ -213,7 +213,9 @@ export class MenuAdminController {
   @UseInterceptors(
     FileInterceptor('file', {
       storage: memoryStorage(),
-      limits: { fileSize: 12 * 1024 * 1024 },
+      // Compressed client uploads are typically <1.5MB; 3MB is headroom without
+      // letting raw multi‑MB phone photos spike multer memoryStorage.
+      limits: { fileSize: 3 * 1024 * 1024 },
     }),
   )
   scanFromImage(

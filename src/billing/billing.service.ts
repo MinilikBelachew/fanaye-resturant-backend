@@ -659,6 +659,7 @@ export class BillingService {
         },
       },
       orderBy: { requestedAt: 'asc' },
+      take: 100,
     });
 
     const now = Date.now();
@@ -851,6 +852,8 @@ export class BillingService {
       'Live table cross-check is for cashiers and managers.',
     );
 
+    // Hard cap before in-memory page slice — open floor rarely exceeds this;
+    // unbounded include of items/images was a RAM bomb on busy nights.
     const sessions = await this.prisma.tableSession.findMany({
       where: {
         branchId: context.branchId!,
@@ -884,6 +887,7 @@ export class BillingService {
         },
       },
       orderBy: { openedAt: 'desc' },
+      take: 150,
     });
 
     const data = sessions.map((session) => {

@@ -43,14 +43,20 @@ export class CreateShiftDefinitionDto {
   @MaxLength(100)
   name: string;
 
-  @ApiProperty({ example: '10:00', description: 'HH:mm local time' })
+  @ApiProperty({
+    example: '10:00',
+    description: 'HH:mm local time (HH:mm:ss also accepted)',
+  })
   @IsString()
-  @Matches(/^\d{2}:\d{2}$/)
+  @Matches(/^\d{1,2}:\d{2}(:\d{2})?$/)
   startLocalTime: string;
 
-  @ApiProperty({ example: '16:00', description: 'HH:mm local time' })
+  @ApiProperty({
+    example: '16:00',
+    description: 'HH:mm local time (HH:mm:ss also accepted)',
+  })
   @IsString()
-  @Matches(/^\d{2}:\d{2}$/)
+  @Matches(/^\d{1,2}:\d{2}(:\d{2})?$/)
   endLocalTime: string;
 
   @ApiPropertyOptional({ example: 15 })
@@ -71,13 +77,13 @@ export class UpdateShiftDefinitionDto {
   @ApiPropertyOptional({ example: '10:00' })
   @IsOptional()
   @IsString()
-  @Matches(/^\d{2}:\d{2}$/)
+  @Matches(/^\d{1,2}:\d{2}(:\d{2})?$/)
   startLocalTime?: string;
 
   @ApiPropertyOptional({ example: '16:00' })
   @IsOptional()
   @IsString()
-  @Matches(/^\d{2}:\d{2}$/)
+  @Matches(/^\d{1,2}:\d{2}(:\d{2})?$/)
   endLocalTime?: string;
 
   @ApiPropertyOptional()

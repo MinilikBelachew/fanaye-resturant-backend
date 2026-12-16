@@ -118,13 +118,9 @@ export class OutsideOrdersService {
       ...(ctx.roleCode === 'DISPATCHER'
         ? { source: 'DISPATCHER' }
         : { source: { not: 'DISPATCHER' } }),
+      // Waiters only see their own outside orders (not every open stationId=null row).
       ...(ctx.roleCode === 'WAITER' && ctx.staffMembershipId
-        ? {
-            OR: [
-              { stationId: null },
-              { createdByMembershipId: ctx.staffMembershipId },
-            ],
-          }
+        ? { createdByMembershipId: ctx.staffMembershipId }
         : {}),
       ...(query.status ? { status: query.status } : {}),
       ...(query.businessDate
@@ -369,7 +365,14 @@ export class OutsideOrdersService {
     return { data: closed };
   }
 
-  async requestMaterials(userId: string, outsideOrderId: string, note: string) {
+  async requestMaterials(
+    userId: string,
+    outsideOrderId: string,
+    dto: {
+      lines: Array<{ materialId: string; quantity: number }>;
+      note?: string;
+    },
+  ) {
     const ctx = await this.requireStaffContext(userId);
 
     const outsideOrder = await this.prisma.outsideOrder.findFirst({
@@ -385,6 +388,40 @@ export class OutsideOrdersService {
     if (!outsideOrder) {
       throw new NotFoundException('Outside order not found.');
     }
+
+    const lines = (dto.lines ?? []).filter((l) => Number(l.quantity) > 0);
+    if (lines.length === 0) {
+      throw new BadRequestException('Select at least one material.');
+    }
+
+    const materialIds = [...new Set(lines.map((l) => l.materialId))];
+    const materials = await this.prisma.inventoryMaterial.findMany({
+      where: {
+        id: { in: materialIds },
+        tenantId: ctx.tenantId!,
+        branchId: ctx.branchId!,
+        status: 'ACTIVE',
+        isReusable: true,
+      },
+      select: { id: true, name: true, code: true },
+    });
+    if (materials.length !== materialIds.length) {
+      throw new BadRequestException('One or more materials are invalid.');
+    }
+    const nameById = new Map(materials.map((m) => [m.id, m.name]));
+
+    const lineSummaries = lines.map((l) => ({
+      materialId: l.materialId,
+      materialName: nameById.get(l.materialId) ?? 'Material',
+      quantity: Number(l.quantity),
+    }));
+    const linesText = lineSummaries
+      .map((l) => `${l.quantity}× ${l.materialName}`)
+      .join(', ');
+    const extraNote = dto.note?.trim() || '';
+    const bodyText = extraNote
+      ? `${linesText}. Note: ${extraNote}`
+      : linesText;
 
     const waiterName = outsideOrder.createdBy?.employeeDisplayName || 'Waiter';
     const destName = outsideOrder.destinationName;
@@ -410,11 +447,12 @@ export class OutsideOrdersService {
             type: 'MATERIAL_ISSUE_REQUESTED',
             severity: 'INFO',
             title: `Material Request · ${destName}`,
-            body: `${waiterName} requested: "${note}"`,
+            body: `${waiterName} requested: ${bodyText}`,
             payloadJson: {
               outsideOrderId,
               destinationName: destName,
-              note,
+              note: extraNote || null,
+              lines: lineSummaries,
             },
           },
         });
@@ -429,11 +467,12 @@ export class OutsideOrdersService {
       branchId: ctx.branchId!,
       severity: 'INFO',
       title: `Material Request · ${destName}`,
-      body: `${waiterName} requested: ${note}`,
+      body: `${waiterName} requested: ${bodyText}`,
       payload: {
         outsideOrderId,
         destinationName: destName,
-        note,
+        note: extraNote || null,
+        lines: lineSummaries,
       },
     });
 

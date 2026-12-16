@@ -1,5 +1,7 @@
 # NestJS REST API Boilerplate (Prisma + PostgreSQL) 🚀
 
+> **Performance audit (FE + BE):** see [`docs/PERFORMANCE-AUDIT.md`](./docs/PERFORMANCE-AUDIT.md) — low-RAM / slow-network findings and fix order.
+
 [![NestJS](https://img.shields.io/badge/NestJS-%23E0234E.svg?style=for-the-badge&logo=nestjs&logoColor=white)](https://nestjs.com/)
 [![Prisma](https://img.shields.io/badge/Prisma-39827B?style=for-the-badge&logo=Prisma&logoColor=white)](https://www.prisma.io/)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-%23316192.svg?style=for-the-badge&logo=postgresql&logoColor=white)](https://www.postgresql.org/)

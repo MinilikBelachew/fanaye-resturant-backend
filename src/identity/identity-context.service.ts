@@ -27,6 +27,7 @@ import {
   MARKET_REPORTER_ROLE_CODE,
   PLATFORM_ROLE_CODE,
 } from './identity.constants';
+import { pinLookupHash } from '../auth/pin-lookup.util';
 
 export interface PinTenantMatch {
   userId: string;
@@ -502,38 +503,65 @@ export class IdentityContextService {
         trimmedPin,
         user.credential.passwordHash,
       );
+      if (isMatch && !user.credential.pinLookupHash) {
+        await this.prisma.userCredential
+          .update({
+            where: { userId: user.id },
+            data: { pinLookupHash: pinLookupHash(trimmedPin) },
+          })
+          .catch(() => undefined);
+      }
       return isMatch ? (user.email ?? null) : null;
     }
 
-    // Tenant-scoped only — never scan the whole network.
-    const users = await this.prisma.appUser.findMany({
+    const lookup = pinLookupHash(trimmedPin);
+    const membershipInclude = {
+      where: {
+        status: 'ACTIVE' as const,
+        tenantId: tenantId!,
+      },
+      include: {
+        tenant: true,
+        roleAssignments: {
+          where: { status: 'ACTIVE' as const },
+          include: { role: true },
+        },
+      },
+    };
+
+    // Fast path: indexed PIN fingerprint (O(1) candidates).
+    let users = await this.prisma.appUser.findMany({
       where: {
         accountStatus: 'ACTIVE',
+        credential: { is: { pinLookupHash: lookup } },
         staffMemberships: {
-          some: {
-            status: 'ACTIVE',
-            tenantId: tenantId!,
-          },
+          some: { status: 'ACTIVE', tenantId: tenantId! },
         },
       },
       include: {
         credential: true,
-        staffMemberships: {
-          where: {
-            status: 'ACTIVE',
-            tenantId: tenantId!,
-          },
-          include: {
-            tenant: true,
-            roleAssignments: {
-              where: { status: 'ACTIVE' },
-              include: { role: true },
-            },
+        staffMemberships: membershipInclude,
+      },
+      take: 8,
+    });
+
+    // Legacy fallback: staff without pinLookupHash yet (bounded scan).
+    if (users.length === 0) {
+      users = await this.prisma.appUser.findMany({
+        where: {
+          accountStatus: 'ACTIVE',
+          credential: { is: { pinLookupHash: null } },
+          staffMemberships: {
+            some: { status: 'ACTIVE', tenantId: tenantId! },
           },
         },
-      },
-      take: 64,
-    });
+        include: {
+          credential: true,
+          staffMemberships: membershipInclude,
+        },
+        take: 64,
+      });
+    }
 
     const matches: PinTenantMatch[] = [];
 
@@ -542,6 +570,14 @@ export class IdentityContextService {
       if (cred?.passwordHash && user.email) {
         const isMatch = await bcrypt.compare(trimmedPin, cred.passwordHash);
         if (isMatch) {
+          if (!cred.pinLookupHash) {
+            await this.prisma.userCredential
+              .update({
+                where: { userId: user.id },
+                data: { pinLookupHash: lookup },
+              })
+              .catch(() => undefined);
+          }
           const membership = user.staffMemberships[0];
           const role = membership?.roleAssignments[0]?.role.code || 'WAITER';
           matches.push({

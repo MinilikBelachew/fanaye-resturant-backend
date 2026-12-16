@@ -93,6 +93,34 @@ export class ReturnOrderMaterialsDto {
   note?: string;
 }
 
+export class RequestMaterialsLineDto {
+  @ApiProperty({ description: 'Inventory material the waiter is requesting' })
+  @IsUUID()
+  materialId: string;
+
+  @ApiProperty({ example: 5, description: 'Quantity requested' })
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0.001)
+  quantity: number;
+}
+
+export class RequestMaterialsDto {
+  @ApiProperty({ type: [RequestMaterialsLineDto] })
+  @IsArray()
+  @ArrayMinSize(1)
+  @ValidateNested({ each: true })
+  @Type(() => RequestMaterialsLineDto)
+  lines: RequestMaterialsLineDto[];
+
+  @ApiPropertyOptional({
+    example: 'Need these for tsenage hintsa lunch delivery',
+  })
+  @IsOptional()
+  @IsString()
+  note?: string;
+}
+
 export class AuditMaterialIssueDto {
   @ApiProperty({
     enum: ['APPROVE', 'DISPUTE'],

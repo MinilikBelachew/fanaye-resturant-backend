@@ -1253,6 +1253,7 @@ export class FloorService {
         items: { select: { state: true, cancelledAt: true } },
       },
       orderBy: { openedAt: 'desc' },
+      take: 200,
     });
 
     const data: DispatcherCallDto[] = orders.map((order) => {
@@ -1507,27 +1508,47 @@ export class FloorService {
         archivedAt: null,
         NOT: { code: CALL_PICKUP_LOCATION },
       },
+      select: {
+        id: true,
+        code: true,
+        name: true,
+        sortOrder: true,
+        isVip: true,
+      },
       orderBy: { sortOrder: 'asc' },
     });
 
+    // Slim select: UI only needs location scalars + open session waiter name + item states.
     const tables = await this.prisma.diningTable.findMany({
       where: {
         branchId: context.branchId!,
         archivedAt: null,
         location: { NOT: { code: CALL_PICKUP_LOCATION } },
       },
-      include: {
-        location: true,
-        assignedWaiter: true,
+      select: {
+        id: true,
+        displayName: true,
+        displayNumber: true,
+        locationId: true,
+        status: true,
+        isVip: true,
+        version: true,
+        location: {
+          select: { name: true, code: true, isVip: true, sortOrder: true },
+        },
         sessions: {
           where: OPEN_SESSION,
-          include: {
-            primaryWaiter: true,
-            orderItems: {
-              select: { state: true },
-            },
-          },
           take: 1,
+          select: {
+            id: true,
+            status: true,
+            openedAt: true,
+            guestCount: true,
+            primaryWaiterMembershipId: true,
+            version: true,
+            primaryWaiter: { select: { employeeDisplayName: true } },
+            orderItems: { select: { state: true } },
+          },
         },
       },
       orderBy: [{ location: { sortOrder: 'asc' } }, { sortOrder: 'asc' }],
@@ -1545,7 +1566,11 @@ export class FloorService {
           shiftDefinitionId,
           dayCode: day.dayCode,
         },
-        include: { waiter: true },
+        select: {
+          diningTableId: true,
+          waiterMembershipId: true,
+          waiter: { select: { employeeDisplayName: true } },
+        },
       });
       for (const row of rows) {
         coverageByTable.set(row.diningTableId, {
@@ -1575,7 +1600,7 @@ export class FloorService {
         visitStartedAt: session?.openedAt ?? null,
         guestCount: session?.guestCount ?? null,
         primaryWaiterMembershipId: session?.primaryWaiterMembershipId ?? null,
-        waiterName: session?.primaryWaiter.employeeDisplayName ?? null,
+        waiterName: session?.primaryWaiter?.employeeDisplayName ?? null,
         assignedWaiterMembershipId,
         assignedWaiterName,
         mine: session?.primaryWaiterMembershipId === context.staffMembershipId,

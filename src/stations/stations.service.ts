@@ -1457,6 +1457,7 @@ export class StationsService {
         },
       },
       orderBy: { confirmedAt: 'desc' },
+      take: 2000,
     });
 
     type DishBucket = {

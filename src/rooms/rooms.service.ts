@@ -40,6 +40,7 @@ import {
   VoidFolioItemDto,
 } from './dto/rooms.dto';
 
+/** Full include for single-stay folio / mutations that need rich graphs. */
 const STAY_SUMMARY_INCLUDE = {
   hotelRoom: true,
   entitlements: {
@@ -52,6 +53,46 @@ const STAY_SUMMARY_INCLUDE = {
   payments: {
     where: { voidedAt: null },
     orderBy: { paidAt: 'asc' as const },
+  },
+  sessions: {
+    where: { status: { not: 'CLOSED' } },
+    take: 1,
+    orderBy: { openedAt: 'desc' as const },
+    select: { id: true, status: true, version: true },
+  },
+} satisfies Prisma.RoomStayInclude;
+
+/**
+ * Slim include for Front Desk lists + KPI summary.
+ * Enough for computeFolioTotals / toStayDto without shipping full charge rows.
+ */
+const STAY_LIST_INCLUDE = {
+  hotelRoom: {
+    select: {
+      roomNumber: true,
+      roomType: true,
+      floor: true,
+      wing: true,
+      status: true,
+    },
+  },
+  entitlements: {
+    orderBy: { businessDate: 'asc' as const },
+    select: {
+      id: true,
+      mealType: true,
+      businessDate: true,
+      qtyAllowed: true,
+      qtyUsed: true,
+    },
+  },
+  folioCharges: {
+    where: { voidedAt: null },
+    select: { chargeType: true, totalAmount: true },
+  },
+  payments: {
+    where: { voidedAt: null },
+    select: { paymentStage: true, amount: true },
   },
   sessions: {
     where: { status: { not: 'CLOSED' } },
@@ -409,8 +450,9 @@ export class RoomsService {
     await this.requireRoomServiceEnabled(context);
     const rows = await this.prisma.roomStay.findMany({
       where: { branchId: context.branchId!, status: 'IN_HOUSE' },
-      include: STAY_SUMMARY_INCLUDE,
+      include: STAY_LIST_INCLUDE,
       orderBy: { checkInAt: 'desc' },
+      take: 200,
     });
     return {
       data: rows.map((row) => this.toStayDto(row)),
@@ -482,7 +524,7 @@ export class RoomsService {
             }
           : {}),
       },
-      include: STAY_SUMMARY_INCLUDE,
+      include: STAY_LIST_INCLUDE,
       orderBy:
         statusParam === 'RESERVED'
           ? { checkInAt: 'asc' }
@@ -524,6 +566,8 @@ export class RoomsService {
 
     const nights = computeNights(startAt, endAt);
     const hours = computeHours(startAt, endAt);
+    // Overlap: requested [startAt, endAt) vs stay [plannedCheckIn|checkIn, plannedCheckOut).
+    // Push the date window into SQL so we do not load every active stay for every room.
     const rooms = await this.prisma.hotelRoom.findMany({
       where: { branchId: context.branchId!, archivedAt: null },
       include: {
@@ -532,6 +576,16 @@ export class RoomsService {
           where: {
             status: { in: ['RESERVED', 'IN_HOUSE'] },
             ...(excludeStayId ? { id: { not: excludeStayId } } : {}),
+            plannedCheckOutAt: { gt: startAt },
+            OR: [
+              { plannedCheckInAt: { lt: endAt } },
+              {
+                AND: [
+                  { plannedCheckInAt: null },
+                  { checkInAt: { lt: endAt } },
+                ],
+              },
+            ],
           },
           select: {
             id: true,
@@ -550,6 +604,7 @@ export class RoomsService {
     });
 
     const data = rooms.map((room) => {
+      // Belt-and-suspenders for coalesce(plannedCheckInAt, checkInAt) edge cases.
       const conflicts = room.stays.filter((s) => {
         const sStart = s.plannedCheckInAt ?? s.checkInAt;
         const sEnd = s.plannedCheckOutAt;
@@ -1282,27 +1337,77 @@ export class RoomsService {
     const stay = await this.prisma.roomStay.findFirst({
       where: { id: stayId, branchId: context.branchId! },
       include: {
-        hotelRoom: true,
+        hotelRoom: {
+          select: {
+            roomNumber: true,
+            roomType: true,
+            floor: true,
+            wing: true,
+            status: true,
+          },
+        },
         tenant: { select: { displayName: true } },
         branch: { select: { name: true } },
         checkedInBy: { select: { employeeDisplayName: true } },
         checkedOutBy: { select: { employeeDisplayName: true } },
-        entitlements: { orderBy: { businessDate: 'asc' } },
+        entitlements: {
+          orderBy: { businessDate: 'asc' },
+          select: {
+            id: true,
+            mealType: true,
+            businessDate: true,
+            qtyAllowed: true,
+            qtyUsed: true,
+          },
+        },
+        // Keep voided rows — folio UI shows them struck through.
         folioCharges: {
-          include: {
+          orderBy: { createdAt: 'asc' },
+          select: {
+            id: true,
+            chargeType: true,
+            description: true,
+            quantity: true,
+            unitAmount: true,
+            totalAmount: true,
+            billId: true,
+            businessDate: true,
+            voidedAt: true,
+            voidReason: true,
+            createdAt: true,
             createdBy: { select: { employeeDisplayName: true } },
             bill: { select: { id: true, billNumber: true, totalAmount: true } },
           },
-          orderBy: { createdAt: 'asc' },
         },
         payments: {
-          include: {
+          orderBy: { paidAt: 'asc' },
+          select: {
+            id: true,
+            paymentStage: true,
+            method: true,
+            bankProvider: true,
+            referenceNumber: true,
+            receiptImageUrl: true,
+            amount: true,
+            note: true,
+            businessDate: true,
+            voidedAt: true,
+            voidReason: true,
+            paidAt: true,
             collectedBy: { select: { employeeDisplayName: true } },
           },
-          orderBy: { paidAt: 'asc' },
         },
+        // Folio only needs open room-service sessions (CLOSED filtered on FE too).
         sessions: {
-          include: {
+          where: { status: { not: 'CLOSED' } },
+          orderBy: { openedAt: 'desc' },
+          select: {
+            id: true,
+            status: true,
+            version: true,
+            openedAt: true,
+            closedAt: true,
+            closeReason: true,
             primaryWaiter: { select: { employeeDisplayName: true } },
             bill: {
               select: {
@@ -1324,7 +1429,6 @@ export class RoomsService {
               },
             },
           },
-          orderBy: { openedAt: 'desc' },
         },
       },
     });
@@ -1350,9 +1454,11 @@ export class RoomsService {
           ...stay,
           folioCharges: stay.folioCharges.filter((c) => !c.voidedAt),
           payments: stay.payments.filter((p) => !p.voidedAt),
-          sessions: stay.sessions
-            .filter((s) => s.status !== 'CLOSED')
-            .map((s) => ({ id: s.id, status: s.status, version: s.version })),
+          sessions: stay.sessions.map((s) => ({
+            id: s.id,
+            status: s.status,
+            version: s.version,
+          })),
         }),
         restaurantName: stay.tenant.displayName,
         branchName: stay.branch.name,
@@ -1624,7 +1730,8 @@ export class RoomsService {
           branchId: context.branchId!,
           status: { in: ['IN_HOUSE', 'RESERVED'] },
         },
-        include: STAY_SUMMARY_INCLUDE,
+        include: STAY_LIST_INCLUDE,
+        take: 300,
       }),
       this.prisma.roomStayPayment.findMany({
         where: {
@@ -1644,6 +1751,7 @@ export class RoomsService {
           collectedBy: { select: { id: true, employeeDisplayName: true } },
         },
         orderBy: { paidAt: 'desc' },
+        take: 500,
       }),
       this.prisma.roomFolioCharge.findMany({
         where: {
@@ -1653,17 +1761,19 @@ export class RoomsService {
         },
         select: { chargeType: true, totalAmount: true },
       }),
-      this.prisma.roomStayPayment.findMany({
+      this.prisma.roomStayPayment.groupBy({
+        by: ['paymentStage'],
         where: {
           branchId: context.branchId!,
           voidedAt: null,
           method: 'CASH',
         },
-        select: { amount: true, paymentStage: true },
+        _sum: { amount: true },
       }),
-      this.prisma.roomCashHandover.findMany({
+      this.prisma.roomCashHandover.groupBy({
+        by: ['status'],
         where: { branchId: context.branchId! },
-        select: { amount: true, status: true },
+        _sum: { amount: true },
       }),
       this.prisma.roomCashHandover.findMany({
         where: { branchId: context.branchId! },
@@ -1770,16 +1880,18 @@ export class RoomsService {
         .reduce((acc, c) => acc + num(c.totalAmount), 0),
     );
 
-    const allTimeNetCash = allCashPaymentsAgg.reduce((acc, p) => {
-      const raw = num(p.amount);
-      return acc + (p.paymentStage === 'REFUND' ? -Math.abs(raw) : raw);
+    const allTimeNetCash = allCashPaymentsAgg.reduce((acc, row) => {
+      const raw = num(row._sum.amount);
+      return (
+        acc + (row.paymentStage === 'REFUND' ? -Math.abs(raw) : raw)
+      );
     }, 0);
     const confirmedHandoverTotal = allHandovers
       .filter((h) => h.status === 'CONFIRMED')
-      .reduce((acc, h) => acc + num(h.amount), 0);
+      .reduce((acc, h) => acc + num(h._sum.amount), 0);
     const pendingHandoverTotal = allHandovers
       .filter((h) => h.status === 'PENDING')
-      .reduce((acc, h) => acc + num(h.amount), 0);
+      .reduce((acc, h) => acc + num(h._sum.amount), 0);
     const cashInDrawer = round2(
       Math.max(0, allTimeNetCash - confirmedHandoverTotal - pendingHandoverTotal),
     );

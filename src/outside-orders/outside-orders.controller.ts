@@ -20,6 +20,7 @@ import {
 import {
   AuditMaterialIssueDto,
   IssueOrderMaterialsDto,
+  RequestMaterialsDto,
   ReturnOrderMaterialsDto,
 } from './dto/material-workflow.dto';
 
@@ -92,18 +93,15 @@ export class OutsideOrdersController {
 
   @Post(':id/request-materials')
   @ApiOperation({
-    summary: 'Waiter sends tableware/equipment request note to kitchen',
+    summary:
+      'Waiter requests returnable materials (with quantities) for an outside order',
   })
   requestMaterials(
     @Request() req,
     @Param('id', ParseUUIDPipe) id: string,
-    @Body() dto: { note: string },
+    @Body() dto: RequestMaterialsDto,
   ) {
-    return this.outsideOrders.requestMaterials(
-      String(req.user.id),
-      id,
-      dto.note,
-    );
+    return this.outsideOrders.requestMaterials(String(req.user.id), id, dto);
   }
 
   // ─── Returnable Materials Workflow ─────────────────────────────────────────
