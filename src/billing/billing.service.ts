@@ -3535,7 +3535,7 @@ export class BillingService {
 
     // Allow up to 200 rows so dashboards can break down channels;
     // KPI totals still use aggregates over the full filtered set.
-    const limit = Math.min(200, Math.max(1, Number(range?.limit) || 50));
+    const limit = Math.min(200, Math.max(1, Number(range?.limit) || 100));
     const [total, agg, cashAgg, transferAgg, allTransferRows] =
       await Promise.all([
         this.prisma.payment.count({ where }),
