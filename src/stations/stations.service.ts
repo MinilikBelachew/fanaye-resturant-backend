@@ -860,6 +860,18 @@ export class StationsService {
     return map[branchId] || 'chime';
   }
 
+  private async getKitchenVoiceAnnounceEnabled(
+    tenantId: string,
+    branchId: string,
+  ): Promise<boolean> {
+    const row = await this.prisma.tenantEntitlement.findFirst({
+      where: { tenantId, entitlementKey: 'KITCHEN_VOICE_ANNOUNCE_BY_BRANCH' },
+      orderBy: { createdAt: 'desc' },
+    });
+    const map = (row?.valueJson as Record<string, boolean> | null) ?? {};
+    return Boolean(map[branchId]);
+  }
+
   private async getCashierMayDecideBillCancellations(
     tenantId: string,
     branchId: string,
@@ -878,23 +890,29 @@ export class StationsService {
   async getChefSettings(userId: string, branchId?: string) {
     const context = await this.requireBranch(userId);
     const targetBranchId = branchId || context.branchId!;
-    const [settings, kitchenOrderSoundEnabled, kitchenOrderSoundPreset, roleAccess] =
-      await Promise.all([
-        this.prisma.branchSettings.findUnique({
-          where: { branchId: targetBranchId },
-          select: {
-            chefAssignmentEnabled: true,
-            stationInventoryEnabled: true,
-            waiterCanGenerateBill: true,
-            dispatcherCanGenerateBill: true,
-            waiterFloorMode: true,
-            businessDayCutoffHour: true,
-          },
-        }),
-        this.getKitchenSoundEnabled(context.tenantId!, targetBranchId),
-        this.getKitchenSoundPreset(context.tenantId!, targetBranchId),
-        loadRoleAccessGrants(this.prisma, context.tenantId!, targetBranchId),
-      ]);
+    const [
+      settings,
+      kitchenOrderSoundEnabled,
+      kitchenOrderSoundPreset,
+      kitchenOrderVoiceAnnounceEnabled,
+      roleAccess,
+    ] = await Promise.all([
+      this.prisma.branchSettings.findUnique({
+        where: { branchId: targetBranchId },
+        select: {
+          chefAssignmentEnabled: true,
+          stationInventoryEnabled: true,
+          waiterCanGenerateBill: true,
+          dispatcherCanGenerateBill: true,
+          waiterFloorMode: true,
+          businessDayCutoffHour: true,
+        },
+      }),
+      this.getKitchenSoundEnabled(context.tenantId!, targetBranchId),
+      this.getKitchenSoundPreset(context.tenantId!, targetBranchId),
+      this.getKitchenVoiceAnnounceEnabled(context.tenantId!, targetBranchId),
+      loadRoleAccessGrants(this.prisma, context.tenantId!, targetBranchId),
+    ]);
     return {
       branchId: targetBranchId,
       chefAssignmentEnabled: settings?.chefAssignmentEnabled ?? false,
@@ -909,6 +927,7 @@ export class StationsService {
       ),
       kitchenOrderSoundEnabled,
       kitchenOrderSoundPreset,
+      kitchenOrderVoiceAnnounceEnabled,
       ...roleAccess,
     };
   }
@@ -921,6 +940,7 @@ export class StationsService {
       stationInventoryEnabled?: boolean;
       kitchenOrderSoundEnabled?: boolean;
       kitchenOrderSoundPreset?: string;
+      kitchenOrderVoiceAnnounceEnabled?: boolean;
       waiterCanGenerateBill?: boolean;
       dispatcherCanGenerateBill?: boolean;
       waiterFloorMode?: 'SHIFT' | 'ROSTER';
@@ -1140,6 +1160,38 @@ export class StationsService {
       }
     }
 
+    if (dto.kitchenOrderVoiceAnnounceEnabled !== undefined) {
+      const existingRow = await this.prisma.tenantEntitlement.findFirst({
+        where: {
+          tenantId: context.tenantId!,
+          entitlementKey: 'KITCHEN_VOICE_ANNOUNCE_BY_BRANCH',
+        },
+        orderBy: { createdAt: 'desc' },
+      });
+      const prevMap =
+        (existingRow?.valueJson as Record<string, boolean> | null) ?? {};
+      const nextMap = {
+        ...prevMap,
+        [targetBranchId]: Boolean(dto.kitchenOrderVoiceAnnounceEnabled),
+      };
+      if (existingRow) {
+        await this.prisma.tenantEntitlement.update({
+          where: { id: existingRow.id },
+          data: { valueJson: nextMap, changedByUserId: userId },
+        });
+      } else {
+        await this.prisma.tenantEntitlement.create({
+          data: {
+            tenantId: context.tenantId!,
+            entitlementKey: 'KITCHEN_VOICE_ANNOUNCE_BY_BRANCH',
+            valueJson: nextMap,
+            effectiveFrom: new Date(),
+            changedByUserId: userId,
+          },
+        });
+      }
+    }
+
     const roleAccessKeys: RoleAccessGrantKey[] = [
       'cashierMayDecideBillCancellations',
       'cashierMayAssignTables',
@@ -1187,12 +1239,17 @@ export class StationsService {
       });
     }
 
-    const [kitchenOrderSoundEnabled, kitchenOrderSoundPreset, roleAccess] =
-      await Promise.all([
-        this.getKitchenSoundEnabled(context.tenantId!, targetBranchId),
-        this.getKitchenSoundPreset(context.tenantId!, targetBranchId),
-        loadRoleAccessGrants(this.prisma, context.tenantId!, targetBranchId),
-      ]);
+    const [
+      kitchenOrderSoundEnabled,
+      kitchenOrderSoundPreset,
+      kitchenOrderVoiceAnnounceEnabled,
+      roleAccess,
+    ] = await Promise.all([
+      this.getKitchenSoundEnabled(context.tenantId!, targetBranchId),
+      this.getKitchenSoundPreset(context.tenantId!, targetBranchId),
+      this.getKitchenVoiceAnnounceEnabled(context.tenantId!, targetBranchId),
+      loadRoleAccessGrants(this.prisma, context.tenantId!, targetBranchId),
+    ]);
 
     return {
       branchId: targetBranchId,
@@ -1204,6 +1261,7 @@ export class StationsService {
       businessDayCutoffHour,
       kitchenOrderSoundEnabled,
       kitchenOrderSoundPreset,
+      kitchenOrderVoiceAnnounceEnabled,
       ...roleAccess,
     };
   }

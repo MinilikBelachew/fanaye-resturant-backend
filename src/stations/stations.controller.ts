@@ -76,6 +76,7 @@ export class StationsController {
       stationInventoryEnabled?: boolean;
       kitchenOrderSoundEnabled?: boolean;
       kitchenOrderSoundPreset?: string;
+      kitchenOrderVoiceAnnounceEnabled?: boolean;
       waiterCanGenerateBill?: boolean;
       dispatcherCanGenerateBill?: boolean;
       waiterFloorMode?: 'SHIFT' | 'ROSTER';
