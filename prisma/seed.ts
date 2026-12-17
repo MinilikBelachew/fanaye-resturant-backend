@@ -20,6 +20,7 @@ import {
   type BranchRuntime,
 } from './seed/history';
 import { seedFinanceCategories } from './seed/finance';
+import { seedInventory } from './seed/inventory';
 import { seedMarketPrices } from './seed/market-prices';
 import { atTime, businessDateOnly, id, startOfDay } from './seed/ids';
 
@@ -35,6 +36,7 @@ async function seedRolesAndPlans() {
     { id: 6, code: 'DISPATCHER', name: 'Dispatcher' },
     { id: 7, code: 'STORE_MANAGER', name: 'Store manager' },
     { id: 8, code: 'RECEPTIONIST', name: 'Receptionist' },
+    { id: 10, code: 'PURCHASER', name: 'Purchaser' },
     { id: 11, code: 'BUTCHER', name: 'Butcher' },
     { id: 12, code: 'FNB_MANAGER', name: 'F&B Manager' },
   ];
@@ -1151,6 +1153,7 @@ async function main() {
   console.log('Today open shift sessions seeded.');
 
   await seedTwoYearHistory(prisma, branchRuntimes);
+  await seedInventory(prisma);
   await seedMarketPrices(prisma);
   await seedLandingTestimonials(prisma);
 

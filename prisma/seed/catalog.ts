@@ -495,6 +495,24 @@ export const STAFF: Array<{
       restaurantRole: 'RECEPTIONIST',
       branchKey: 'bole',
     },
+    {
+      id: '55555555-5555-4555-8555-55555555556a',
+      email: 'store.bole@mamas.et',
+      phone: '+251911000020',
+      displayName: 'Bole Storekeeper',
+      pin: '2112',
+      restaurantRole: 'STORE_MANAGER',
+      branchKey: 'bole',
+    },
+    {
+      id: '55555555-5555-4555-8555-55555555556b',
+      email: 'purchase.bole@mamas.et',
+      phone: '+251911000029',
+      displayName: 'Bole Purchaser',
+      pin: '2113',
+      restaurantRole: 'PURCHASER',
+      branchKey: 'bole',
+    },
     // Piassa
     {
       id: '55555555-5555-4555-8555-555555555571',

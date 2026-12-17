@@ -469,6 +469,14 @@ export class UpdateCountLinesDto {
   lines: CountLineInputDto[];
 }
 
+export const COUNT_SCOPES = [
+  'ALL',
+  'WITH_STOCK',
+  'STATION_RECIPES',
+  'SELECTED',
+] as const;
+export type CountScope = (typeof COUNT_SCOPES)[number];
+
 export class StartCountDto {
   @ApiPropertyOptional()
   @IsOptional()
@@ -482,6 +490,24 @@ export class StartCountDto {
   @IsOptional()
   @IsUUID()
   locationId?: string;
+
+  @ApiPropertyOptional({
+    enum: COUNT_SCOPES,
+    description:
+      'ALL = every active item; WITH_STOCK = items with balance at this store; STATION_RECIPES = items used by this station menu (+ stock); SELECTED = ingredientIds only',
+  })
+  @IsOptional()
+  @IsIn([...COUNT_SCOPES])
+  scope?: CountScope;
+
+  @ApiPropertyOptional({
+    type: [String],
+    description: 'Required when scope=SELECTED; optional extra ids for other scopes',
+  })
+  @IsOptional()
+  @IsArray()
+  @IsUUID('4', { each: true })
+  ingredientIds?: string[];
 }
 
 export class InventoryListQueryDto {
@@ -563,6 +589,15 @@ export class InventoryListQueryDto {
   @IsOptional()
   @IsString()
   scope?: string;
+
+  @ApiPropertyOptional({
+    enum: COUNT_SCOPES,
+    description:
+      'Filter catalog/stock rows: ALL | WITH_STOCK | STATION_RECIPES (needs locationId)',
+  })
+  @IsOptional()
+  @IsIn([...COUNT_SCOPES])
+  itemScope?: CountScope;
 }
 
 export class TransferLineInputDto {

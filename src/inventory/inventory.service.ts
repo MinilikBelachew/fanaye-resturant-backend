@@ -1268,6 +1268,11 @@ export class InventoryService {
       query.locationId,
     );
     const { page, limit, skip } = this.pageOf(query);
+    const scopedIds = await this.resolveListItemScopeIds(
+      ctx.tenantId!,
+      locationId,
+      query.itemScope,
+    );
     const where: Prisma.InventoryIngredientWhereInput = {
       tenantId: ctx.tenantId!,
       status: query.status || 'ACTIVE',
@@ -1275,6 +1280,7 @@ export class InventoryService {
       ...(query.q?.trim()
         ? { name: { contains: query.q.trim(), mode: 'insensitive' } }
         : {}),
+      ...(scopedIds ? { id: { in: scopedIds } } : {}),
     };
     const [total, rows] = await Promise.all([
       this.prisma.inventoryIngredient.count({ where }),
@@ -1670,6 +1676,11 @@ export class InventoryService {
       ctx,
       query.locationId,
     );
+    const scopedIds = await this.resolveListItemScopeIds(
+      ctx.tenantId!,
+      locationId,
+      query.itemScope,
+    );
 
     // Catalog + balances loaded for page summary; hard-cap SKUs so a huge
     // tenant cannot unbounded-load. Pagination still slices in memory below.
@@ -1681,6 +1692,7 @@ export class InventoryService {
         ...(query.q?.trim()
           ? { name: { contains: query.q.trim(), mode: 'insensitive' } }
           : {}),
+        ...(scopedIds ? { id: { in: scopedIds } } : {}),
       },
       include: {
         balances: locationId ? { where: { locationId } } : true,
@@ -4156,10 +4168,38 @@ export class InventoryService {
       );
     }
 
+    const defaultScope =
+      location.type === 'STATION_STORE' ? 'STATION_RECIPES' : 'ALL';
+    const scope = dto.scope ?? defaultScope;
+    if (
+      scope === 'SELECTED' &&
+      (!dto.ingredientIds || dto.ingredientIds.length === 0)
+    ) {
+      throw new BadRequestException(
+        'Pick at least one item when starting a selected-item count.',
+      );
+    }
+
+    const ingredientIds = await this.resolveCountIngredientIds({
+      tenantId: ctx.tenantId!,
+      location,
+      scope,
+      selectedIds: dto.ingredientIds,
+    });
+
+    if (ingredientIds.length === 0) {
+      throw new BadRequestException(
+        location.type === 'STATION_STORE'
+          ? 'No items for this station yet. Request stock from the restaurant store, or start a selected-item count.'
+          : 'No items match this count filter.',
+      );
+    }
+
     const ingredients = await this.prisma.inventoryIngredient.findMany({
       where: {
         tenantId: ctx.tenantId!,
         status: 'ACTIVE',
+        id: { in: ingredientIds },
       },
       include: { balances: { where: { locationId: location.id } } },
       orderBy: { name: 'asc' },
@@ -4191,6 +4231,123 @@ export class InventoryService {
     });
 
     return this.getCount(userId, session.id);
+  }
+
+  /** null = no extra id filter; [] = match nothing. */
+  private async resolveListItemScopeIds(
+    tenantId: string,
+    locationId: string | null,
+    itemScope?: string | null,
+  ): Promise<string[] | null> {
+    if (!itemScope || itemScope === 'ALL' || itemScope === 'SELECTED') {
+      return null;
+    }
+    if (!locationId) {
+      if (itemScope === 'STATION_RECIPES' || itemScope === 'WITH_STOCK') {
+        return [];
+      }
+      return null;
+    }
+    const location = await this.prisma.inventoryLocation.findFirst({
+      where: { id: locationId, tenantId },
+      select: { id: true, type: true, stationId: true, branchId: true },
+    });
+    if (!location) return [];
+    if (
+      itemScope === 'STATION_RECIPES' &&
+      location.type !== 'STATION_STORE'
+    ) {
+      // Branch/main: fall back to items that have stock at this location.
+      return this.resolveCountIngredientIds({
+        tenantId,
+        location,
+        scope: 'WITH_STOCK',
+      });
+    }
+    return this.resolveCountIngredientIds({
+      tenantId,
+      location,
+      scope: itemScope as 'WITH_STOCK' | 'STATION_RECIPES',
+    });
+  }
+
+  private async resolveCountIngredientIds(args: {
+    tenantId: string;
+    location: {
+      id: string;
+      type: string;
+      stationId?: string | null;
+      branchId?: string | null;
+    };
+    scope: 'ALL' | 'WITH_STOCK' | 'STATION_RECIPES' | 'SELECTED';
+    selectedIds?: string[];
+  }): Promise<string[]> {
+    const { tenantId, location, scope, selectedIds } = args;
+
+    if (scope === 'SELECTED') {
+      const rows = await this.prisma.inventoryIngredient.findMany({
+        where: {
+          tenantId,
+          status: 'ACTIVE',
+          id: { in: selectedIds ?? [] },
+        },
+        select: { id: true },
+      });
+      return rows.map((r) => r.id);
+    }
+
+    if (scope === 'ALL') {
+      const rows = await this.prisma.inventoryIngredient.findMany({
+        where: { tenantId, status: 'ACTIVE' },
+        select: { id: true },
+      });
+      return rows.map((r) => r.id);
+    }
+
+    const withStockIds = (
+      await this.prisma.inventoryStockBalance.findMany({
+        where: {
+          locationId: location.id,
+          onHandQty: { not: 0 },
+        },
+        select: { ingredientId: true },
+      })
+    ).map((b) => b.ingredientId);
+
+    if (scope === 'WITH_STOCK') {
+      return [...new Set(withStockIds)];
+    }
+
+    // STATION_RECIPES: menu recipes for this station (+ any stock already here)
+    let stationId = location.stationId ?? null;
+    if (!stationId && location.type === 'STATION_STORE') {
+      const loc = await this.prisma.inventoryLocation.findFirst({
+        where: { id: location.id },
+        select: { stationId: true },
+      });
+      stationId = loc?.stationId ?? null;
+    }
+    if (!stationId) {
+      throw new BadRequestException(
+        'Station recipe filter only works on a station store. Pick a station store or another filter.',
+      );
+    }
+
+    const recipeIds = (
+      await this.prisma.menuItemRecipeLine.findMany({
+        where: {
+          tenantId,
+          menuItem: {
+            preparationStationId: stationId,
+            status: 'ACTIVE',
+          },
+        },
+        select: { ingredientId: true },
+      })
+    ).map((r) => r.ingredientId);
+
+    const extra = (selectedIds ?? []).filter(Boolean);
+    return [...new Set([...recipeIds, ...withStockIds, ...extra])];
   }
 
   async getCount(userId: string, sessionId: string) {
@@ -4313,15 +4470,15 @@ export class InventoryService {
     if (session.status !== 'DRAFT') {
       throw new BadRequestException('Count already posted.');
     }
-    const missing = session.lines.filter((l) => l.countedQty == null);
-    if (missing.length > 0) {
+    const filled = session.lines.filter((l) => l.countedQty != null);
+    if (filled.length === 0) {
       throw new BadRequestException(
-        'All count lines need a counted quantity before posting.',
+        'Enter at least one counted quantity before posting. Blank lines stay unchanged.',
       );
     }
 
     await this.prisma.$transaction(async (tx) => {
-      for (const line of session.lines) {
+      for (const line of filled) {
         const counted = dec(line.countedQty!);
         const book = dec(line.bookQtySnapshot);
         const delta = counted.minus(book);
@@ -4413,23 +4570,24 @@ export class InventoryService {
 
     for (const line of recipe) {
       // Recipe qty is editable portion (EP) in the line's typed unit.
+      // Convert the full line amount (per-serving × order qty) before rounding so
+      // pack multiples land cleanly (e.g. 96 cups → exactly 1 kilo, not 0.9984).
       const typedUnit = line.unit ?? line.ingredient.unit;
-      const epPerServingBase = roundQty(
-        await toBaseQty(
-          tx,
-          orderItem.tenantId,
-          num(line.quantityPerServing),
-          typedUnit,
-          line.ingredient.unit,
-          line.ingredient.name,
-        ),
+      const epTotalTyped =
+        num(line.quantityPerServing) * num(orderItem.quantity);
+      const epTotalBase = await toBaseQty(
+        tx,
+        orderItem.tenantId,
+        epTotalTyped,
+        typedUnit,
+        line.ingredient.unit,
+        line.ingredient.name,
       );
-      // Convert EP to purchased (AP) using yield %.
+      // Convert EP to purchased (AP) using yield %, then round once.
       const yieldPct = num(line.ingredient.standardYieldPercent);
       const yieldFrac = yieldPct > 0 && yieldPct <= 100 ? yieldPct / 100 : 1;
-      const epPerServing = epPerServingBase;
-      const apPerServing = epPerServing / yieldFrac;
-      const delta = dec(apPerServing).mul(orderItem.quantity).negated();
+      const apTotalBase = roundQty(epTotalBase / yieldFrac);
+      const delta = dec(apTotalBase).negated();
       await this.applyDelta(
         tx,
         {
@@ -4445,7 +4603,7 @@ export class InventoryService {
           orderItemId: orderItem.id,
           note:
             yieldFrac < 1
-              ? `Recipe depletion (EP ${epPerServing} → AP ${roundMoney4(apPerServing)} @ ${yieldPct}% yield)`
+              ? `Recipe depletion (EP ${roundQty(epTotalBase)} → AP ${roundMoney4(apTotalBase)} @ ${yieldPct}% yield)`
               : 'Recipe depletion',
         },
       );
