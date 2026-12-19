@@ -1,4 +1,10 @@
 import {
+  checkGeneration,
+  checkPayment,
+  financialConflict,
+  lockSeat,
+} from './financial-guard';
+import {
   ConflictException,
   ForbiddenException,
   Injectable,
@@ -57,7 +63,7 @@ const REQUESTABLE = ['OPEN', 'ACTIVE_ORDER', 'ATTENTION_REQUIRED'];
 /** Waiter-like roles that own a table session (not a CASL subject — ownership). */
 const SHIFT_OWNER_ROLES = ['WAITER', 'DISPATCHER'];
 const CHARGEABLE_ITEM = (state: string, cancelledAt: Date | null) =>
-  !cancelledAt && state !== 'CANCELLED' && state !== 'CANNOT_PREPARE';
+  !cancelledAt && !['CANCELLED', 'VOIDED', 'CANNOT_PREPARE'].includes(state);
 
 @Injectable()
 export class BillingService {
@@ -667,10 +673,9 @@ export class BillingService {
       const seating =
         request.tableSession ?? request.roomSession ?? request.outsideOrder;
       const orders = seating?.orders ?? [];
-      const items = orders.flatMap((order) =>
-        order.items.filter((item) =>
-          CHARGEABLE_ITEM(item.state, item.cancelledAt),
-        ),
+      const rawItems = orders.flatMap((order) => order.items);
+      const items = rawItems.filter((item) =>
+        CHARGEABLE_ITEM(item.state, item.cancelledAt),
       );
       const estimated = items.reduce(
         (sum, item) => sum.plus(lineTotal(item)),
@@ -686,7 +691,7 @@ export class BillingService {
       ) {
         warnings.push('UNSERVED_ITEMS');
       }
-      if (items.some((item) => item.state === 'CANNOT_PREPARE')) {
+      if (rawItems.some((item) => item.state === 'CANNOT_PREPARE')) {
         warnings.push('PRODUCTION_EXCEPTION');
       }
       if (items.some((item) => item.state === 'CANCELLATION_REQUESTED')) {
@@ -1074,6 +1079,11 @@ export class BillingService {
     const now = new Date();
 
     const created = await this.prisma.$transaction(async (tx) => {
+      await lockSeat(tx, {
+        branchId: context.branchId!,
+        businessDate,
+        tableSessionId: table.id,
+      });
       // One open session per table is enforced in DB. Bakery reuses the same
       // Counter table for every sale, so close any leftover open session first.
       await tx.tableSession.updateMany({
@@ -1379,10 +1389,14 @@ export class BillingService {
       });
     }
 
-    const billNumber = await this.nextBillNumber(context.branchId!, businessDate);
+    const billNumber = await this.nextBillNumber(
+      context.branchId!,
+      businessDate,
+    );
 
     const now = new Date();
     const result = await this.prisma.$transaction(async (tx) => {
+      await checkGeneration(tx, items);
       const { subtotal, lineData } = this.buildBillLineData(
         context.tenantId!,
         items,
@@ -1580,6 +1594,7 @@ export class BillingService {
         billRequestId = createdRequest.id;
       }
 
+      await checkGeneration(tx, items);
       const { subtotal, lineData } = this.buildBillLineData(
         context.tenantId!,
         items,
@@ -1762,6 +1777,7 @@ export class BillingService {
         billRequestId = createdRequest.id;
       }
 
+      await checkGeneration(tx, items);
       const { subtotal, lineData } = this.buildBillLineData(
         context.tenantId!,
         items,
@@ -2060,6 +2076,7 @@ export class BillingService {
     const now = new Date();
 
     return this.prisma.$transaction(async (tx) => {
+      await checkGeneration(tx, items);
       const { subtotal, lineData } = this.buildBillLineData(
         context.tenantId!,
         items,
@@ -2630,6 +2647,7 @@ export class BillingService {
     ];
 
     const result = await this.prisma.$transaction(async (tx) => {
+      await checkPayment(tx, bill.id, bill.version);
       const charge = bill.roomFolioCharge
         ? await tx.roomFolioCharge.update({
             where: { id: bill.roomFolioCharge.id },
@@ -2804,6 +2822,7 @@ export class BillingService {
         },
       });
       const billNumber = `${prefix}-${day}-${String(sequence + 1).padStart(4, '0')}`;
+      await checkGeneration(tx, chargeable);
       const { subtotal, lineData } = this.buildBillLineData(
         context.tenantId!,
         chargeable,
@@ -3153,137 +3172,117 @@ export class BillingService {
       }
 
       if (verified) {
-      // 1. Guard against Replayed / Previously Confirmed Receipts
-      if (
-        verified.confirmationHistory?.confirmedBefore === true ||
-        verified.confirmationHistory?.isFirstConfirmation === false
-      ) {
-        throw new ConflictException({
-          status: 409,
-          code: 'TRANSFER_ALREADY_USED',
-          message:
-            'This bank transaction has already been confirmed and processed previously. Reusing receipts or past transfers is not permitted.',
-          errors: { reference: 'TRANSFER_ALREADY_USED' },
-          verifyRequestId: verified.requestId,
-        });
-      }
+        // 1. Guard against Replayed / Previously Confirmed Receipts
+        if (
+          verified.confirmationHistory?.confirmedBefore === true ||
+          verified.confirmationHistory?.isFirstConfirmation === false
+        ) {
+          throw new ConflictException({
+            status: 409,
+            code: 'TRANSFER_ALREADY_USED',
+            message:
+              'This bank transaction has already been confirmed and processed previously. Reusing receipts or past transfers is not permitted.',
+            errors: { reference: 'TRANSFER_ALREADY_USED' },
+            verifyRequestId: verified.requestId,
+          });
+        }
 
-      // Past Payment / Age Recency Guard (max 2 hours / 120 minutes)
-      if (verified.timestamp) {
-        const transferTime = new Date(verified.timestamp).getTime();
-        if (!Number.isNaN(transferTime)) {
-          const nowMs = Date.now();
-          const ageMs = nowMs - transferTime;
-          const MAX_AGE_MS = 2 * 60 * 60 * 1000;
-          const CLOCK_DRIFT_MS = 10 * 60 * 1000;
+        // Past Payment / Age Recency Guard (max 2 hours / 120 minutes)
+        if (verified.timestamp) {
+          const transferTime = new Date(verified.timestamp).getTime();
+          if (!Number.isNaN(transferTime)) {
+            const nowMs = Date.now();
+            const ageMs = nowMs - transferTime;
+            const MAX_AGE_MS = 2 * 60 * 60 * 1000;
+            const CLOCK_DRIFT_MS = 10 * 60 * 1000;
 
-          if (transferTime > nowMs + CLOCK_DRIFT_MS) {
-            throw new UnprocessableEntityException({
-              status: 422,
-              code: 'TRANSFER_INVALID_TIMESTAMP',
-              message:
-                'Bank transfer timestamp is in the future. Please check bank receipt details.',
-              errors: { reference: 'TRANSFER_INVALID_TIMESTAMP' },
-            });
-          }
-
-          if (ageMs > MAX_AGE_MS) {
-            const minutesAgo = Math.floor(ageMs / 60000);
-            const hoursAgo = (ageMs / 3600000).toFixed(1);
-            throw new UnprocessableEntityException({
-              status: 422,
-              code: 'TRANSFER_TOO_OLD',
-              message: `This bank transfer was completed ${minutesAgo > 120 ? `${hoursAgo} hours` : `${minutesAgo} minutes`} ago (${new Date(transferTime).toLocaleString()}). Only fresh transfers made for this dining visit can be accepted.`,
-              errors: { reference: 'TRANSFER_TOO_OLD' },
-              transferTimestamp: verified.timestamp,
-              ageMinutes: minutesAgo,
-            });
-          }
-
-          // Check against seating openedAt if available:
-          const openedAt =
-            bill.tableSession?.openedAt ??
-            bill.roomSession?.openedAt ??
-            bill.outsideOrder?.openedAt ??
-            null;
-          if (openedAt) {
-            const sessionOpenedMs = new Date(openedAt).getTime();
-            if (transferTime < sessionOpenedMs - 30 * 60 * 1000) {
+            if (transferTime > nowMs + CLOCK_DRIFT_MS) {
               throw new UnprocessableEntityException({
                 status: 422,
-                code: 'TRANSFER_PREDATES_SESSION',
-                message: `This transfer occurred at ${new Date(transferTime).toLocaleTimeString()}, before this visit began at ${new Date(sessionOpenedMs).toLocaleTimeString()}. Past receipts cannot be applied to this bill.`,
-                errors: { reference: 'TRANSFER_PREDATES_SESSION' },
-                transferTimestamp: verified.timestamp,
-                sessionOpenedAt: openedAt.toISOString(),
+                code: 'TRANSFER_INVALID_TIMESTAMP',
+                message:
+                  'Bank transfer timestamp is in the future. Please check bank receipt details.',
+                errors: { reference: 'TRANSFER_INVALID_TIMESTAMP' },
               });
+            }
+
+            if (ageMs > MAX_AGE_MS) {
+              const minutesAgo = Math.floor(ageMs / 60000);
+              const hoursAgo = (ageMs / 3600000).toFixed(1);
+              throw new UnprocessableEntityException({
+                status: 422,
+                code: 'TRANSFER_TOO_OLD',
+                message: `This bank transfer was completed ${minutesAgo > 120 ? `${hoursAgo} hours` : `${minutesAgo} minutes`} ago (${new Date(transferTime).toLocaleString()}). Only fresh transfers made for this dining visit can be accepted.`,
+                errors: { reference: 'TRANSFER_TOO_OLD' },
+                transferTimestamp: verified.timestamp,
+                ageMinutes: minutesAgo,
+              });
+            }
+
+            // Check against seating openedAt if available:
+            const openedAt =
+              bill.tableSession?.openedAt ??
+              bill.roomSession?.openedAt ??
+              bill.outsideOrder?.openedAt ??
+              null;
+            if (openedAt) {
+              const sessionOpenedMs = new Date(openedAt).getTime();
+              if (transferTime < sessionOpenedMs - 30 * 60 * 1000) {
+                throw new UnprocessableEntityException({
+                  status: 422,
+                  code: 'TRANSFER_PREDATES_SESSION',
+                  message: `This transfer occurred at ${new Date(transferTime).toLocaleTimeString()}, before this visit began at ${new Date(sessionOpenedMs).toLocaleTimeString()}. Past receipts cannot be applied to this bill.`,
+                  errors: { reference: 'TRANSFER_PREDATES_SESSION' },
+                  transferTimestamp: verified.timestamp,
+                  sessionOpenedAt: openedAt.toISOString(),
+                });
+              }
             }
           }
         }
-      }
 
-      if (verified.amount == null || !Number.isFinite(verified.amount)) {
-        throw new UnprocessableEntityException({
-          status: 422,
-          code: 'TRANSFER_AMOUNT_UNKNOWN',
-          message:
-            'Bank verified the transfer but did not return an amount. Type a clearer reference or try again.',
-          errors: { amount: 'TRANSFER_AMOUNT_UNKNOWN' },
-          verifyRequestId: verified.requestId,
-        });
-      }
+        if (verified.amount == null || !Number.isFinite(verified.amount)) {
+          throw new UnprocessableEntityException({
+            status: 422,
+            code: 'TRANSFER_AMOUNT_UNKNOWN',
+            message:
+              'Bank verified the transfer but did not return an amount. Type a clearer reference or try again.',
+            errors: { amount: 'TRANSFER_AMOUNT_UNKNOWN' },
+            verifyRequestId: verified.requestId,
+          });
+        }
 
-      const verifiedAmount = new Prisma.Decimal(
-        verified.amount,
-      ).toDecimalPlaces(2);
-      verifiedAmountLabel = money(verifiedAmount);
-      verifiedAt = new Date();
-      verifiedTimestamp = verified.timestamp ?? null;
-      verifiedBank = verified.bank ?? null;
-      if (verified.reference) {
-        resolvedRef = verified.reference.trim().toUpperCase();
-      }
+        const verifiedAmount = new Prisma.Decimal(
+          verified.amount,
+        ).toDecimalPlaces(2);
+        verifiedAmountLabel = money(verifiedAmount);
+        verifiedAt = new Date();
+        verifiedTimestamp = verified.timestamp ?? null;
+        verifiedBank = verified.bank ?? null;
+        if (verified.reference) {
+          resolvedRef = verified.reference.trim().toUpperCase();
+        }
 
-      if (verifiedAmount.lt(claimed)) {
-        const shortfall = claimed.minus(verifiedAmount);
-        throw new UnprocessableEntityException({
-          status: 422,
-          code: 'TRANSFER_UNDER_DUE',
-          message: `Verified ${money(verifiedAmount)} ETB for this scan, but waiter entered ${money(claimed)} ETB. Short by ${money(shortfall)} ETB. Bill still has ${money(due)} ETB remaining.`,
-          errors: { amount: 'TRANSFER_UNDER_DUE' },
-          verifiedAmount: money(verifiedAmount),
-          claimedAmount: money(claimed),
-          dueAmount: money(due),
-          remainingAmount: money(shortfall),
-          billRemainingAmount: money(due),
-          verifyRequestId: verified.requestId,
-        });
-      }
+        if (verifiedAmount.lt(claimed)) {
+          const shortfall = claimed.minus(verifiedAmount);
+          throw new UnprocessableEntityException({
+            status: 422,
+            code: 'TRANSFER_UNDER_DUE',
+            message: `Verified ${money(verifiedAmount)} ETB for this scan, but waiter entered ${money(claimed)} ETB. Short by ${money(shortfall)} ETB. Bill still has ${money(due)} ETB remaining.`,
+            errors: { amount: 'TRANSFER_UNDER_DUE' },
+            verifiedAmount: money(verifiedAmount),
+            claimedAmount: money(claimed),
+            dueAmount: money(due),
+            remainingAmount: money(shortfall),
+            billRemainingAmount: money(due),
+            verifyRequestId: verified.requestId,
+          });
+        }
 
-      settleAmount = claimed;
-      if (verifiedAmount.gt(claimed)) {
-        tipAmount = verifiedAmount.minus(claimed);
-      }
-      }
-    }
-
-    // Cross-Bill Uniqueness Check: Ensure reference was not already consumed by another bill
-    if (resolvedRef && resolvedRef !== 'PHOTO_ONLY') {
-      const existingRef = await this.prisma.idempotencyCommand.findFirst({
-        where: {
-          tenantId: context.tenantId!,
-          commandType: 'bank_transfer_reference',
-          idempotencyKey: resolvedRef,
-        },
-      });
-
-      if (existingRef && existingRef.resourceId !== bill.id) {
-        throw new ConflictException({
-          status: 409,
-          code: 'TRANSFER_ALREADY_USED',
-          message: `This transaction reference (${resolvedRef}) was already used for payment on another bill. Duplicate receipts are not permitted.`,
-          errors: { reference: 'TRANSFER_ALREADY_USED' },
-        });
+        settleAmount = claimed;
+        if (verifiedAmount.gt(claimed)) {
+          tipAmount = verifiedAmount.minus(claimed);
+        }
       }
     }
 
@@ -3299,6 +3298,34 @@ export class BillingService {
 
     const now = new Date();
     const result = await this.prisma.$transaction(async (tx) => {
+      // Idempotent retries returned above. A new command must not spend the
+      // same proof twice, even on two partial payments by different cashiers.
+      const proofKey = context.tenantId + ':receipt:' + dto.fileId;
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${proofKey}, 3))`;
+      if (
+        await tx.transferReceipt.findFirst({
+          where: {
+            tenantId: context.tenantId!,
+            fileId: dto.fileId,
+            payment: { status: { in: ['SETTLED', 'VERIFIED'] } },
+          },
+        })
+      )
+        financialConflict('TRANSFER_ALREADY_USED');
+      if (resolvedRef && resolvedRef !== 'PHOTO_ONLY') {
+        const referenceKey = context.tenantId + ':reference:' + resolvedRef;
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${referenceKey}, 3))`;
+        if (
+          await tx.idempotencyCommand.findFirst({
+            where: {
+              tenantId: context.tenantId!,
+              commandType: 'bank_transfer_reference',
+              idempotencyKey: resolvedRef,
+            },
+          })
+        )
+          financialConflict('TRANSFER_ALREADY_USED');
+      }
       const applied = await this.applyPartialBillPayment(
         tx,
         bill,
@@ -3953,7 +3980,14 @@ export class BillingService {
     fullyPaid: boolean;
     remaining: Prisma.Decimal;
   }> {
-    const nextPaid = new Prisma.Decimal(bill.amountPaid)
+    const fresh = await checkPayment(tx, bill.id, expectedVersion);
+    if (
+      bill.version !== fresh.version ||
+      settleAmount.lte(0) ||
+      settleAmount.gt(fresh.totalAmount.minus(fresh.amountPaid))
+    )
+      financialConflict('BILL_CHANGED_RELOAD');
+    const nextPaid = new Prisma.Decimal(fresh.amountPaid)
       .plus(settleAmount)
       .toDecimalPlaces(2);
     const fullyPaid = nextPaid.gte(bill.totalAmount);

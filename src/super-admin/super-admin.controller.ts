@@ -82,6 +82,23 @@ export class SuperAdminController {
     return String(id);
   }
 
+  @Get('financial-audit')
+  financialAudit(
+    @Request() req,
+    @Query('tenantId') tenantId: string,
+    @Query('from') from: string,
+    @Query('to') to: string,
+    @Query('page') page?: string,
+  ) {
+    return this.superAdminService.financialAudit(
+      this.requireUserId(req),
+      tenantId,
+      from,
+      to,
+      page,
+    );
+  }
+
   @Get('dashboard')
   @ApiQuery({ name: 'businessDate', required: false })
   @ApiQuery({ name: 'period', required: false })

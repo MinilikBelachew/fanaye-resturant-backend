@@ -1,3 +1,5 @@
+import { InventoryService } from '../inventory/inventory.service';
+import { lockItem, cancelCharge } from '../billing/financial-guard';
 import {
   BadRequestException,
   ConflictException,
@@ -29,6 +31,7 @@ export class ButcheryService {
     private readonly prisma: PrismaService,
     private readonly identity: IdentityContextService,
     private readonly opsNotify: OpsNotifyService,
+    private readonly inventory: InventoryService,
   ) {}
 
   private async requireContext(userId: string): Promise<AuthContextDto> {
@@ -1404,15 +1407,20 @@ export class ButcheryService {
 
     const note = reason?.trim() || 'Butcher cannot fulfill';
     const now = new Date();
-    const updated = await this.prisma.orderItem.update({
-      where: { id: item.id },
-      data: {
-        state: 'CANCELLED',
-        cancelledAt: now,
-        cancelledByMembershipId: ctx.staffMembershipId!,
-        cancellationReason: note,
-        version: { increment: 1 },
-      },
+    const updated = await this.prisma.$transaction(async (tx) => {
+      await lockItem(tx, item.id, item.version);
+      await cancelCharge(tx, item.id, ctx.staffMembershipId!, note);
+      await this.inventory.reverseForOrderItem(tx, item, ctx.staffMembershipId);
+      return tx.orderItem.update({
+        where: { id: item.id, version: item.version },
+        data: {
+          state: 'CANCELLED',
+          cancelledAt: now,
+          cancelledByMembershipId: ctx.staffMembershipId!,
+          cancellationReason: note,
+          version: { increment: 1 },
+        },
+      });
     });
 
     const tableLabel =

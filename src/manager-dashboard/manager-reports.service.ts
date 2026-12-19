@@ -487,6 +487,7 @@ export class ManagerReportsService {
           cancelledAt: { gte: from, lte: to },
         },
         select: {
+          modifiers: { select: { priceDeltaSnapshot: true } },
           itemNameSnapshot: true,
           quantity: true,
           unitPriceSnapshot: true,
@@ -505,9 +506,12 @@ export class ManagerReportsService {
     let cancelledValue = new Prisma.Decimal(0);
     const itemMap = new Map<string, { count: number; value: Prisma.Decimal }>();
     for (const item of cancelledItems) {
-      const line = new Prisma.Decimal(item.unitPriceSnapshot).mul(
-        item.quantity,
-      );
+      const line = item.modifiers
+        .reduce(
+          (sum, m) => sum.plus(m.priceDeltaSnapshot),
+          item.unitPriceSnapshot,
+        )
+        .mul(item.quantity);
       cancelledValue = cancelledValue.plus(line);
       const prev = itemMap.get(item.itemNameSnapshot) ?? {
         count: 0,

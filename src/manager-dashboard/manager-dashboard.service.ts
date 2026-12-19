@@ -119,13 +119,11 @@ function avgMinutes(seconds: number[]): number {
 }
 
 const SETTLED_STATUSES = new Set(['SETTLED', 'VERIFIED']);
-const VOID_STATUSES = new Set(['CANCELLED', 'FAILED', 'VOID']);
-
-/** Cash: any non-void recorded payment. Digital: SETTLED/VERIFIED only. */
 function countsAsCollection(p: { method: string; status: string }): boolean {
-  if (VOID_STATUSES.has(p.status)) return false;
-  if (p.method === 'CASH') return true;
-  return SETTLED_STATUSES.has(p.status);
+  return (
+    (p.method === 'CASH' && p.status === 'SETTLED') ||
+    (p.method === 'TRANSFER' && SETTLED_STATUSES.has(p.status))
+  );
 }
 
 function hourInTimezone(date: Date, timeZone: string): number {
@@ -417,6 +415,7 @@ export class ManagerDashboardService {
       }),
       this.prisma.bill.findMany({
         where: {
+          status: { notIn: ['CANCELLED', 'FAILED', 'VOID', 'VOIDED'] },
           branchId: bid,
           businessDate: { gte: rangeStart, lte: rangeEnd },
         },
@@ -464,6 +463,7 @@ export class ManagerDashboardService {
       }),
       this.prisma.bill.findMany({
         where: {
+          status: { notIn: ['CANCELLED', 'FAILED', 'VOID', 'VOIDED'] },
           branchId: bid,
           businessDate: { gte: priorStart, lte: priorEnd },
         },
@@ -594,9 +594,9 @@ export class ManagerDashboardService {
       }),
       this.prisma.bill.findMany({
         where: {
+          status: { notIn: ['CANCELLED', 'FAILED', 'VOID', 'VOIDED'] },
           branchId: bid,
           businessDate: liveDate,
-          status: { notIn: ['CANCELLED', 'VOID'] },
         },
         select: {
           id: true,
@@ -669,11 +669,9 @@ export class ManagerDashboardService {
 
     let periodGross = 0;
     let periodNetRevenue = 0;
-    let periodPaidOnBills = 0;
     for (const b of periodBills) {
       periodGross += Number(b.subtotalAmount);
       periodNetRevenue += Number(b.totalAmount);
-      periodPaidOnBills += Number(b.amountPaid);
     }
 
     let cashSales = 0;
@@ -746,27 +744,10 @@ export class ManagerDashboardService {
       channelTotals[key] = (channelTotals[key] ?? 0) + amt;
     }
 
-    let orderedTotal = 0;
-    for (const item of periodOrderItems) {
-      if (item.state !== 'CANCELLED' && !item.cancelledAt) {
-        orderedTotal +=
-          Number(item.unitPriceSnapshot || 0) * Math.max(1, item.quantity);
-      }
-    }
-
+    // Open orders are operational activity, not billed revenue.
     const totalCollections = cashSales + verifiedTransferSales;
-    const billedTotal =
-      periodNetRevenue > 0
-        ? periodNetRevenue
-        : periodPaidOnBills > 0
-          ? periodPaidOnBills
-          : orderedTotal;
-    const finalRevenue =
-      billedTotal > 0
-        ? billedTotal
-        : totalCollections > 0
-          ? totalCollections
-          : orderedTotal;
+    const billedTotal = periodNetRevenue;
+    const finalRevenue = periodNetRevenue;
     const collectionGap = Math.max(0, billedTotal - totalCollections);
 
     const priorCollections = priorPayments
@@ -776,12 +757,6 @@ export class ManagerDashboardService {
     let priorBilled = 0;
     for (const b of priorBills) {
       priorBilled += Number(b.totalAmount);
-    }
-    if (priorBilled <= 0) {
-      priorBilled = priorBills.reduce(
-        (acc, b) => acc + Number(b.amountPaid),
-        0,
-      );
     }
 
     let collectionsTrend = '0%';
@@ -1493,28 +1468,12 @@ export class ManagerDashboardService {
           return ymd >= localYmd(start) && ymd <= localYmd(end);
         };
         const dayBills = periodBills.filter((b) => inWeek(b.businessDate));
-        const dayOrderRev = periodOrderItems
-          .filter((item) => {
-            if (item.state === 'CANCELLED' || item.cancelledAt) return false;
-            return inWeek(item.businessDate);
-          })
-          .reduce(
-            (sum, item) =>
-              sum +
-              Number(item.unitPriceSnapshot || 0) * Math.max(1, item.quantity),
-            0,
-          );
-        const dayGross =
-          dayBills.length > 0
-            ? dayBills.reduce(
-                (acc, b) => acc + Number(b.subtotalAmount ?? b.totalAmount),
-                0,
-              )
-            : dayOrderRev;
-        const dayNet =
-          dayBills.length > 0
-            ? dayBills.reduce((acc, b) => acc + Number(b.totalAmount), 0)
-            : dayOrderRev;
+        const dayGross = dayBills.reduce(
+          (acc, b) => acc + Number(b.subtotalAmount), 0,
+        );
+        const dayNet = dayBills.reduce(
+          (acc, b) => acc + Number(b.totalAmount), 0,
+        );
         const dayPayments = periodPayments.filter(
           (p) => inWeek(p.businessDate) && countsAsCollection(p),
         );
@@ -1855,10 +1814,11 @@ export class ManagerDashboardService {
     const { from, to, label, bucket } = resolvePeriodRange(period);
     const prior = resolvePriorPeriodRange(from, to);
 
-    const [bills, payments, sessions, priorBills, priorPayments] =
+    const [bills, payments, sessions, priorBills] =
       await Promise.all([
         this.prisma.bill.findMany({
           where: {
+            status: { notIn: ['CANCELLED', 'FAILED', 'VOID', 'VOIDED'] },
             branchId,
             businessDate: { gte: from, lte: to },
           },
@@ -1891,6 +1851,7 @@ export class ManagerDashboardService {
         }),
         this.prisma.bill.findMany({
           where: {
+            status: { notIn: ['CANCELLED', 'FAILED', 'VOID', 'VOIDED'] },
             branchId,
             businessDate: { gte: prior.from, lte: prior.to },
           },
@@ -1901,25 +1862,13 @@ export class ManagerDashboardService {
             amountPaid: true,
           },
         }),
-        this.prisma.payment.findMany({
-          where: {
-            branchId,
-            businessDate: { gte: prior.from, lte: prior.to },
-          },
-          select: {
-            amount: true,
-            method: true,
-            status: true,
-          },
-        }),
       ]);
 
     const billedValue = sumBilled(bills);
     const collectionsValue = sumCollections(payments);
-    const revenueValue = billedValue > 0 ? billedValue : collectionsValue;
+    const revenueValue = billedValue;
     const priorBilled = sumBilled(priorBills);
-    const priorCollections = sumCollections(priorPayments);
-    const priorRevenue = priorBilled > 0 ? priorBilled : priorCollections;
+    const priorRevenue = priorBilled;
 
     const coversCount = sessions.reduce(
       (sum, s) => sum + (s.guestCount ?? 0),
@@ -2086,15 +2035,7 @@ function paymentCollectionAmount(payment: {
   const amt = Number(payment.amount ?? 0);
   if (!amt || amt <= 0) return 0;
   const status = (payment.status ?? '').toUpperCase();
-  if (['CANCELLED', 'FAILED', 'VOID'].includes(status)) return 0;
-  if (payment.method === 'CASH') return amt;
-  if (
-    payment.method === 'TRANSFER' &&
-    ['VERIFIED', 'RECORDED', 'CAPTURED', 'SETTLED'].includes(status)
-  ) {
-    return amt;
-  }
-  return 0;
+  return countsAsCollection({ method: payment.method ?? '', status }) ? amt : 0;
 }
 
 function sumCollections(

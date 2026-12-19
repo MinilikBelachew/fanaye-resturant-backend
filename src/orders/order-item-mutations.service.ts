@@ -1,4 +1,9 @@
 import {
+  lockItem,
+  cancelCharge,
+  financialConflict,
+} from '../billing/financial-guard';
+import {
   ConflictException,
   ForbiddenException,
   Injectable,
@@ -124,6 +129,7 @@ export class OrderItemMutationsService {
   private async applyCancel(
     context: AuthContextDto,
     item: {
+      version: number;
       id: string;
       tenantId: string;
       branchId: string;
@@ -132,8 +138,12 @@ export class OrderItemMutationsService {
     reason: string,
   ): Promise<MutationDataResponseDto> {
     const updated = await this.prisma.$transaction(async (tx) => {
+      const fresh = await lockItem(tx, item.id, item.version);
+      if (['CANCELLATION_REQUESTED', 'CHANGE_REQUESTED'].includes(fresh.state))
+        financialConflict('PENDING_ORDER_APPROVAL');
+      await cancelCharge(tx, item.id, context.staffMembershipId!, reason);
       const cancelled = await tx.orderItem.update({
-        where: { id: item.id },
+        where: { id: item.id, version: item.version },
         data: {
           state: 'CANCELLED',
           cancelledAt: new Date(),
@@ -158,7 +168,7 @@ export class OrderItemMutationsService {
           where: {
             tableSessionId: cancelled.tableSessionId,
             cancelledAt: null,
-            state: { not: 'CANCELLED' },
+            state: { notIn: ['CANCELLED', 'VOIDED', 'CANNOT_PREPARE'] },
           },
         });
         if (remaining === 0) {
@@ -173,6 +183,14 @@ export class OrderItemMutationsService {
       }
 
       return cancelled;
+    });
+    await this.opsNotify.notify({
+      type: OpsEventType.APPROVAL_DECIDED,
+      tenantId: item.tenantId,
+      branchId: item.branchId,
+      title: 'Order item cancelled',
+      severity: 'ATTENTION',
+      payload: { orderItemId: item.id, orderId: updated.orderId },
     });
 
     return {
@@ -218,6 +236,7 @@ export class OrderItemMutationsService {
     }
 
     const result = await this.prisma.$transaction(async (tx) => {
+      await lockItem(tx, item.id, item.version);
       const request = await tx.cancellationRequest.create({
         data: {
           tenantId: context.tenantId!,
@@ -230,7 +249,7 @@ export class OrderItemMutationsService {
         },
       });
       const updated = await tx.orderItem.update({
-        where: { id: item.id },
+        where: { id: item.id, version: item.version },
         data: {
           state: 'CANCELLATION_REQUESTED',
           version: { increment: 1 },
@@ -320,6 +339,7 @@ export class OrderItemMutationsService {
     }
 
     const result = await this.prisma.$transaction(async (tx) => {
+      await lockItem(tx, item.id, item.version);
       const request = await tx.orderChangeRequest.create({
         data: {
           tenantId: context.tenantId!,
@@ -333,7 +353,7 @@ export class OrderItemMutationsService {
         },
       });
       const updated = await tx.orderItem.update({
-        where: { id: item.id },
+        where: { id: item.id, version: item.version },
         data: {
           state: 'CHANGE_REQUESTED',
           version: { increment: 1 },
@@ -572,8 +592,22 @@ export class OrderItemMutationsService {
 
     const now = new Date();
     const result = await this.prisma.$transaction(async (tx) => {
+      const fresh = await lockItem(
+        tx,
+        request.orderItemId,
+        dto.expectedOrderItemVersion,
+      );
+      if (fresh.state !== 'CANCELLATION_REQUESTED')
+        financialConflict('CANCELLATION_NOT_PENDING');
+      if (approve)
+        await cancelCharge(
+          tx,
+          request.orderItemId,
+          context.staffMembershipId!,
+          request.reason,
+        );
       await tx.cancellationRequest.update({
-        where: { id: request.id },
+        where: { id: request.id, status: 'PENDING' },
         data: {
           status: approve ? 'APPROVED' : 'REJECTED',
           decidedByMembershipId: context.staffMembershipId!,
@@ -584,7 +618,10 @@ export class OrderItemMutationsService {
 
       if (approve) {
         const updated = await tx.orderItem.update({
-          where: { id: request.orderItemId },
+          where: {
+            id: request.orderItemId,
+            version: dto.expectedOrderItemVersion,
+          },
           data: {
             state: 'CANCELLED',
             cancelledAt: now,
@@ -607,7 +644,7 @@ export class OrderItemMutationsService {
             where: {
               tableSessionId: updated.tableSessionId,
               cancelledAt: null,
-              state: { not: 'CANCELLED' },
+              state: { notIn: ['CANCELLED', 'VOIDED', 'CANNOT_PREPARE'] },
             },
           });
           if (remaining === 0) {
@@ -624,7 +661,10 @@ export class OrderItemMutationsService {
       }
 
       return tx.orderItem.update({
-        where: { id: request.orderItemId },
+        where: {
+          id: request.orderItemId,
+          version: dto.expectedOrderItemVersion,
+        },
         data: {
           state: request.stateAtRequest,
           version: { increment: 1 },
@@ -699,7 +739,10 @@ export class OrderItemMutationsService {
           },
         });
         return tx.orderItem.update({
-          where: { id: request.orderItemId },
+          where: {
+            id: request.orderItemId,
+            version: dto.expectedOrderItemVersion,
+          },
           data: {
             state: request.stateAtRequest,
             version: { increment: 1 },
@@ -934,6 +977,13 @@ export class OrderItemMutationsService {
         };
 
     const updated = await this.prisma.$transaction(async (tx) => {
+      await lockItem(tx, item.id, item.version);
+      if (
+        await tx.billLine.findFirst({
+          where: { orderItemId: item.id, chargeStatus: 'CHARGED' },
+        })
+      )
+        financialConflict('BILLED_ITEM_CHANGE_REQUIRES_REVIEW');
       if (createAppliedRequest) {
         await tx.orderChangeRequest.create({
           data: {
@@ -953,7 +1003,7 @@ export class OrderItemMutationsService {
       }
 
       return tx.orderItem.update({
-        where: { id: item.id },
+        where: { id: item.id, version: item.version },
         data: {
           ...menuPatch,
           ...instructionPatch,
@@ -976,12 +1026,17 @@ export class OrderItemMutationsService {
   private async loadOwnedItem(context: AuthContextDto, orderItemId: string) {
     const item = await this.prisma.orderItem.findFirst({
       where: { id: orderItemId, branchId: context.branchId! },
-      include: { tableSession: true, roomSession: true },
+      include: {
+        tableSession: true,
+        roomSession: true,
+        outsideOrder: { select: { createdByMembershipId: true } },
+      },
     });
     if (!item) throw new NotFoundException('Order item not found.');
     const ownerMembershipId =
       item.tableSession?.primaryWaiterMembershipId ??
       item.roomSession?.primaryWaiterMembershipId ??
+      item.outsideOrder?.createdByMembershipId ??
       null;
     if (
       SHIFT_OWNER_ROLES.includes(context.roleCode) &&

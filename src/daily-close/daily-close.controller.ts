@@ -42,6 +42,16 @@ import {
 export class DailyClosePreviewController {
   constructor(private readonly dailyClose: DailyCloseService) {}
 
+  @Get('financial-audit')
+  financialAudit(
+    @Request() req,
+    @Query('from') from: string,
+    @Query('to') to: string,
+    @Query('page') page?: string,
+  ) {
+    return this.dailyClose.financialAudit(String(req.user.id), from, to, page);
+  }
+
   @Get('preview')
   @ApiOkResponse({ type: DailyClosePreviewResponseDto })
   preview(

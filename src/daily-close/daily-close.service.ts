@@ -12,7 +12,9 @@ import { PrismaService } from '../database/prisma.service';
 import { IdentityContextService } from '../identity/identity-context.service';
 import { AuthContextDto } from '../identity/dto/auth-context.dto';
 import { InventoryService } from '../inventory/inventory.service';
-import { localDayRange } from '../common/business-date';
+import { businessYmd } from '../common/business-date';
+import { lockBranch } from '../billing/financial-guard';
+import { auditRange, reconcile } from '../billing/reconciliation';
 import {
   CreateDailyCloseDto,
   VersionedDailyCloseDto,
@@ -82,13 +84,37 @@ export class DailyCloseService {
     private readonly inventory: InventoryService,
   ) {}
 
+  async financialAudit(
+    userId: string,
+    from: string,
+    to: string,
+    page?: string,
+  ) {
+    const context = await this.requirePrepare(userId);
+    if (
+      !context.branchId ||
+      !context.tenantId ||
+      !['MANAGER', 'OWNER_ADMIN', 'FNB_MANAGER'].includes(context.roleCode)
+    )
+      throw new ForbiddenException();
+    return auditRange(
+      this.prisma,
+      userId,
+      context.tenantId,
+      context.branchId,
+      from,
+      to,
+      page,
+    );
+  }
+
   async preview(
     userId: string,
     businessDateRaw?: string,
   ): Promise<DailyClosePreviewResponseDto> {
     const context = await this.requirePrepare(userId);
     const businessDate = this.parseBusinessDate(
-      businessDateRaw ?? ymd(new Date()),
+      businessDateRaw ?? businessYmd(),
     );
     const snapshot = await this.buildSnapshot(context.branchId!, businessDate);
     const existing = await this.prisma.operationalDailyClose.findUnique({
@@ -180,8 +206,10 @@ export class DailyCloseService {
           orderCount: snapshot.orderCount,
           itemCount: snapshot.itemCount,
           managerOverrideCount: snapshot.managerOverrideCount,
-          blockingIssuesJson:
-            snapshot.blockers as unknown as Prisma.InputJsonValue,
+          blockingIssuesJson: {
+            issues: snapshot.blockers,
+            kitchenTicketValue: snapshot.summary.kitchenTicketValue,
+          } as unknown as Prisma.InputJsonValue,
         },
       });
       await this.replaceLines(tx, context, close.id, snapshot);
@@ -236,7 +264,11 @@ export class DailyCloseService {
 
     await this.prisma.$transaction(async (tx) => {
       await tx.operationalDailyClose.update({
-        where: { id: close.id },
+        where: {
+          id: close.id,
+          version: close.version,
+          status: { not: 'LOCKED' },
+        },
         data: {
           status,
           ...this.totalsData(snapshot),
@@ -244,8 +276,10 @@ export class DailyCloseService {
           orderCount: snapshot.orderCount,
           itemCount: snapshot.itemCount,
           managerOverrideCount: snapshot.managerOverrideCount,
-          blockingIssuesJson:
-            snapshot.blockers as unknown as Prisma.InputJsonValue,
+          blockingIssuesJson: {
+            issues: snapshot.blockers,
+            kitchenTicketValue: snapshot.summary.kitchenTicketValue,
+          } as unknown as Prisma.InputJsonValue,
           version: { increment: 1 },
         },
       });
@@ -285,7 +319,11 @@ export class DailyCloseService {
     }
 
     await this.prisma.operationalDailyClose.update({
-      where: { id: close.id },
+      where: {
+        id: close.id,
+        version: close.version,
+        status: { not: 'LOCKED' },
+      },
       data: {
         status: 'APPROVED',
         approvedAt: new Date(),
@@ -331,64 +369,77 @@ export class DailyCloseService {
       });
     }
 
-    const snapshot = await this.buildSnapshot(
-      context.branchId!,
-      close.businessDate,
-    );
-    const blocking = hardBlockers(snapshot.blockers);
-    if (blocking.length > 0) {
-      throw new ConflictException({
-        status: 409,
-        code: 'DAILY_CLOSE_BLOCKED',
-        errors: { blockers: blocking },
-      });
-    }
-
-    // Settle billed kitchen tickets as SERVED and cancel unbilled stale tickets.
-    await this.abandonOpenKitchenTickets(context, close.businessDate);
-
     const now = new Date();
-    const payload = await this.prisma.$transaction(async (tx) => {
-      const updated = await tx.operationalDailyClose.update({
-        where: { id: close.id },
-        data: {
-          status: 'LOCKED',
-          lockedAt: now,
-          lockedByMembershipId: context.staffMembershipId!,
-          approvedAt: close.approvedAt ?? now,
-          approvedByMembershipId:
-            close.approvedByMembershipId ?? context.staffMembershipId!,
-          ...this.totalsData(snapshot),
-          tableCount: snapshot.tableCount,
-          orderCount: snapshot.orderCount,
-          itemCount: snapshot.itemCount,
-          managerOverrideCount: snapshot.managerOverrideCount,
-          blockingIssuesJson: [] as unknown as Prisma.InputJsonValue,
-          version: { increment: 1 },
-        },
-      });
-      await this.replaceLines(tx, context, close.id, snapshot);
-      const wrapped: DailyCloseLockResponseDto = {
-        data: {
-          dailyCloseId: updated.id,
-          status: updated.status,
-          businessDate: ymd(updated.businessDate),
-          lockedAt: updated.lockedAt,
-          lockedByMembershipId: updated.lockedByMembershipId,
-          version: updated.version,
-        },
-      };
-      await this.storeIdempotent(
-        tx,
-        context,
-        LOCK_COMMAND,
-        key,
-        { dailyCloseId, ...dto },
-        wrapped,
-        updated.id,
-      );
-      return wrapped;
-    });
+    const payload = await this.prisma.$transaction(
+      async (tx) => {
+        await lockBranch(tx, context.branchId!, true);
+        const current = await tx.operationalDailyClose.findUniqueOrThrow({
+          where: { id: close.id },
+        });
+        if (current.status === 'LOCKED' || current.version !== close.version)
+          throw new ConflictException('Close changed. Reload.');
+        await this.abandonOpenKitchenTickets(context, tx, close.businessDate);
+        const snapshot = await this.buildSnapshot(
+          context.branchId!,
+          close.businessDate,
+          tx,
+        );
+        const blocking = hardBlockers(snapshot.blockers);
+        if (blocking.length)
+          throw new ConflictException({
+            status: 409,
+            code: 'DAILY_CLOSE_BLOCKED',
+            errors: { blockers: blocking },
+          });
+        const updated = await tx.operationalDailyClose.update({
+          where: {
+            id: close.id,
+            version: close.version,
+            status: { not: 'LOCKED' },
+          },
+          data: {
+            status: 'LOCKED',
+            lockedAt: now,
+            lockedByMembershipId: context.staffMembershipId!,
+            approvedAt: close.approvedAt ?? now,
+            approvedByMembershipId:
+              close.approvedByMembershipId ?? context.staffMembershipId!,
+            ...this.totalsData(snapshot),
+            tableCount: snapshot.tableCount,
+            orderCount: snapshot.orderCount,
+            itemCount: snapshot.itemCount,
+            managerOverrideCount: snapshot.managerOverrideCount,
+            blockingIssuesJson: {
+              issues: [],
+              kitchenTicketValue: snapshot.summary.kitchenTicketValue,
+            },
+            version: { increment: 1 },
+          },
+        });
+        await this.replaceLines(tx, context, close.id, snapshot);
+        const wrapped: DailyCloseLockResponseDto = {
+          data: {
+            dailyCloseId: updated.id,
+            status: updated.status,
+            businessDate: ymd(updated.businessDate),
+            lockedAt: updated.lockedAt,
+            lockedByMembershipId: updated.lockedByMembershipId,
+            version: updated.version,
+          },
+        };
+        await this.storeIdempotent(
+          tx,
+          context,
+          LOCK_COMMAND,
+          key,
+          { dailyCloseId, ...dto },
+          wrapped,
+          updated.id,
+        );
+        return wrapped;
+      },
+      { timeout: 60000 },
+    );
 
     return payload;
   }
@@ -443,10 +494,8 @@ export class DailyCloseService {
   private async buildSnapshot(
     branchId: string,
     businessDate: Date,
+    db: Prisma.TransactionClient = this.prisma,
   ): Promise<Snapshot> {
-    const dayYmd = ymd(businessDate);
-    const { start: dayStart, end: dayEnd } = localDayRange(dayYmd);
-    const duringDay = { gte: dayStart, lte: dayEnd };
     const [
       bills,
       payments,
@@ -463,21 +512,17 @@ export class DailyCloseService {
       orderItems,
       stations,
     ] = await Promise.all([
-      this.prisma.bill.findMany({
+      db.bill.findMany({
         where: {
           branchId,
-          OR: [{ businessDate }, { generatedAt: duringDay }],
+          businessDate,
+          status: { notIn: ['CANCELLED', 'FAILED', 'VOID', 'VOIDED'] },
         },
       }),
-      this.prisma.payment.findMany({
+      db.payment.findMany({
         where: {
           branchId,
-          OR: [
-            { businessDate },
-            { settledAt: duringDay },
-            { collectedAt: duringDay },
-            { initiatedAt: duringDay },
-          ],
+          businessDate,
         },
         include: {
           bill: {
@@ -488,7 +533,7 @@ export class DailyCloseService {
           },
         },
       }),
-      this.prisma.tableSession.findMany({
+      db.tableSession.findMany({
         where: {
           branchId,
           businessDate,
@@ -499,7 +544,7 @@ export class DailyCloseService {
         },
         include: { table: true },
       }),
-      this.prisma.tableSession.findMany({
+      db.tableSession.findMany({
         where: {
           branchId,
           status: { not: 'CLOSED' },
@@ -509,7 +554,7 @@ export class DailyCloseService {
         },
         include: { table: true },
       }),
-      this.prisma.roomSession.findMany({
+      db.roomSession.findMany({
         where: {
           branchId,
           businessDate,
@@ -518,7 +563,7 @@ export class DailyCloseService {
         },
         include: { hotelRoom: true },
       }),
-      this.prisma.roomSession.findMany({
+      db.roomSession.findMany({
         where: {
           branchId,
           status: { not: 'CLOSED' },
@@ -527,7 +572,7 @@ export class DailyCloseService {
         },
         include: { hotelRoom: true },
       }),
-      this.prisma.orderItem.findMany({
+      db.orderItem.findMany({
         where: {
           branchId,
           businessDate: { lte: businessDate },
@@ -540,7 +585,7 @@ export class DailyCloseService {
         },
         take: 200,
       }),
-      this.prisma.cashDrop.findMany({
+      db.cashDrop.findMany({
         where: {
           branchId,
           businessDate: { lte: businessDate },
@@ -548,25 +593,25 @@ export class DailyCloseService {
         },
         include: { waiter: true },
       }),
-      this.prisma.cashDrop.findMany({
+      db.cashDrop.findMany({
         where: {
           branchId,
           status: { in: ['RECEIVED', 'RESOLVED'] },
-          OR: [{ businessDate }, { initiatedAt: duringDay }],
+          businessDate,
         },
       }),
-      this.prisma.cashierFinancialSession.findMany({
+      db.cashierFinancialSession.findMany({
         where: { branchId, businessDate },
         include: { cashier: true, reconciliation: true },
       }),
-      this.prisma.cashierReconciliation.findMany({
+      db.cashierReconciliation.findMany({
         where: { branchId, businessDate },
       }),
-      this.prisma.shiftSession.findMany({
+      db.shiftSession.findMany({
         where: {
           branchId,
           AND: [
-            { OR: [{ businessDate }, { clockInAt: duringDay }] },
+            { businessDate },
             { cashierSession: { is: null } },
             { NOT: { role: { code: 'CASHIER' } } },
             {
@@ -581,52 +626,37 @@ export class DailyCloseService {
         },
         include: { membership: true },
       }),
-      this.prisma.orderItem.findMany({
+      db.orderItem.findMany({
         where: {
           branchId,
-          OR: [{ businessDate }, { confirmedAt: duringDay }],
+          businessDate,
         },
+        include: { modifiers: true },
       }),
-      this.prisma.preparationStation.findMany({
+      db.preparationStation.findMany({
         where: { branchId },
       }),
     ]);
 
     const shifts = waiterShifts;
-    const inDay = (value?: Date | null) =>
-      Boolean(value && value >= dayStart && value <= dayEnd);
-    const dayBills = bills.filter(
-      (row) => ymd(row.businessDate) === dayYmd || inDay(row.generatedAt),
-    );
-    const dayPayments = payments.filter(
-      (row) =>
-        ymd(row.businessDate) === dayYmd ||
-        inDay(row.settledAt) ||
-        inDay(row.collectedAt) ||
-        inDay(row.initiatedAt),
-    );
-    const dayItems = orderItems.filter(
-      (row) => ymd(row.businessDate) === dayYmd || inDay(row.confirmedAt),
-    );
-
-    let grossOrderValue = new Prisma.Decimal(0);
-    let cancelledValue = new Prisma.Decimal(0);
-    for (const bill of dayBills) {
-      grossOrderValue = grossOrderValue.plus(bill.subtotalAmount);
-      cancelledValue = cancelledValue.plus(bill.cancelledAmount);
-    }
-    const netBilledSales = dayBills.reduce(
+    const dayItems = orderItems;
+    const dayPayments = payments;
+    const netBilledSales = bills.reduce(
       (sum, bill) => sum.plus(bill.totalAmount),
       new Prisma.Decimal(0),
     );
-
+    let cancelledValue = new Prisma.Decimal(0);
     let kitchenTicketValue = new Prisma.Decimal(0);
     for (const item of dayItems) {
-      if (['CANCELLED', 'VOIDED'].includes(item.state)) continue;
-      kitchenTicketValue = kitchenTicketValue.plus(
-        new Prisma.Decimal(item.unitPriceSnapshot).mul(item.quantity),
-      );
+      const value = item.modifiers
+        .reduce((v, m) => v.plus(m.priceDeltaSnapshot), item.unitPriceSnapshot)
+        .mul(item.quantity);
+      if (item.state === 'CANCELLED' || item.cancelledAt)
+        cancelledValue = cancelledValue.plus(value);
+      else if (!['VOIDED', 'CANNOT_PREPARE'].includes(item.state))
+        kitchenTicketValue = kitchenTicketValue.plus(value);
     }
+    const grossOrderValue = kitchenTicketValue.plus(cancelledValue);
 
     let cashSales = new Prisma.Decimal(0);
     let verifiedTransferSales = new Prisma.Decimal(0);
@@ -660,7 +690,7 @@ export class DailyCloseService {
     let cashierCountedCash = new Prisma.Decimal(0);
     const expectedBySessionId = new Map<string, Prisma.Decimal>();
     for (const session of cashierSessions) {
-      const expected = await this.sessionExpected(session);
+      const expected = await this.sessionExpected(session, db);
       expectedBySessionId.set(session.id, expected);
       cashierExpectedCash = cashierExpectedCash.plus(expected);
       if (session.reconciliation) {
@@ -696,7 +726,7 @@ export class DailyCloseService {
         shift.staffMembershipId,
         shift.membership.employeeDisplayName,
         businessDate,
-        duringDay,
+        db,
       );
       // Only list waiters with real activity for this day (not empty shifts).
       const hasActivity =
@@ -735,6 +765,33 @@ export class DailyCloseService {
     });
 
     const blockers: DailyCloseBlockerDto[] = [];
+    const report = await reconcile(
+      db,
+      [branchId],
+      businessDate,
+      businessDate,
+      1,
+      false,
+    );
+    for (const issue of report.issues)
+      blockers.push({
+        code: 'FINANCIAL_' + issue.code,
+        entityId: issue.billId ?? issue.itemId ?? issue.paymentId,
+        message: [
+          issue.bill ?? issue.itemId ?? issue.paymentId,
+          issue.code.replaceAll('_', ' '),
+          'expected ' +
+            issue.expected +
+            ' ETB, recorded ' +
+            issue.actual +
+            ' ETB',
+        ].join(' · '),
+      });
+    if (report.issueCount > report.issues.length)
+      blockers.push({
+        code: 'FINANCIAL_MORE',
+        message: report.issueCount + ' discrepancies. See financial audit.',
+      });
 
     for (const session of openSessions) {
       if (session.status === 'CLOSED') continue;
@@ -899,17 +956,17 @@ export class DailyCloseService {
       waiters,
       stations: stationsOut,
       blockers,
-      tableCount: await this.prisma.tableSession.count({
+      tableCount: await db.tableSession.count({
         where: {
           branchId,
           businessDate,
           sessionKind: { notIn: ['CALL_PICKUP', 'COUNTER'] },
         },
       }),
-      orderCount: await this.prisma.order.count({
+      orderCount: await db.order.count({
         where: {
           branchId,
-          OR: [{ businessDate }, { confirmedAt: duringDay }],
+          businessDate,
         },
       }),
       itemCount: dayItems.length,
@@ -918,19 +975,22 @@ export class DailyCloseService {
     };
   }
 
-  private async sessionExpected(session: {
-    id: string;
-    shiftSessionId: string;
-    openingFloatAmount: Prisma.Decimal;
-  }) {
+  private async sessionExpected(
+    session: {
+      id: string;
+      shiftSessionId: string;
+      openingFloatAmount: Prisma.Decimal;
+    },
+    db: Prisma.TransactionClient,
+  ) {
     const [entries, directCashPayments] = await Promise.all([
-      this.prisma.cashLedgerEntry.findMany({
+      db.cashLedgerEntry.findMany({
         where: {
           cashierFinancialSessionId: session.id,
           holderType: 'CASHIER_SESSION',
         },
       }),
-      this.prisma.payment.findMany({
+      db.payment.findMany({
         where: {
           collectorShiftSessionId: session.shiftSessionId,
           method: 'CASH',
@@ -953,7 +1013,7 @@ export class DailyCloseService {
       new Prisma.Decimal(0),
     );
     if (drops.equals(0)) {
-      const received = await this.prisma.cashDrop.findMany({
+      const received = await db.cashDrop.findMany({
         where: {
           cashierFinancialSessionId: session.id,
           status: { in: ['RECEIVED', 'RESOLVED'] },
@@ -979,35 +1039,30 @@ export class DailyCloseService {
     waiterMembershipId: string,
     waiterName: string,
     businessDate: Date,
-    duringDay: { gte: Date; lte: Date },
+    db: Prisma.TransactionClient,
   ): Promise<DailyCloseWaiterLineDto> {
     const [orders, payments, drops, tables] = await Promise.all([
-      this.prisma.order.findMany({
+      db.order.findMany({
         where: {
           waiterShiftSessionId: shiftSessionId,
-          OR: [{ businessDate }, { confirmedAt: duringDay }],
+          businessDate,
         },
-        include: { items: true },
+        include: { items: { include: { modifiers: true } } },
       }),
-      this.prisma.payment.findMany({
+      db.payment.findMany({
         where: {
           branchId,
           collectorShiftSessionId: shiftSessionId,
-          OR: [
-            { businessDate },
-            { settledAt: duringDay },
-            { collectedAt: duringDay },
-            { initiatedAt: duringDay },
-          ],
+          businessDate,
         },
       }),
-      this.prisma.cashDrop.findMany({
+      db.cashDrop.findMany({
         where: {
           waiterShiftSessionId: shiftSessionId,
-          OR: [{ businessDate }, { initiatedAt: duringDay }],
+          businessDate,
         },
       }),
-      this.prisma.tableSession.findMany({
+      db.tableSession.findMany({
         where: { primaryWaiterShiftSessionId: shiftSessionId, businessDate },
       }),
     ]);
@@ -1015,9 +1070,18 @@ export class DailyCloseService {
     let netAttributedSales = new Prisma.Decimal(0);
     for (const order of orders) {
       for (const item of order.items) {
-        if (['CANCELLED', 'VOIDED'].includes(item.state)) continue;
+        if (
+          item.cancelledAt ||
+          ['CANCELLED', 'VOIDED', 'CANNOT_PREPARE'].includes(item.state)
+        )
+          continue;
         netAttributedSales = netAttributedSales.plus(
-          new Prisma.Decimal(item.unitPriceSnapshot).mul(item.quantity),
+          item.modifiers
+            .reduce(
+              (v, m) => v.plus(m.priceDeltaSnapshot),
+              item.unitPriceSnapshot,
+            )
+            .mul(item.quantity),
         );
       }
     }
@@ -1177,7 +1241,12 @@ export class DailyCloseService {
       cannotPrepareCount: number;
     }>;
   }): DailyCloseDto {
-    const blockers = parseBlockers(row.blockingIssuesJson);
+    const saved = row.blockingIssuesJson;
+    const details =
+      saved && typeof saved === 'object' && !Array.isArray(saved)
+        ? saved
+        : null;
+    const blockers = parseBlockers(details?.issues ?? saved);
     return {
       dailyCloseId: row.id,
       businessDate: ymd(row.businessDate),
@@ -1195,7 +1264,10 @@ export class DailyCloseService {
         cashierCountedCash: money(row.cashierCountedCash),
         cashierVariance: money(row.cashierVariance),
         undroppedWaiterCash: money(row.undroppedWaiterCash),
-        kitchenTicketValue: money(row.grossOrderValue),
+        kitchenTicketValue:
+          typeof details?.kitchenTicketValue === 'string'
+            ? details.kitchenTicketValue
+            : money(row.grossOrderValue.minus(row.cancelledValue)),
       },
       waiters: row.waiterLines.map((line) => ({
         waiterMembershipId: line.waiterMembershipId,
@@ -1232,14 +1304,15 @@ export class DailyCloseService {
    */
   private async abandonOpenKitchenTickets(
     context: AuthContextDto,
-    businessDate?: Date,
+    tx: Prisma.TransactionClient,
+    businessDate: Date,
   ): Promise<number> {
     if (!context.branchId || !context.staffMembershipId) return 0;
 
-    const openItems = await this.prisma.orderItem.findMany({
+    const openItems = await tx.orderItem.findMany({
       where: {
         branchId: context.branchId,
-        ...(businessDate ? { businessDate: { lte: businessDate } } : {}),
+        businessDate,
         cancelledAt: null,
         state: { in: [...OPEN_KITCHEN_STATES] },
       },
@@ -1252,76 +1325,72 @@ export class DailyCloseService {
         roomSession: { select: { bill: { select: { id: true } } } },
         outsideOrder: { select: { bills: { select: { id: true }, take: 1 } } },
       },
-      take: 2000,
     });
     if (openItems.length === 0) return 0;
 
     const now = new Date();
     const touchedSessions = new Set<string>();
 
-    await this.prisma.$transaction(async (tx) => {
-      for (const item of openItems) {
-        const isBilled = Boolean(
-          item.tableSession?.bill ||
-            item.roomSession?.bill ||
-            (item.outsideOrder?.bills?.length ?? 0) > 0,
-        );
-        if (isBilled) {
-          await tx.orderItem.update({
-            where: { id: item.id },
-            data: {
-              state: 'SERVED',
-              servedAt: now,
-              version: { increment: 1 },
-            },
-          });
-          continue;
-        }
-
+    for (const item of openItems) {
+      const isBilled = Boolean(
+        item.tableSession?.bill ||
+        item.roomSession?.bill ||
+        (item.outsideOrder?.bills?.length ?? 0) > 0,
+      );
+      if (isBilled) {
         await tx.orderItem.update({
           where: { id: item.id },
           data: {
-            state: 'CANCELLED',
-            cancelledAt: now,
-            cancelledByMembershipId: context.staffMembershipId!,
-            cancellationReason: DAY_CLOSE_ABANDON_REASON,
+            state: 'SERVED',
+            servedAt: now,
             version: { increment: 1 },
           },
         });
-        await this.inventory.reverseForOrderItem(
-          tx,
-          {
-            id: item.id,
-            tenantId: item.tenantId,
-            branchId: item.branchId,
-          },
-          context.staffMembershipId,
-        );
-        if (item.tableSessionId) {
-          touchedSessions.add(item.tableSessionId);
-        }
+        continue;
       }
 
-      for (const tableSessionId of touchedSessions) {
-        const remaining = await tx.orderItem.count({
+      await tx.orderItem.update({
+        where: { id: item.id },
+        data: {
+          state: 'CANCELLED',
+          cancelledAt: now,
+          cancelledByMembershipId: context.staffMembershipId!,
+          cancellationReason: DAY_CLOSE_ABANDON_REASON,
+          version: { increment: 1 },
+        },
+      });
+      await this.inventory.reverseForOrderItem(
+        tx,
+        {
+          id: item.id,
+          tenantId: item.tenantId,
+          branchId: item.branchId,
+        },
+        context.staffMembershipId,
+      );
+      if (item.tableSessionId) {
+        touchedSessions.add(item.tableSessionId);
+      }
+    }
+
+    for (const tableSessionId of touchedSessions) {
+      const remaining = await tx.orderItem.count({
+        where: {
+          tableSessionId,
+          cancelledAt: null,
+          state: { not: 'CANCELLED' },
+        },
+      });
+      if (remaining === 0) {
+        await tx.tableSession.updateMany({
           where: {
-            tableSessionId,
-            cancelledAt: null,
-            state: { not: 'CANCELLED' },
+            id: tableSessionId,
+            status: 'ACTIVE_ORDER',
           },
+          data: { status: 'OPEN', version: { increment: 1 } },
         });
-        if (remaining === 0) {
-          await tx.tableSession.updateMany({
-            where: {
-              id: tableSessionId,
-              status: 'ACTIVE_ORDER',
-            },
-            data: { status: 'OPEN', version: { increment: 1 } },
-          });
-        }
       }
-    });
-
+    }
     return openItems.length;
   }
 

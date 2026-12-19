@@ -347,7 +347,7 @@ export class AiService {
       by: ['itemNameSnapshot'],
       where: {
         tenantId,
-        chargeStatus: { not: 'VOIDED' },
+        chargeStatus: 'CHARGED',
       },
       _sum: {
         quantity: true,
@@ -534,7 +534,7 @@ export class AiService {
     const voidedLines = await this.prisma.billLine.findMany({
       where: {
         tenantId,
-        chargeStatus: 'VOIDED',
+        chargeStatus: { in: ['VOIDED', 'CANCELLED_NO_CHARGE'] },
       },
       select: { lineTotal: true },
     });

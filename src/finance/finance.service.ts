@@ -1097,7 +1097,7 @@ export class FinanceService {
           tenantId,
           branchId: { in: branchIds },
           businessDate: { gte: from, lte: to },
-          status: { not: 'CANCELLED' },
+          status: { notIn: ['CANCELLED', 'FAILED', 'VOID', 'VOIDED'] },
         },
         select: {
           id: true,
@@ -1188,10 +1188,34 @@ export class FinanceService {
     const expenseByDay = new Map<string, number>();
 
     let billedRevenue = 0;
-    let cancelledRevenue = 0;
+    const cancelledItems = await this.prisma.orderItem.findMany({
+      where: {
+        tenantId,
+        branchId: { in: branchIds },
+        businessDate: { gte: from, lte: to },
+        OR: [{ state: 'CANCELLED' }, { cancelledAt: { not: null } }],
+      },
+      select: {
+        quantity: true,
+        unitPriceSnapshot: true,
+        modifiers: { select: { priceDeltaSnapshot: true } },
+      },
+    });
+    const cancelledRevenue = cancelledItems.reduce(
+      (sum, item) =>
+        sum +
+        Number(
+          item.modifiers
+            .reduce(
+              (v, m) => v.plus(m.priceDeltaSnapshot),
+              item.unitPriceSnapshot,
+            )
+            .mul(item.quantity),
+        ),
+      0,
+    );
     for (const bill of bills) {
       billedRevenue += Number(bill.totalAmount);
-      cancelledRevenue += Number(bill.cancelledAmount);
       const key = ymd(bill.businessDate);
       revenueByDay.set(
         key,
@@ -1543,7 +1567,7 @@ export class FinanceService {
           tenantId,
           branchId: { in: branchIds },
           businessDate: { gte: from, lte: to },
-          status: { not: 'CANCELLED' },
+          status: { notIn: ['CANCELLED', 'FAILED', 'VOID', 'VOIDED'] },
           ...(search
             ? { billNumber: { contains: search, mode: 'insensitive' } }
             : {}),
@@ -1560,7 +1584,7 @@ export class FinanceService {
         },
       });
       for (const bill of bills) {
-        const amount = Number(bill.totalAmount) - Number(bill.cancelledAmount);
+        const amount = Number(bill.totalAmount);
         rows.push(
           this.makeRow({
             id: `sale:${bill.id}`,

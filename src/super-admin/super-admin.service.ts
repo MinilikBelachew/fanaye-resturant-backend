@@ -1,3 +1,4 @@
+import { auditRange } from '../billing/reconciliation';
 import { provisionDefaultMaterials } from '../outside-orders/materials-catalog.constant';
 import {
   BadRequestException,
@@ -298,6 +299,24 @@ export class SuperAdminService {
     private readonly jwtService: JwtService,
     private readonly configService: ConfigService<AllConfigType>,
   ) { }
+
+  async financialAudit(
+    userId: string,
+    tenantId: string,
+    from: string,
+    to: string,
+    page?: string,
+  ) {
+    await this.verifySuperAdminAccess(userId);
+    if (
+      typeof tenantId !== 'string' ||
+      !/^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.test(
+        tenantId,
+      )
+    )
+      throw new BadRequestException('Select a restaurant.');
+    return auditRange(this.prisma, userId, tenantId, undefined, from, to, page);
+  }
 
   async verifySuperAdminAccess(userId: string): Promise<void> {
     if (!userId) {

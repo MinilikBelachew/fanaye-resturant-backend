@@ -2254,7 +2254,10 @@ export class RoomsService {
       include: {
         hotelRoom: true,
         orderItems: {
-          where: { cancelledAt: null, state: { not: 'CANCELLED' } },
+          where: {
+            cancelledAt: null,
+            state: { notIn: ['CANCELLED', 'VOIDED', 'CANNOT_PREPARE'] },
+          },
           select: { id: true, state: true },
         },
         bill: true,
@@ -2277,7 +2280,6 @@ export class RoomsService {
         'ACKNOWLEDGED',
         'IN_PREPARATION',
         'READY',
-        'CANNOT_PREPARE',
         'SERVED',
       ].includes(item.state),
     );

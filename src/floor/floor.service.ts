@@ -331,7 +331,10 @@ export class FloorService {
         table: { include: { location: true } },
         primaryWaiter: true,
         orderItems: {
-          where: { cancelledAt: null, state: { not: 'CANCELLED' } },
+          where: {
+            cancelledAt: null,
+            state: { notIn: ['CANCELLED', 'VOIDED', 'CANNOT_PREPARE'] },
+          },
           select: { id: true },
         },
       },
@@ -451,7 +454,10 @@ export class FloorService {
         orders: { select: { id: true } },
         bill: true,
         orderItems: {
-          where: { cancelledAt: null, state: { not: 'CANCELLED' } },
+          where: {
+            cancelledAt: null,
+            state: { notIn: ['CANCELLED', 'VOIDED', 'CANNOT_PREPARE'] },
+          },
           select: { id: true, state: true },
         },
       },
@@ -521,7 +527,6 @@ export class FloorService {
         'ACKNOWLEDGED',
         'IN_PREPARATION',
         'READY',
-        'CANNOT_PREPARE',
         'SERVED',
       ].includes(item.state),
     );
@@ -1429,7 +1434,10 @@ export class FloorService {
         tableId: true,
         status: true,
         orderItems: {
-          where: { cancelledAt: null, state: { not: 'CANCELLED' } },
+          where: {
+            cancelledAt: null,
+            state: { notIn: ['CANCELLED', 'VOIDED', 'CANNOT_PREPARE'] },
+          },
           select: { id: true },
           take: 1,
         },

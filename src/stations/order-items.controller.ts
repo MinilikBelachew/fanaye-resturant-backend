@@ -88,6 +88,21 @@ export class OrderItemsController {
     );
   }
 
+  @Post(':id/revert-cannot-prepare')
+  @HttpCode(HttpStatus.OK)
+  @ApiOkResponse({ type: StationQueueItemDto })
+  revertCannotPrepare(
+    @Request() request,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: ExpectedVersionDto,
+  ): Promise<StationQueueItemDto> {
+    return this.stationsService.revertCannotPrepare(
+      String(request.user.id),
+      id,
+      dto,
+    );
+  }
+
   @Post(':id/assign-chef')
   @HttpCode(HttpStatus.OK)
   @ApiOkResponse({ type: StationQueueItemDto })

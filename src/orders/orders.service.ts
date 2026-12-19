@@ -1,3 +1,4 @@
+import { lockSeat, financialConflict } from '../billing/financial-guard';
 import {
   ConflictException,
   ForbiddenException,
@@ -695,6 +696,22 @@ export class OrdersService {
       context.branchId!,
     );
     const created = await this.prisma.$transaction(async (tx) => {
+      const seating = {
+        tableSessionId: isTable ? confirmSession.id : null,
+        roomSessionId: isRoom ? confirmSession.id : null,
+        outsideOrderId: isOutside ? confirmSession.id : null,
+      };
+      await lockSeat(tx, {
+        ...seating,
+        branchId: context.branchId!,
+        businessDate: confirmSession.businessDate,
+      });
+      if (
+        await tx.bill.findFirst({
+          where: { ...seating, branchId: context.branchId! },
+        })
+      )
+        financialConflict('BILL_ALREADY_EXISTS');
       const order = await tx.order.create({
         data: {
           tenantId: context.tenantId!,
@@ -864,7 +881,7 @@ export class OrdersService {
       if (isOutside) {
         // Outside orders don't have table/room sessions
         const updatedOutside = await tx.outsideOrder.update({
-          where: { id: confirmSession.id },
+          where: { id: confirmSession.id, version: confirmSession.version },
           data: {
             version: { increment: 1 },
           },
@@ -872,7 +889,7 @@ export class OrdersService {
         sessionVersion = updatedOutside.version;
       } else if (isRoom) {
         const updatedRoom = await tx.roomSession.update({
-          where: { id: confirmSession.id },
+          where: { id: confirmSession.id, version: confirmSession.version },
           data: {
             status: 'ACTIVE_ORDER',
             version: { increment: 1 },
@@ -882,7 +899,7 @@ export class OrdersService {
         sessionVersion = updatedRoom.version;
       } else {
         const updatedTable = await tx.tableSession.update({
-          where: { id: confirmSession.id },
+          where: { id: confirmSession.id, version: confirmSession.version },
           data: {
             status: 'ACTIVE_ORDER',
             version: { increment: 1 },

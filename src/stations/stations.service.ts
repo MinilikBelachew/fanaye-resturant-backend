@@ -8,6 +8,7 @@ import {
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { BillingService } from '../billing/billing.service';
+import { cancelCharge, lockSeat } from '../billing/financial-guard';
 import { CaslService } from '../casl/casl.service';
 import {
   businessDateUtc,
@@ -1929,7 +1930,9 @@ export class StationsService {
       });
     }
 
+    const reason = dto.reasonDetail?.trim() || 'Cannot prepare';
     const updated = await this.prisma.$transaction(async (tx) => {
+      await lockSeat(tx, loaded.item);
       await tx.productionException.create({
         data: {
           tenantId: loaded.context.tenantId!,
@@ -1938,11 +1941,11 @@ export class StationsService {
           stationId: loaded.item.currentPreparationStationId,
           reportedByMembershipId: loaded.context.staffMembershipId!,
           reasonCode: dto.reasonCode?.trim() || 'CANNOT_PREPARE',
-          reasonDetail: dto.reasonDetail?.trim() || 'Cannot prepare',
+          reasonDetail: reason,
           status: 'OPEN',
         },
       });
-      return tx.orderItem.update({
+      const next = await tx.orderItem.update({
         where: { id: loaded.item.id },
         data: {
           state: 'CANNOT_PREPARE',
@@ -1950,6 +1953,107 @@ export class StationsService {
         },
         include: ticketInclude,
       });
+
+      const hasChargedLine = await tx.billLine.findFirst({
+        where: { orderItemId: next.id, chargeStatus: 'CHARGED' },
+        select: { id: true },
+      });
+      if (hasChargedLine) {
+        await cancelCharge(
+          tx,
+          next.id,
+          loaded.context.staffMembershipId!,
+          `Cannot prepare: ${reason}`,
+        );
+      }
+
+      const now = new Date();
+      if (next.tableSessionId) {
+        const remaining = await tx.orderItem.count({
+          where: {
+            tableSessionId: next.tableSessionId,
+            cancelledAt: null,
+            state: { notIn: ['CANCELLED', 'VOIDED', 'CANNOT_PREPARE'] },
+          },
+        });
+        if (remaining === 0) {
+          await tx.billRequest.updateMany({
+            where: {
+              tableSessionId: next.tableSessionId,
+              status: 'PENDING',
+            },
+            data: { status: 'CANCELLED', cancelledAt: now },
+          });
+          await tx.tableSession.updateMany({
+            where: {
+              id: next.tableSessionId,
+              status: { in: ['ACTIVE_ORDER', 'BILL_REQUESTED'] },
+            },
+            data: {
+              status: 'OPEN',
+              billRequestedAt: null,
+              version: { increment: 1 },
+            },
+          });
+        }
+      } else if (next.roomSessionId) {
+        const remaining = await tx.orderItem.count({
+          where: {
+            roomSessionId: next.roomSessionId,
+            cancelledAt: null,
+            state: { notIn: ['CANCELLED', 'VOIDED', 'CANNOT_PREPARE'] },
+          },
+        });
+        if (remaining === 0) {
+          await tx.billRequest.updateMany({
+            where: {
+              roomSessionId: next.roomSessionId,
+              status: 'PENDING',
+            },
+            data: { status: 'CANCELLED', cancelledAt: now },
+          });
+          await tx.roomSession.updateMany({
+            where: {
+              id: next.roomSessionId,
+              status: { in: ['ACTIVE_ORDER', 'BILL_REQUESTED'] },
+            },
+            data: {
+              status: 'OPEN',
+              billRequestedAt: null,
+              version: { increment: 1 },
+            },
+          });
+        }
+      } else if (next.outsideOrderId) {
+        const remaining = await tx.orderItem.count({
+          where: {
+            outsideOrderId: next.outsideOrderId,
+            cancelledAt: null,
+            state: { notIn: ['CANCELLED', 'VOIDED', 'CANNOT_PREPARE'] },
+          },
+        });
+        if (remaining === 0) {
+          await tx.billRequest.updateMany({
+            where: {
+              outsideOrderId: next.outsideOrderId,
+              status: 'PENDING',
+            },
+            data: { status: 'CANCELLED', cancelledAt: now },
+          });
+          await tx.outsideOrder.updateMany({
+            where: {
+              id: next.outsideOrderId,
+              status: { in: ['ACTIVE_ORDER', 'BILL_REQUESTED'] },
+            },
+            data: {
+              status: 'OPEN',
+              version: { increment: 1 },
+            },
+          });
+        }
+      }
+
+      return next;
     });
 
     const tableName = callPickupLabel(
@@ -2004,6 +2108,170 @@ export class StationsService {
             soldOut: true,
             remainingQty: null,
             state: 'SOLD_OUT',
+          },
+          updated.menuItemId,
+        );
+      }
+    }
+
+    return toTicketDto(updated);
+  }
+
+  async revertCannotPrepare(
+    userId: string,
+    orderItemId: string,
+    dto: ExpectedVersionDto,
+  ): Promise<StationQueueItemDto> {
+    const loaded = await this.loadForMutation(
+      userId,
+      orderItemId,
+      dto.expectedVersion,
+    );
+    if (loaded.item.state !== 'CANNOT_PREPARE') {
+      throw new UnprocessableEntityException({
+        status: 422,
+        code: 'INVALID_ITEM_STATE',
+        errors: { state: loaded.item.state },
+      });
+    }
+
+    const updated = await this.prisma.$transaction(async (tx) => {
+      await lockSeat(tx, loaded.item);
+
+      const parentTable = loaded.item.tableSessionId
+        ? await tx.tableSession.findUnique({
+            where: { id: loaded.item.tableSessionId },
+            include: { bill: true },
+          })
+        : null;
+      const parentRoom = loaded.item.roomSessionId
+        ? await tx.roomSession.findUnique({
+            where: { id: loaded.item.roomSessionId },
+            include: { bill: true },
+          })
+        : null;
+      const parentOutside = loaded.item.outsideOrderId
+        ? await tx.outsideOrder.findUnique({
+            where: { id: loaded.item.outsideOrderId },
+            include: { bills: { take: 1 } },
+          })
+        : null;
+      const parent = parentTable ?? parentRoom ?? parentOutside;
+      if (
+        !parent ||
+        parent.closedAt ||
+        ['CLOSED', 'PAID'].includes(parent.status)
+      ) {
+        throw new ConflictException({
+          status: 409,
+          code: 'SESSION_CLOSED',
+          message: 'Cannot revert an item on a closed or paid session.',
+        });
+      }
+
+      const existingBill =
+        parentTable?.bill ?? parentRoom?.bill ?? parentOutside?.bills?.[0];
+      if (existingBill) {
+        const code = ['PAID', 'CLOSED'].includes(existingBill.status)
+          ? 'BILL_ALREADY_PAID'
+          : 'BILL_ALREADY_GENERATED';
+        throw new ConflictException({
+          status: 409,
+          code,
+          message:
+            'A bill already exists for this order. Add a new item instead of reverting.',
+        });
+      }
+
+      const now = new Date();
+      await tx.productionException.updateMany({
+        where: { orderItemId: loaded.item.id, status: 'OPEN' },
+        data: {
+          status: 'RESOLVED',
+          resolutionType: 'CONTINUE',
+          resolvedByMembershipId: loaded.context.staffMembershipId!,
+          resolvedAt: now,
+        },
+      });
+
+      const next = await tx.orderItem.update({
+        where: { id: loaded.item.id },
+        data: {
+          state: 'IN_PREPARATION',
+          version: { increment: 1 },
+        },
+        include: ticketInclude,
+      });
+
+      if (next.tableSessionId && parentTable?.status === 'OPEN') {
+        await tx.tableSession.update({
+          where: { id: next.tableSessionId },
+          data: { status: 'ACTIVE_ORDER', version: { increment: 1 } },
+        });
+      } else if (next.roomSessionId && parentRoom?.status === 'OPEN') {
+        await tx.roomSession.update({
+          where: { id: next.roomSessionId },
+          data: { status: 'ACTIVE_ORDER', version: { increment: 1 } },
+        });
+      } else if (next.outsideOrderId && parentOutside?.status === 'OPEN') {
+        await tx.outsideOrder.update({
+          where: { id: next.outsideOrderId },
+          data: { status: 'ACTIVE_ORDER', version: { increment: 1 } },
+        });
+      }
+
+      return next;
+    });
+
+    const tableName = callPickupLabel(
+      updated.tableSession,
+      updated.roomSession,
+    );
+    await this.opsNotify.notify({
+      type: OpsEventType.PRODUCTION_EXCEPTION,
+      tenantId: loaded.context.tenantId!,
+      branchId: loaded.context.branchId!,
+      severity: 'ATTENTION',
+      title: `Back in preparation · ${tableName}`,
+      body: `${updated.quantity}× ${updated.itemNameSnapshot} at ${updated.stationNameSnapshot}`,
+      recipientMembershipId:
+        updated.tableSession?.primaryWaiterMembershipId ??
+        updated.roomSession?.primaryWaiterMembershipId ??
+        undefined,
+      rooms: [
+        managerRoom(loaded.context.branchId!),
+        stationRoom(updated.currentPreparationStationId),
+      ],
+      relatedEntityType: 'OrderItem',
+      relatedEntityId: updated.id,
+      payload: {
+        orderItemId: updated.id,
+        tableSessionId: updated.tableSessionId,
+        stationId: updated.currentPreparationStationId,
+        reverted: true,
+      },
+    });
+
+    // If this dish was marked sold out, make it available again for waiters.
+    if (updated.menuItemId) {
+      const station = await this.prisma.preparationStation.findFirst({
+        where: { id: updated.currentPreparationStationId },
+      });
+      await this.clearAvailabilityOverrides(
+        loaded.context,
+        updated.menuItemId,
+      );
+      if (station) {
+        await this.notifyMenuAvailability(
+          loaded.context,
+          station,
+          updated.itemNameSnapshot,
+          {
+            title: `Available again · ${updated.itemNameSnapshot}`,
+            body: `${station.name}: ${updated.itemNameSnapshot} can be ordered again`,
+            soldOut: false,
+            remainingQty: null,
+            state: 'AVAILABLE',
           },
           updated.menuItemId,
         );
