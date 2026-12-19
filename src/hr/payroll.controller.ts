@@ -32,12 +32,14 @@ export class PayrollController {
     @Query('branchId') branchId?: string,
     @Query('page') page?: string,
     @Query('limit') limit?: string,
+    @Query('month') month?: string,
   ) {
     return this.payroll.listRuns(
       String(req.user.id),
       branchId,
       page ? Number(page) : undefined,
       limit ? Number(limit) : undefined,
+      month,
     );
   }
 

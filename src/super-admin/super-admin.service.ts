@@ -33,6 +33,8 @@ import {
   ListOfflineAccessQueryDto,
   ListPlatformAuditQueryDto,
   ListPlatformStaffQueryDto,
+  GetLiveOpsQueryDto,
+  ListSuperAdminTenantsQueryDto,
   LiveOpsResponseDto,
   OfflineAccessListResponseDto,
   OfflineAccessTenantItemDto,
@@ -45,7 +47,9 @@ import {
   ResetPlatformStaffPasswordDto,
   ResetPlatformStaffPinDto,
   SuspendPlatformStaffDto,
+  DailyNetworkPointDto,
   NetworkGmvTrendPointDto,
+  PaymentMixItemDto,
   PermissionDto,
   PermissionListResponseDto,
   PlanDistributionItemDto,
@@ -55,6 +59,7 @@ import {
   RolePermissionsResponseDto,
   SetRolePermissionsDto,
   SetTenantOfflineAccessDto,
+  BranchSalesItemDto,
   SuperAdminDashboardDataDto,
   SuperAdminDashboardResponseDto,
   SuperAdminKpisDto,
@@ -65,6 +70,7 @@ import {
   SubscriptionPlanDto,
   SubscriptionPlanListResponseDto,
   TenantListResponseDto,
+  TenantOptionsResponseDto,
   UpdateSubscriptionPlanDto,
   UpdateTenantDto,
 } from './dto/super-admin-dashboard.dto';
@@ -106,6 +112,151 @@ function asProfileJson(value: unknown): TenantProfileJson {
 
 function ymd(date: Date): string {
   return date.toISOString().slice(0, 10);
+}
+
+type SuperAdminDashboardPeriod = 'today' | 'week' | 'custom';
+
+function parseUtcYmd(raw?: string): Date | null {
+  if (!raw || !/^\d{4}-\d{2}-\d{2}$/.test(raw)) return null;
+  const date = new Date(`${raw}T00:00:00.000Z`);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+function addUtcDays(date: Date, days: number): Date {
+  const next = new Date(date);
+  next.setUTCDate(next.getUTCDate() + days);
+  return next;
+}
+
+function utcDayCount(start: Date, end: Date): number {
+  return Math.round((end.getTime() - start.getTime()) / 86_400_000) + 1;
+}
+
+function resolveSuperAdminRange(
+  periodRaw?: string,
+  fromRaw?: string,
+  toRaw?: string,
+  businessDateRaw?: string,
+): {
+  period: SuperAdminDashboardPeriod;
+  rangeStart: Date;
+  rangeEnd: Date;
+  periodLabel: string;
+  isSingleDay: boolean;
+} {
+  const today =
+    parseUtcYmd(businessDateRaw) ??
+    new Date(new Date().setUTCHours(0, 0, 0, 0));
+  const period = (periodRaw || 'today').toLowerCase();
+
+  if (period === 'custom') {
+    const from = parseUtcYmd(fromRaw);
+    const to = parseUtcYmd(toRaw);
+    if (from && to) {
+      let rangeStart = from <= to ? from : to;
+      const rangeEnd = from <= to ? to : from;
+      if (utcDayCount(rangeStart, rangeEnd) > 366) {
+        rangeStart = addUtcDays(rangeEnd, -365);
+      }
+      const single = ymd(rangeStart) === ymd(rangeEnd);
+      return {
+        period: 'custom',
+        rangeStart,
+        rangeEnd,
+        periodLabel: single
+          ? ymd(rangeStart)
+          : `${ymd(rangeStart)} → ${ymd(rangeEnd)}`,
+        isSingleDay: single,
+      };
+    }
+  }
+
+  if (period === 'week') {
+    return {
+      period: 'week',
+      rangeStart: addUtcDays(today, -6),
+      rangeEnd: today,
+      periodLabel: 'Last 7 days',
+      isSingleDay: false,
+    };
+  }
+
+  return {
+    period: 'today',
+    rangeStart: today,
+    rangeEnd: today,
+    periodLabel: 'Today',
+    isSingleDay: true,
+  };
+}
+
+function hourLabel(hour: number): string {
+  return `${String(hour).padStart(2, '0')}:00`;
+}
+
+const PAYMENT_BANK_LABELS: Record<string, string> = {
+  cash: 'Cash',
+  cbe: 'CBE',
+  telebirr: 'Telebirr',
+  dashen: 'Dashen',
+  awash: 'Awash',
+  boa: 'Bank of Abyssinia',
+  cbebirr: 'CBE Birr',
+  other: 'Other',
+  bank: 'Bank / transfer',
+  mpesa: 'M-Pesa',
+  siinqee: 'Siinqee',
+  kaafiebirr: 'Kaafi eBirr',
+};
+
+const PAYMENT_BANK_COLORS: Record<string, string> = {
+  cash: '#f0b429',
+  telebirr: '#046645',
+  cbe: '#0ea5e9',
+  boa: '#7c3aed',
+  dashen: '#db2777',
+  awash: '#ca8a04',
+  cbebirr: '#0891b2',
+  bank: '#38bdf8',
+  other: '#64748b',
+};
+
+const PAYMENT_MIX_ORDER = [
+  'cash',
+  'cbe',
+  'telebirr',
+  'dashen',
+  'awash',
+  'boa',
+  'cbebirr',
+  'bank',
+  'other',
+];
+
+function paymentChannelKey(
+  payment: {
+    method: string;
+    bankProvider?: string | null;
+    transferChannel?: string | null;
+  },
+  auditBank?: string | null,
+): string {
+  if (payment.method === 'CASH') return 'cash';
+  const provider = (payment.bankProvider || auditBank || '')
+    .trim()
+    .toLowerCase();
+  if (provider) return provider;
+  const channel = (payment.transferChannel || '').toUpperCase();
+  if (channel.includes('TELEBIRR')) return 'telebirr';
+  if (channel === 'CBE' || channel === 'COMMERCIAL_BANK') return 'cbe';
+  if (channel === 'BOA' || channel.includes('ABYSSINIA')) return 'boa';
+  if (channel.includes('DASHEN')) return 'dashen';
+  if (channel.includes('AWASH')) return 'awash';
+  if (channel.includes('CBEBIRR') || channel.includes('CBE_BIRR')) {
+    return 'cbebirr';
+  }
+  if (channel === 'BANK') return 'bank';
+  return 'other';
 }
 
 function formatK(val: number): string {
@@ -390,16 +541,32 @@ export class SuperAdminService {
 
   async getDashboard(
     userId: string,
-    businessDateRaw?: string,
+    query: {
+      businessDate?: string;
+      period?: string;
+      fromDate?: string;
+      toDate?: string;
+    } = {},
   ): Promise<SuperAdminDashboardResponseDto> {
     await this.verifySuperAdminAccess(userId);
 
-    const businessDate = businessDateRaw
-      ? new Date(`${businessDateRaw}T00:00:00.000Z`)
-      : new Date(new Date().setUTCHours(0, 0, 0, 0));
+    const {
+      period,
+      rangeStart,
+      rangeEnd,
+      periodLabel,
+      isSingleDay,
+    } = resolveSuperAdminRange(
+      query.period,
+      query.fromDate,
+      query.toDate,
+      query.businessDate,
+    );
+    const businessDate = rangeEnd;
+    const rangeDays = utcDayCount(rangeStart, rangeEnd);
+    const previousEnd = addUtcDays(rangeStart, -1);
+    const previousStart = addUtcDays(previousEnd, -(rangeDays - 1));
 
-    const weekAgo = new Date(businessDate);
-    weekAgo.setUTCDate(weekAgo.getUTCDate() - 7);
     const twelveMonthsAgo = new Date(businessDate);
     twelveMonthsAgo.setUTCMonth(twelveMonthsAgo.getUTCMonth() - 11);
     twelveMonthsAgo.setUTCDate(1);
@@ -419,6 +586,10 @@ export class SuperAdminService {
       unpaidBillsCount,
       monthBills,
       weekAgoBills,
+      rangePayments,
+      rangeOrders,
+      staffCount,
+      catalogBanks,
     ] = await Promise.all([
       this.prisma.tenant.findMany({
         include: {
@@ -441,8 +612,12 @@ export class SuperAdminService {
         where: { subscriptionStatus: 'ACTIVE' },
         include: { plan: true },
       }),
-      this.prisma.payment.findMany({ where: { businessDate } }),
-      this.prisma.bill.findMany({ where: { businessDate } }),
+      this.prisma.payment.findMany({
+        where: { businessDate: { gte: rangeStart, lte: rangeEnd } },
+      }),
+      this.prisma.bill.findMany({
+        where: { businessDate: { gte: rangeStart, lte: rangeEnd } },
+      }),
       this.prisma.tableSession.findMany({
         where: {
           businessDate,
@@ -486,8 +661,32 @@ export class SuperAdminService {
         select: { businessDate: true, totalAmount: true, tenantId: true },
       }),
       this.prisma.bill.findMany({
-        where: { businessDate: weekAgo },
+        where: { businessDate: { gte: previousStart, lte: previousEnd } },
         select: { totalAmount: true },
+      }),
+      this.prisma.payment.findMany({
+        where: {
+          businessDate: { gte: twelveMonthsAgo },
+        },
+        select: {
+          id: true,
+          businessDate: true,
+          amount: true,
+          method: true,
+          status: true,
+          bankProvider: true,
+          transferChannel: true,
+        },
+      }),
+      this.prisma.order.findMany({
+        where: { businessDate: { gte: rangeStart, lte: rangeEnd } },
+        select: { businessDate: true, createdAt: true },
+      }),
+      this.prisma.tenantStaffMembership.count({
+        where: { status: 'ACTIVE' },
+      }),
+      this.prisma.paymentBank.findMany({
+        select: { key: true, label: true },
       }),
     ]);
 
@@ -544,7 +743,8 @@ export class SuperAdminService {
       networkGmvTodayFormatted: formatK(todayGmv),
       networkGmvTodayValue: todayGmv,
       networkGmvTrend: `${gmvTrendPct >= 0 ? '+' : ''}${gmvTrendPct}%`,
-      networkGmvTrendLabel: 'vs same day last week',
+      networkGmvTrendLabel:
+        period === 'today' ? 'vs yesterday' : 'vs previous period',
       activeBranchesCount,
       citiesCount,
       branchesLocationSummary:
@@ -557,20 +757,31 @@ export class SuperAdminService {
       platformMrrFormatted: formatK(platformMrr),
       platformMrrValue: platformMrr,
       systemUptimePercentage: '',
+      ordersTodayCount: rangeOrders.length,
+      staffCount,
     };
 
-    const monthBucket = new Map<string, { gmv: number }>();
+    const monthBucket = new Map<string, { gmv: number; digital: number }>();
     for (let i = 0; i < 12; i++) {
       const d = new Date(businessDate);
       d.setUTCMonth(d.getUTCMonth() - (11 - i));
       const key = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
-      monthBucket.set(key, { gmv: 0 });
+      monthBucket.set(key, { gmv: 0, digital: 0 });
     }
     for (const bill of monthBills) {
       const d = new Date(bill.businessDate);
       const key = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
       const bucket = monthBucket.get(key);
       if (bucket) bucket.gmv += Number(bill.totalAmount);
+    }
+    for (const payment of rangePayments) {
+      if (['CANCELLED', 'FAILED', 'VOID'].includes(payment.status)) continue;
+      const d = new Date(payment.businessDate);
+      const key = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+      const bucket = monthBucket.get(key);
+      if (bucket && payment.method === 'TRANSFER') {
+        bucket.digital += Number(payment.amount);
+      }
     }
     const gmvTrend: NetworkGmvTrendPointDto[] = [...monthBucket.entries()].map(
       ([key, vals]) => {
@@ -581,11 +792,151 @@ export class SuperAdminService {
         return {
           period: label,
           networkGmv: Number((vals.gmv / 1_000_000).toFixed(2)),
-          digitalVolume: 0,
-          subscriptionInflow: 0,
+          digitalVolume: Number((vals.digital / 1_000_000).toFixed(2)),
+          subscriptionInflow: Number((platformMrr / 1_000_000).toFixed(2)),
         };
       },
     );
+
+    const dailyMap = new Map<
+      string,
+      { gmv: number; digital: number; cash: number; orders: number }
+    >();
+    if (isSingleDay) {
+      for (let hour = 0; hour < 24; hour++) {
+        dailyMap.set(hourLabel(hour), {
+          gmv: 0,
+          digital: 0,
+          cash: 0,
+          orders: 0,
+        });
+      }
+      for (const bill of todayBills) {
+        const stamp = bill.paidAt ?? bill.generatedAt ?? bill.createdAt;
+        const bucket = dailyMap.get(hourLabel(new Date(stamp).getUTCHours()));
+        if (bucket) bucket.gmv += Number(bill.totalAmount);
+      }
+      for (const payment of todayPayments) {
+        if (['CANCELLED', 'FAILED', 'VOID'].includes(payment.status)) continue;
+        const stamp = payment.collectedAt ?? payment.initiatedAt;
+        const bucket = dailyMap.get(hourLabel(new Date(stamp).getUTCHours()));
+        if (!bucket) continue;
+        if (payment.method === 'TRANSFER') {
+          bucket.digital += Number(payment.amount);
+        } else if (payment.method === 'CASH') {
+          bucket.cash += Number(payment.amount);
+        }
+      }
+      for (const order of rangeOrders) {
+        const bucket = dailyMap.get(
+          hourLabel(new Date(order.createdAt).getUTCHours()),
+        );
+        if (bucket) bucket.orders += 1;
+      }
+    } else {
+      for (
+        let cursor = new Date(rangeStart);
+        cursor <= rangeEnd;
+        cursor = addUtcDays(cursor, 1)
+      ) {
+        dailyMap.set(ymd(cursor), {
+          gmv: 0,
+          digital: 0,
+          cash: 0,
+          orders: 0,
+        });
+      }
+      for (const bill of todayBills) {
+        const bucket = dailyMap.get(ymd(bill.businessDate));
+        if (bucket) bucket.gmv += Number(bill.totalAmount);
+      }
+      for (const payment of todayPayments) {
+        if (['CANCELLED', 'FAILED', 'VOID'].includes(payment.status)) continue;
+        const bucket = dailyMap.get(ymd(payment.businessDate));
+        if (!bucket) continue;
+        if (payment.method === 'TRANSFER') {
+          bucket.digital += Number(payment.amount);
+        } else if (payment.method === 'CASH') {
+          bucket.cash += Number(payment.amount);
+        }
+      }
+      for (const order of rangeOrders) {
+        const bucket = dailyMap.get(ymd(order.businessDate));
+        if (bucket) bucket.orders += 1;
+      }
+    }
+    const dailyTrend: DailyNetworkPointDto[] = [...dailyMap.entries()].map(
+      ([key, vals]) => ({
+        period: isSingleDay ? key : key.slice(5).replace('-', '/'),
+        gmv: Math.round(vals.gmv),
+        digital: Math.round(vals.digital),
+        cash: Math.round(vals.cash),
+        orders: vals.orders,
+      }),
+    );
+
+    const bankLabelByKey = new Map(
+      catalogBanks.map((bank) => [bank.key.toLowerCase(), bank.label]),
+    );
+    const mixSource = todayPayments;
+    const paymentMixPeriod: SuperAdminDashboardPeriod = period;
+    const unresolvedTransferIds = mixSource
+      .filter(
+        (payment) =>
+          payment.method !== 'CASH' &&
+          !(payment.bankProvider || '').trim() &&
+          !['CANCELLED', 'FAILED', 'VOID'].includes(payment.status),
+      )
+      .map((payment) => payment.id);
+    const auditBankByPaymentId = new Map<string, string>();
+    if (unresolvedTransferIds.length > 0) {
+      const bankEvents = await this.prisma.auditEvent.findMany({
+        where: {
+          entityType: 'PAYMENT',
+          action: 'TRANSFER_PAYMENT_VERIFIED',
+          entityId: { in: unresolvedTransferIds },
+        },
+        select: { entityId: true, metadataJson: true },
+      });
+      for (const event of bankEvents) {
+        const meta = event.metadataJson as Record<string, unknown> | null;
+        const bank =
+          typeof meta?.bank === 'string' ? meta.bank.trim().toLowerCase() : '';
+        if (event.entityId && bank && !auditBankByPaymentId.has(event.entityId)) {
+          auditBankByPaymentId.set(event.entityId, bank);
+        }
+      }
+    }
+    const mixMap = new Map<string, number>();
+    for (const payment of mixSource) {
+      if (['CANCELLED', 'FAILED', 'VOID'].includes(payment.status)) continue;
+      const id = paymentChannelKey(
+        payment,
+        auditBankByPaymentId.get(payment.id),
+      );
+      mixMap.set(id, (mixMap.get(id) || 0) + Number(payment.amount));
+    }
+    const mixTotal =
+      [...mixMap.values()].reduce((sum, amount) => sum + amount, 0) || 1;
+    const paymentMix: PaymentMixItemDto[] = [...mixMap.entries()]
+      .map(([id, amountValue]) => ({
+        id,
+        name:
+          id === 'cash'
+            ? 'Cash'
+            : bankLabelByKey.get(id) || PAYMENT_BANK_LABELS[id] || id,
+        amountValue,
+        sharePercentage: Math.round((amountValue / mixTotal) * 100),
+        color: PAYMENT_BANK_COLORS[id] || '#94a3b8',
+      }))
+      .sort((a, b) => {
+        const ia = PAYMENT_MIX_ORDER.indexOf(a.id);
+        const ib = PAYMENT_MIX_ORDER.indexOf(b.id);
+        if (ia === -1 && ib === -1) return b.amountValue - a.amountValue;
+        if (ia === -1) return 1;
+        if (ib === -1) return -1;
+        return ia - ib;
+      });
 
     const lockedCloses = dailyCloses.filter(
       (c) => c.status === 'LOCKED' || Boolean(c.lockedAt),
@@ -717,11 +1068,20 @@ export class SuperAdminService {
       );
     }
     const gmvByTenant = new Map<string, number>();
+    const gmvByBranch = new Map<string, number>();
+    const billedTenantByBranch = new Map<string, string>();
     for (const b of todayBills) {
       gmvByTenant.set(
         b.tenantId,
         (gmvByTenant.get(b.tenantId) || 0) + Number(b.totalAmount),
       );
+      if (b.branchId) {
+        gmvByBranch.set(
+          b.branchId,
+          (gmvByBranch.get(b.branchId) || 0) + Number(b.totalAmount),
+        );
+        billedTenantByBranch.set(b.branchId, b.tenantId);
+      }
     }
 
     const tenantFleet: TenantFleetItemDto[] = tenants.map((t) => {
@@ -747,6 +1107,32 @@ export class SuperAdminService {
       };
     });
 
+    const tenantNameById = new Map(
+      tenants.map((t) => [
+        t.id,
+        t.displayName || t.legalName || 'Restaurant',
+      ]),
+    );
+    const branchById = new Map(branches.map((branch) => [branch.id, branch]));
+    const branchIds = new Set([
+      ...branchById.keys(),
+      ...gmvByBranch.keys(),
+    ]);
+    const branchSales: BranchSalesItemDto[] = [...branchIds].map((id) => {
+      const branch = branchById.get(id);
+      const tenantId =
+        branch?.tenantId || billedTenantByBranch.get(id) || '';
+      const gmv = gmvByBranch.get(id) || 0;
+      return {
+        id,
+        name: branch?.name || 'Branch',
+        tenantId,
+        tenantName: tenantNameById.get(tenantId) || 'Restaurant',
+        gmvValue: gmv,
+        gmvFormatted: formatK(gmv),
+      };
+    });
+
     const recentAuditEvents: PlatformAuditEventDto[] = auditEvents.map((a) => ({
       id: a.id,
       action: a.action,
@@ -762,13 +1148,22 @@ export class SuperAdminService {
     const data: SuperAdminDashboardDataDto = {
       kpis,
       gmvTrend,
+      dailyTrend,
+      paymentMix,
+      paymentMixPeriod,
       healthRadar,
       opsHealth,
       planDistribution,
       cityDistribution,
       tenants: tenantFleet,
+      branchSales,
       recentAuditEvents,
       businessDate: ymd(businessDate),
+      period,
+      fromDate: ymd(rangeStart),
+      toDate: ymd(rangeEnd),
+      periodLabel,
+      chartGranularity: isSingleDay ? 'hour' : 'day',
     };
 
     return { data };
@@ -1076,17 +1471,33 @@ export class SuperAdminService {
     return { ok: true, deletedPlanId: planId };
   }
 
-  async getTenants(userId: string): Promise<TenantListResponseDto> {
+  async getTenants(
+    userId: string,
+    query: ListSuperAdminTenantsQueryDto = {},
+  ): Promise<TenantListResponseDto> {
     await this.verifySuperAdminAccess(userId);
 
     const today = new Date(new Date().setUTCHours(0, 0, 0, 0));
+    const page = Math.max(Number(query.page) || 1, 1);
+    const limit = Math.min(Math.max(Number(query.limit) || 20, 1), 100);
+    const search = query.search?.trim();
+    const where: Prisma.TenantWhereInput = search
+      ? {
+          OR: [
+            { displayName: { contains: search, mode: 'insensitive' } },
+            { legalName: { contains: search, mode: 'insensitive' } },
+          ],
+        }
+      : {};
 
     let tenants: any[] = [];
     let todayBills: any[] = [];
+    let total = 0;
 
     try {
-      [tenants, todayBills] = await Promise.all([
+      const [pageTenants, tenantTotal] = await Promise.all([
         this.prisma.tenant.findMany({
+          where,
           include: {
             branches: {
               include: {
@@ -1116,12 +1527,20 @@ export class SuperAdminService {
               },
             },
           },
-          orderBy: { createdAt: 'desc' },
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+          skip: (page - 1) * limit,
+          take: limit,
         }),
-        this.prisma.bill.findMany({
-          where: { businessDate: today },
-        }),
+        this.prisma.tenant.count({ where }),
       ]);
+      tenants = pageTenants;
+      total = tenantTotal;
+      const tenantIds = tenants.map((t) => t.id);
+      todayBills = tenantIds.length
+        ? await this.prisma.bill.findMany({
+            where: { businessDate: today, tenantId: { in: tenantIds } },
+          })
+        : [];
     } catch (e) {
       console.warn('SuperAdmin getTenants query error:', e);
     }
@@ -1218,60 +1637,132 @@ export class SuperAdminService {
       };
     });
 
-    return { data: result };
+    return {
+      data: result,
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: Math.max(1, Math.ceil(total / limit) || 1),
+      },
+    };
+  }
+
+  async getTenantOptions(userId: string): Promise<TenantOptionsResponseDto> {
+    await this.verifySuperAdminAccess(userId);
+    const tenants = await this.prisma.tenant.findMany({
+      select: {
+        id: true,
+        displayName: true,
+        legalName: true,
+        status: true,
+        branches: {
+          select: { id: true, name: true, displayCode: true },
+          orderBy: { name: 'asc' },
+        },
+        entitlements: {
+          where: {
+            entitlementKey: TENANT_PROFILE_KEY,
+            effectiveTo: null,
+          },
+          take: 1,
+          select: { entitlementKey: true, valueJson: true },
+        },
+      },
+      orderBy: { displayName: 'asc' },
+    });
+
+    return {
+      data: tenants.map((t) => {
+        const profile = this.readProfile(t.entitlements);
+        return {
+          id: t.id,
+          name: t.displayName || t.legalName || 'Restaurant',
+          city: profile.city || undefined,
+          status: t.status,
+          branchesList: t.branches.map((b) => ({
+            id: b.id,
+            name: b.name,
+            displayCode: b.displayCode || 'MAIN',
+          })),
+        };
+      }),
+    };
   }
 
   async getTenantById(
     userId: string,
     tenantId: string,
   ): Promise<TenantDetailResponseDto> {
-    const listResponse = await this.getTenants(userId);
-    const found = listResponse.data.find(
-      (t) =>
-        t.id === tenantId ||
-        t.slug === tenantId ||
-        t.name.toLowerCase() === tenantId.toLowerCase(),
-    );
+    await this.verifySuperAdminAccess(userId);
 
-    if (!found) {
-      const dbTenant = await this.prisma.tenant.findUnique({
-        where: { id: tenantId },
+    const tenantInclude = {
+      branches: {
         include: {
-          branches: {
-            include: {
-              diningTables: true,
-              staffAssignments: true,
-            },
-          },
-          subscriptions: {
-            where: { subscriptionStatus: 'ACTIVE' },
-            include: { plan: true },
-          },
-          staffMemberships: {
-            include: {
-              user: true,
-              roleAssignments: {
-                where: { status: 'ACTIVE' },
-                include: { role: true },
-              },
-            },
-          },
           diningTables: true,
-          settings: true,
-          entitlements: {
-            where: {
-              entitlementKey: TENANT_PROFILE_KEY,
-              effectiveTo: null,
-            },
+          staffAssignments: true,
+        },
+      },
+      subscriptions: {
+        where: { subscriptionStatus: 'ACTIVE' },
+        include: { plan: true },
+      },
+      staffMemberships: {
+        include: {
+          user: true,
+          roleAssignments: {
+            where: { status: 'ACTIVE' },
+            include: { role: true },
           },
         },
+      },
+      diningTables: true,
+      settings: true,
+      entitlements: {
+        where: {
+          entitlementKey: TENANT_PROFILE_KEY,
+          effectiveTo: null,
+        },
+      },
+    } as const;
+
+    let dbTenant: any = null;
+    try {
+      dbTenant = await this.prisma.tenant.findUnique({
+        where: { id: tenantId },
+        include: tenantInclude,
       });
+    } catch {
+      dbTenant = null;
+    }
 
-      if (!dbTenant) {
-        throw new UnauthorizedException(`Tenant ${tenantId} not found`);
+    if (!dbTenant) {
+      const candidates = await this.prisma.tenant.findMany({
+        select: { id: true, displayName: true, legalName: true },
+      });
+      const match = candidates.find((t) => {
+        const name = t.displayName || t.legalName || 'Restaurant';
+        const slug = (t.displayName || t.legalName || 'tenant')
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-|-$/g, '');
+        return (
+          slug === tenantId || name.toLowerCase() === tenantId.toLowerCase()
+        );
+      });
+      if (match) {
+        dbTenant = await this.prisma.tenant.findUnique({
+          where: { id: match.id },
+          include: tenantInclude,
+        });
       }
+    }
 
-      const profile = this.readProfile(dbTenant.entitlements);
+    if (!dbTenant) {
+      throw new UnauthorizedException(`Tenant ${tenantId} not found`);
+    }
+
+    const profile = this.readProfile(dbTenant.entitlements);
       const planName = dbTenant.subscriptions[0]?.plan?.name || '—';
       const managerMembership = this.pickManagerMembership(
         dbTenant.staffMemberships,
@@ -1351,10 +1842,7 @@ export class SuperAdminService {
         ],
       };
 
-      return { data: detail };
-    }
-
-    return { data: found };
+    return { data: detail };
   }
 
   async createTenant(
@@ -2724,7 +3212,7 @@ export class SuperAdminService {
       this.prisma.auditEvent.count({ where }),
       this.prisma.auditEvent.findMany({
         where,
-        orderBy: { occurredAt: 'desc' },
+        orderBy: [{ occurredAt: 'desc' }, { id: 'desc' }],
         skip,
         take: limit,
         include: {
@@ -2940,70 +3428,109 @@ export class SuperAdminService {
     return [header, ...rows].join('\n');
   }
 
-  async getLiveOps(userId: string): Promise<LiveOpsResponseDto> {
+  async getLiveOps(
+    userId: string,
+    query: GetLiveOpsQueryDto = {},
+  ): Promise<LiveOpsResponseDto> {
     await this.verifySuperAdminAccess(userId);
 
-    const today = new Date();
-    today.setUTCHours(0, 0, 0, 0);
+    const page = Math.max(Number(query.page) || 1, 1);
+    const limit = Math.min(Math.max(Number(query.limit) || 20, 1), 100);
+    const openSessionWhere = {
+      closedAt: null,
+      status: { not: 'CLOSED' as const },
+    };
+    const unpaidBillWhere = {
+      paidAt: null,
+      status: { notIn: ['SETTLED', 'CLOSED', 'CANCELLED'] },
+    };
 
-    const branches = await this.prisma.branch.findMany({
-      where: { status: 'ACTIVE' },
-      include: {
-        tenant: true,
-        diningTables: true,
-        tableSessions: {
-          where: {
-            closedAt: null,
-            status: { not: 'CLOSED' },
-          },
+    const [
+      activeBranches,
+      openSessions,
+      openOrders,
+      unpaidBills,
+      sessionTenants,
+      orderTenants,
+      branches,
+    ] = await Promise.all([
+      this.prisma.branch.count({ where: { status: 'ACTIVE' } }),
+      this.prisma.tableSession.count({
+        where: { ...openSessionWhere, branch: { status: 'ACTIVE' } },
+      }),
+      this.prisma.order.count({
+        where: {
+          tableSession: openSessionWhere,
+          branch: { status: 'ACTIVE' },
         },
-        orders: {
-          where: {
-            tableSession: {
-              closedAt: null,
-              status: { not: 'CLOSED' },
+      }),
+      this.prisma.bill.count({
+        where: { ...unpaidBillWhere, branch: { status: 'ACTIVE' } },
+      }),
+      this.prisma.tableSession.findMany({
+        where: { ...openSessionWhere, branch: { status: 'ACTIVE' } },
+        distinct: ['tenantId'],
+        select: { tenantId: true },
+      }),
+      this.prisma.order.findMany({
+        where: {
+          tableSession: openSessionWhere,
+          branch: { status: 'ACTIVE' },
+        },
+        distinct: ['tenantId'],
+        select: { tenantId: true },
+      }),
+      this.prisma.branch.findMany({
+        where: { status: 'ACTIVE' },
+        include: {
+          tenant: true,
+          _count: {
+            select: {
+              diningTables: true,
+              tableSessions: { where: openSessionWhere },
+              orders: { where: { tableSession: openSessionWhere } },
+              bills: { where: unpaidBillWhere },
             },
           },
         },
-        bills: {
-          where: {
-            paidAt: null,
-            status: { notIn: ['SETTLED', 'CLOSED', 'CANCELLED'] },
-          },
-        },
-      },
-      orderBy: { name: 'asc' },
-    });
+        orderBy: [{ name: 'asc' }, { id: 'asc' }],
+        skip: (page - 1) * limit,
+        take: limit,
+      }),
+    ]);
 
-    const mapped = branches.map((branch) => ({
-      branchId: branch.id,
-      branchName: branch.name,
-      branchCode: branch.displayCode || 'MAIN',
-      tenantId: branch.tenantId,
-      tenantName:
-        branch.tenant.displayName || branch.tenant.legalName || 'Tenant',
-      status: branch.status,
-      openSessions: branch.tableSessions.length,
-      openOrders: branch.orders.length,
-      unpaidBills: branch.bills.length,
-      tableCount: branch.diningTables.length,
-    }));
-
-    const liveTenantIds = new Set(
-      mapped
-        .filter((b) => b.openSessions > 0 || b.openOrders > 0)
-        .map((b) => b.tenantId),
-    );
+    const liveTenantIds = new Set([
+      ...sessionTenants.map((row) => row.tenantId),
+      ...orderTenants.map((row) => row.tenantId),
+    ]);
 
     return {
       summary: {
-        openSessions: mapped.reduce((sum, b) => sum + b.openSessions, 0),
-        openOrders: mapped.reduce((sum, b) => sum + b.openOrders, 0),
-        unpaidBills: mapped.reduce((sum, b) => sum + b.unpaidBills, 0),
-        activeBranches: mapped.length,
+        openSessions,
+        openOrders,
+        unpaidBills,
+        activeBranches,
         liveTenants: liveTenantIds.size,
       },
-      branches: mapped,
+      branches: branches.map((branch) => ({
+        branchId: branch.id,
+        branchName: branch.name,
+        branchCode: branch.displayCode || 'MAIN',
+        tenantId: branch.tenantId,
+        tenantName:
+          branch.tenant.displayName || branch.tenant.legalName || 'Tenant',
+        status: branch.status,
+        openSessions: branch._count.tableSessions,
+        openOrders: branch._count.orders,
+        unpaidBills: branch._count.bills,
+        tableCount: branch._count.diningTables,
+      })),
+      pagination: {
+        page,
+        limit,
+        total: activeBranches,
+        totalPages: Math.max(1, Math.ceil(activeBranches / limit) || 1),
+      },
     };
   }
 
@@ -3019,6 +3546,7 @@ export class SuperAdminService {
     const limit = Math.min(Math.max(Number(query?.limit) || 20, 1), 100);
     const search = query?.search?.trim();
     const tenantId = query?.tenantId?.trim();
+    const branchId = query?.branchId?.trim();
     const role = query?.role?.trim();
     const status = query?.status?.trim()?.toUpperCase();
     const sortOrder = query?.sortOrder === 'asc' ? 'asc' : 'desc';
@@ -3027,6 +3555,15 @@ export class SuperAdminService {
 
     if (tenantId) {
       whereClause.tenantId = tenantId;
+    }
+
+    if (branchId) {
+      whereClause.branchAssignments = {
+        some: {
+          branchId,
+          status: 'ACTIVE',
+        },
+      };
     }
 
     if (status) {
@@ -3067,6 +3604,14 @@ export class SuperAdminService {
         { user: { phone: { contains: search, mode: 'insensitive' } } },
         { tenant: { displayName: { contains: search, mode: 'insensitive' } } },
         { tenant: { legalName: { contains: search, mode: 'insensitive' } } },
+        {
+          branchAssignments: {
+            some: {
+              status: 'ACTIVE',
+              branch: { name: { contains: search, mode: 'insensitive' } },
+            },
+          },
+        },
       ];
 
       if (whereClause.OR) {
@@ -3101,8 +3646,12 @@ export class SuperAdminService {
           where: { status: 'ACTIVE' },
           include: { role: true },
         },
+        branchAssignments: {
+          where: { status: 'ACTIVE' },
+          include: { branch: { select: { id: true, name: true } } },
+        },
       },
-      orderBy: { createdAt: sortOrder },
+      orderBy: [{ createdAt: sortOrder }, { id: sortOrder }],
       skip,
       take: limit,
     });
@@ -3119,6 +3668,10 @@ export class SuperAdminService {
         phone: m.user.phone ?? undefined,
         tenantId: m.tenantId,
         tenantName: m.tenant.displayName || m.tenant.legalName || 'Tenant',
+        branches: m.branchAssignments.map((assignment) => ({
+          id: assignment.branch.id,
+          name: assignment.branch.name,
+        })),
         roles,
         accountStatus: m.user.accountStatus,
         membershipStatus: m.status,
@@ -3161,6 +3714,10 @@ export class SuperAdminService {
           where: { status: 'ACTIVE' },
           include: { role: true },
         },
+        branchAssignments: {
+          where: { status: 'ACTIVE' },
+          include: { branch: { select: { id: true, name: true } } },
+        },
       },
     });
 
@@ -3183,6 +3740,10 @@ export class SuperAdminService {
         membership.tenant.displayName ||
         membership.tenant.legalName ||
         'Tenant',
+      branches: membership.branchAssignments.map((assignment) => ({
+        id: assignment.branch.id,
+        name: assignment.branch.name,
+      })),
       roles,
       accountStatus: membership.user.accountStatus,
       membershipStatus: membership.status,
@@ -3815,7 +4376,18 @@ export class SuperAdminService {
     const branchId = query.branchId?.trim() || undefined;
     const methodFilter = (query.method || 'ALL').trim().toUpperCase();
     const channelFilter = query.channel?.trim().toLowerCase() || undefined;
-    const search = query.search?.trim().toLowerCase() || undefined;
+    const statusFilter = query.status?.trim().toUpperCase() || undefined;
+    const search = query.search?.trim() || undefined;
+    const minAmount =
+      query.minAmount != null && Number.isFinite(Number(query.minAmount))
+        ? Number(query.minAmount)
+        : undefined;
+    const maxAmount =
+      query.maxAmount != null && Number.isFinite(Number(query.maxAmount))
+        ? Number(query.maxAmount)
+        : undefined;
+    const sortBy = query.sortBy === 'amount' ? 'amount' : 'paidAt';
+    const sortDir = query.sortDir === 'asc' ? 'asc' : 'desc';
     const page = Math.max(1, Number(query.page) || 1);
     const limit = Math.min(100, Math.max(1, Number(query.limit) || 25));
 
@@ -3843,70 +4415,113 @@ export class SuperAdminService {
       ),
     );
 
-    const where: Prisma.PaymentWhereInput = {
-      businessDate: { gte: startBusinessDate, lte: endBusinessDate },
-      status: { notIn: ['CANCELLED', 'FAILED', 'VOID'] },
-      ...(tenantId ? { tenantId } : {}),
-      ...(branchId ? { branchId } : {}),
-      ...(methodFilter === 'CASH' || methodFilter === 'TRANSFER'
-        ? { method: methodFilter }
-        : {}),
-      ...(channelFilter
-        ? {
-            OR: [
-              { bankProvider: channelFilter },
-              {
-                transferChannel: {
-                  equals: channelFilter,
-                  mode: 'insensitive',
-                },
+    const filters: Prisma.PaymentWhereInput[] = [
+      { businessDate: { gte: startBusinessDate, lte: endBusinessDate } },
+      statusFilter && statusFilter !== 'ALL'
+        ? { status: statusFilter }
+        : { status: { notIn: ['CANCELLED', 'FAILED', 'VOID'] } },
+    ];
+    if (tenantId) filters.push({ tenantId });
+    if (branchId) filters.push({ branchId });
+    if (methodFilter === 'CASH' || methodFilter === 'TRANSFER') {
+      filters.push({ method: methodFilter });
+    }
+    if (minAmount != null || maxAmount != null) {
+      filters.push({
+        amount: {
+          ...(minAmount != null ? { gte: minAmount } : {}),
+          ...(maxAmount != null ? { lte: maxAmount } : {}),
+        },
+      });
+    }
+    if (search) {
+      const amountSearch = Number(search.replace(/,/g, ''));
+      filters.push({
+        OR: [
+          {
+            bill: {
+              billNumber: { contains: search, mode: 'insensitive' },
+            },
+          },
+          {
+            collector: {
+              employeeDisplayName: {
+                contains: search,
+                mode: 'insensitive',
               },
-            ],
-          }
-        : {}),
-      ...(search
-        ? {
-            OR: [
-              {
-                bill: {
-                  billNumber: { contains: search, mode: 'insensitive' },
-                },
-              },
-              {
-                collector: {
-                  employeeDisplayName: {
-                    contains: search,
-                    mode: 'insensitive',
-                  },
-                },
-              },
-              {
-                tenant: {
-                  displayName: { contains: search, mode: 'insensitive' },
-                },
-              },
-              {
-                branch: {
-                  name: { contains: search, mode: 'insensitive' },
-                },
-              },
-              {
-                bankProvider: { contains: search, mode: 'insensitive' },
-              },
-            ],
-          }
-        : {}),
-    };
+            },
+          },
+          {
+            tenant: {
+              displayName: { contains: search, mode: 'insensitive' },
+            },
+          },
+          {
+            branch: {
+              name: { contains: search, mode: 'insensitive' },
+            },
+          },
+          {
+            bankProvider: { contains: search, mode: 'insensitive' },
+          },
+          {
+            transferChannel: { contains: search, mode: 'insensitive' },
+          },
+          {
+            status: { contains: search, mode: 'insensitive' },
+          },
+          {
+            tenant: {
+              legalName: { contains: search, mode: 'insensitive' },
+            },
+          },
+          ...(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+            search,
+          )
+            ? [{ id: search }]
+            : []),
+          ...(Number.isFinite(amountSearch)
+            ? [{ amount: amountSearch }]
+            : []),
+        ],
+      });
+    }
 
-    const [total, rows, aggregates] = await Promise.all([
+    const mixWhere: Prisma.PaymentWhereInput = { AND: filters };
+    if (channelFilter === 'cash') {
+      filters.push({ method: 'CASH' });
+    } else if (channelFilter) {
+      filters.push({
+        method: 'TRANSFER',
+        OR: [
+          {
+            bankProvider: { equals: channelFilter, mode: 'insensitive' },
+          },
+          {
+            transferChannel: {
+              contains: channelFilter,
+              mode: 'insensitive',
+            },
+          },
+        ],
+      });
+    }
+    const where: Prisma.PaymentWhereInput = { AND: filters };
+
+    const orderBy: Prisma.PaymentOrderByWithRelationInput[] =
+      sortBy === 'amount'
+        ? [{ amount: sortDir }, { createdAt: 'desc' }]
+        : [
+            { settledAt: sortDir },
+            { collectedAt: sortDir },
+            { createdAt: sortDir },
+          ];
+
+    const [total, rows, aggregates, mixRows, catalogBanks] = await Promise.all([
       this.prisma.payment.count({ where }),
       this.prisma.payment.findMany({
         where,
-        orderBy: [
-          { settledAt: 'desc' },
-          { collectedAt: 'desc' },
-          { createdAt: 'desc' },
-        ],
+        orderBy: [...orderBy, { id: sortDir }],
         skip: (page - 1) * limit,
         take: limit,
         select: {
@@ -3935,6 +4550,21 @@ export class SuperAdminService {
         where,
         _sum: { amount: true },
         _count: { _all: true },
+      }),
+      this.prisma.payment.findMany({
+        where: mixWhere,
+        select: {
+          id: true,
+          amount: true,
+          method: true,
+          transferChannel: true,
+          bankProvider: true,
+          status: true,
+        },
+      }),
+      this.prisma.paymentBank.findMany({
+        select: { key: true, label: true },
+        orderBy: { sortOrder: 'asc' },
       }),
     ]);
 
@@ -3994,6 +4624,18 @@ export class SuperAdminService {
       };
     });
 
+    const paymentMix = await this.buildTransactionPaymentMix(
+      mixRows,
+      catalogBanks,
+    );
+    const channels = [
+      { key: 'cash', label: 'Cash' },
+      ...catalogBanks.map((bank) => ({
+        key: bank.key.toLowerCase(),
+        label: bank.label,
+      })),
+    ];
+
     return {
       data,
       pagination: {
@@ -4008,7 +4650,80 @@ export class SuperAdminService {
         transferAmount,
         count,
       },
+      paymentMix,
+      channels,
     };
+  }
+
+  private async buildTransactionPaymentMix(
+    payments: Array<{
+      id: string;
+      amount: Prisma.Decimal | number;
+      method: string;
+      transferChannel: string | null;
+      bankProvider: string | null;
+      status: string;
+    }>,
+    catalogBanks: Array<{ key: string; label: string }>,
+  ) {
+    const bankLabelByKey = new Map(
+      catalogBanks.map((bank) => [bank.key.toLowerCase(), bank.label]),
+    );
+    const unresolvedTransferIds = payments
+      .filter(
+        (payment) =>
+          payment.method !== 'CASH' && !(payment.bankProvider || '').trim(),
+      )
+      .map((payment) => payment.id);
+    const auditBankByPaymentId = new Map<string, string>();
+    if (unresolvedTransferIds.length > 0) {
+      const bankEvents = await this.prisma.auditEvent.findMany({
+        where: {
+          entityType: 'PAYMENT',
+          action: 'TRANSFER_PAYMENT_VERIFIED',
+          entityId: { in: unresolvedTransferIds },
+        },
+        select: { entityId: true, metadataJson: true },
+      });
+      for (const event of bankEvents) {
+        const meta = event.metadataJson as Record<string, unknown> | null;
+        const bank =
+          typeof meta?.bank === 'string' ? meta.bank.trim().toLowerCase() : '';
+        if (event.entityId && bank && !auditBankByPaymentId.has(event.entityId)) {
+          auditBankByPaymentId.set(event.entityId, bank);
+        }
+      }
+    }
+    const mixMap = new Map<string, number>();
+    for (const payment of payments) {
+      if (['CANCELLED', 'FAILED', 'VOID'].includes(payment.status)) continue;
+      const id = paymentChannelKey(
+        payment,
+        auditBankByPaymentId.get(payment.id),
+      );
+      mixMap.set(id, (mixMap.get(id) || 0) + Number(payment.amount));
+    }
+    const mixTotal =
+      [...mixMap.values()].reduce((sum, amount) => sum + amount, 0) || 1;
+    return [...mixMap.entries()]
+      .map(([id, amountValue]) => ({
+        id,
+        name:
+          id === 'cash'
+            ? 'Cash'
+            : bankLabelByKey.get(id) || PAYMENT_BANK_LABELS[id] || id,
+        amountValue,
+        sharePercentage: Math.round((amountValue / mixTotal) * 100),
+        color: PAYMENT_BANK_COLORS[id] || '#94a3b8',
+      }))
+      .sort((a, b) => {
+        const ia = PAYMENT_MIX_ORDER.indexOf(a.id);
+        const ib = PAYMENT_MIX_ORDER.indexOf(b.id);
+        if (ia === -1 && ib === -1) return b.amountValue - a.amountValue;
+        if (ia === -1) return 1;
+        if (ib === -1) return -1;
+        return ia - ib;
+      });
   }
 
   async getTenantActivity(
@@ -4774,16 +5489,63 @@ export class SuperAdminService {
   ): Promise<OfflineAccessListResponseDto> {
     await this.verifySuperAdminAccess(userId);
 
-    const [tenants, entitlements] = await Promise.all([
-      this.prisma.tenant.findMany({
-        orderBy: { createdAt: 'desc' },
+    const page = Math.max(1, Math.floor(Number(query.page) || 1));
+    const limit = Math.min(100, Math.max(1, Math.floor(Number(query.limit) || 20)));
+    const search = query.search?.trim().toLowerCase() || '';
+    const status = query.status ?? 'ALL';
+    // Expired licenses still place a tenant in the offline scope. Only the
+    // newest active license determines its current access status.
+    const [result] = await this.prisma.$queryRaw<{
+      ids: string[]; total: number; totalOfflineTenants: number;
+      allowedCount: number; suspendedCount: number; boundDevicesCount: number;
+    }[]>(Prisma.sql`
+      WITH licenses AS (
+        SELECT DISTINCT ON (tenant_id) tenant_id,
+          CASE WHEN effective_to IS NULL THEN value_json END AS device
+        FROM tenant_entitlements WHERE entitlement_key = ${DESKTOP_DEVICE_LICENSE_KEY}
+        ORDER BY tenant_id, (effective_to IS NULL) DESC, created_at DESC, id DESC
+      ), access AS (
+        SELECT t.id, t.created_at, l.tenant_id IS NOT NULL AS offline,
+          coalesce(l.device->>'hardwareHash', '') <> '' AS bound,
+          CASE WHEN l.device->'suspended' = 'true'::jsonb THEN 'SUSPENDED'
+               WHEN coalesce(l.device->>'hardwareHash', '') <> '' THEN 'ALLOWED'
+               ELSE 'UNBOUND' END AS state,
+          (${search} = '' OR strpos(lower(coalesce(nullif(t.display_name, ''), t.legal_name, 'Restaurant')), ${search}) > 0
+            OR strpos(lower(l.device->>'deviceLabel'), ${search}) > 0
+            OR strpos(lower(coalesce((SELECT slug FROM tenant_sites WHERE tenant_id = t.id
+                 ORDER BY id LIMIT 1), left(t.id::text, 8))), ${search}) > 0
+            OR strpos(lower((SELECT value_json->>'city' FROM tenant_entitlements
+                 WHERE tenant_id = t.id AND entitlement_key = ${TENANT_PROFILE_KEY}
+                   AND effective_to IS NULL ORDER BY created_at DESC, id DESC LIMIT 1)), ${search}) > 0
+          ) AS matched
+        FROM tenants t LEFT JOIN licenses l ON t.id = l.tenant_id
+      ), filtered AS (
+        SELECT id, created_at FROM access WHERE matched AND (offline OR ${query.scope === 'all'})
+          AND (${status} = 'ALL' OR state = ${status})
+      )
+      SELECT count(*) FILTER (WHERE offline)::int AS "totalOfflineTenants",
+        count(*) FILTER (WHERE state = 'ALLOWED')::int AS "allowedCount",
+        count(*) FILTER (WHERE state = 'SUSPENDED')::int AS "suspendedCount",
+        count(*) FILTER (WHERE bound)::int AS "boundDevicesCount",
+        (SELECT count(*)::int FROM filtered) AS total,
+        ARRAY(SELECT id FROM filtered ORDER BY created_at DESC, id DESC
+          LIMIT ${limit} OFFSET ${(page - 1) * limit}) AS ids
+      FROM access
+    `);
+    const { ids, total, ...summary } = result;
+    const tenants = await this.prisma.tenant.findMany({
+        where: { id: { in: ids } },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         select: {
           id: true,
           displayName: true,
           legalName: true,
           createdAt: true,
-          sites: { take: 1, select: { slug: true } },
-          branches: { where: { status: 'ACTIVE' }, select: { id: true } },
+          sites: { take: 1, orderBy: { id: 'asc' }, select: { slug: true } },
+          _count: { select: {
+            branches: { where: { status: 'ACTIVE' } },
+            entitlements: { where: { entitlementKey: DESKTOP_DEVICE_LICENSE_KEY } },
+          } },
           subscriptions: {
             where: { subscriptionStatus: 'ACTIVE' },
             take: 1,
@@ -4791,31 +5553,20 @@ export class SuperAdminService {
           },
           entitlements: {
             where: {
-              entitlementKey: TENANT_PROFILE_KEY,
+              entitlementKey: { in: [TENANT_PROFILE_KEY, DESKTOP_DEVICE_LICENSE_KEY] },
               effectiveTo: null,
             },
-            take: 1,
-            select: { valueJson: true },
+            orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+            select: { entitlementKey: true, valueJson: true, effectiveFrom: true, effectiveTo: true },
           },
         },
-      }),
-      this.prisma.tenantEntitlement.findMany({
-        where: { entitlementKey: DESKTOP_DEVICE_LICENSE_KEY },
-        orderBy: { createdAt: 'desc' },
-      }),
-    ]);
+      });
 
-    const entByTenant = new Map<string, typeof entitlements>();
-    for (const row of entitlements) {
-      const list = entByTenant.get(row.tenantId) ?? [];
-      list.push(row);
-      entByTenant.set(row.tenantId, list);
-    }
-
-    const mapped: OfflineAccessTenantItemDto[] = tenants.map((t) => {
-      const rows = entByTenant.get(t.id) ?? [];
-      const lic = this.formatDesktopLicenseStatus(rows);
-      const profile = (t.entitlements[0]?.valueJson ?? {}) as { city?: string };
+    const data: OfflineAccessTenantItemDto[] = tenants.map((t) => {
+      const lic = this.formatDesktopLicenseStatus(
+        t.entitlements.filter(e => e.entitlementKey === DESKTOP_DEVICE_LICENSE_KEY),
+      );
+      const profile = (t.entitlements.find(e => e.entitlementKey === TENANT_PROFILE_KEY)?.valueJson ?? {}) as { city?: string };
       return {
         tenantId: t.id,
         tenantName: t.displayName || t.legalName || 'Restaurant',
@@ -4825,7 +5576,7 @@ export class SuperAdminService {
           t.subscriptions[0]?.plan?.name ||
           t.subscriptions[0]?.plan?.code ||
           'Standard',
-        branchCount: t.branches.length,
+        branchCount: t._count.branches,
         bound: lic.bound,
         suspended: lic.suspended,
         accessStatus: lic.accessStatus,
@@ -4835,40 +5586,20 @@ export class SuperAdminService {
         lastSeenAt: lic.lastSeenAt,
         suspendedAt: lic.suspendedAt,
         suspendedReason: lic.suspendedReason,
-        historyCount: lic.historyCount,
+        historyCount: t._count.entitlements,
       };
     });
 
-    const offlineTenants = mapped.filter((m) => entByTenant.has(m.tenantId));
-    const summary = {
-      totalOfflineTenants: offlineTenants.length,
-      allowedCount: offlineTenants.filter(
-        (m) => m.accessStatus === 'ALLOWED',
-      ).length,
-      suspendedCount: mapped.filter((m) => m.suspended).length,
-      boundDevicesCount: offlineTenants.filter((m) => m.bound).length,
+    return {
+      summary,
+      data,
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: Math.max(1, Math.ceil(total / limit) || 1),
+      },
     };
-
-    const scope = query.scope ?? 'offline';
-    const statusFilter = query.status ?? 'ALL';
-    const q = query.search?.trim().toLowerCase() || '';
-
-    const data = mapped
-      .filter((item) => (scope === 'all' ? true : entByTenant.has(item.tenantId)))
-      .filter((item) =>
-        statusFilter === 'ALL' ? true : item.accessStatus === statusFilter,
-      )
-      .filter((item) => {
-        if (!q) return true;
-        return (
-          item.tenantName.toLowerCase().includes(q) ||
-          (item.city || '').toLowerCase().includes(q) ||
-          (item.deviceLabel || '').toLowerCase().includes(q) ||
-          item.slug.toLowerCase().includes(q)
-        );
-      });
-
-    return { summary, data };
   }
 
   async setTenantOfflineAccess(

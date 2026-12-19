@@ -1,4 +1,9 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import {
+  Injectable,
+  NotFoundException,
+  OnModuleDestroy,
+  OnModuleInit,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Prisma } from '@prisma/client';
 import { Queue } from 'bullmq';
@@ -15,6 +20,8 @@ import {
   BulkResolveSystemErrorsDto,
   ListSystemErrorsQueryDto,
 } from './dto/system-monitoring.dto';
+import { OpsGateway } from '../realtime/ops.gateway';
+import { PublicFeedGateway } from '../realtime/public-feed.gateway';
 import { SuperAdminService } from './super-admin.service';
 
 export interface RecordSystemErrorInput {
@@ -38,12 +45,213 @@ export interface RecordSystemErrorInput {
 }
 
 @Injectable()
-export class SystemMonitoringService {
+export class SystemMonitoringService implements OnModuleInit, OnModuleDestroy {
   constructor(
     private readonly prisma: PrismaService,
     private readonly configService: ConfigService,
     private readonly superAdminService: SuperAdminService,
+    private readonly opsGateway: OpsGateway,
+    private readonly publicFeedGateway: PublicFeedGateway,
   ) {}
+
+  private resourceTimer: ReturnType<typeof setInterval> | null = null;
+  private lastCpuSample = this.readCpuTotals();
+  private lastProcessCpu = process.cpuUsage();
+  private lastResourceAt = Date.now();
+  private lastOverviewAt = 0;
+  private readonly viewerIdleMs = 8000;
+  private resourceHistory: Array<{
+    at: string;
+    label: string;
+    hostCpuPct: number;
+    processCpuPct: number;
+    hostMemPct: number;
+    hostMemUsedMb: number;
+    hostMemTotalMb: number;
+    rssMb: number;
+    heapUsedMb: number;
+    heapTotalMb: number;
+    opsSockets: number;
+    publicSockets: number;
+  }> = [];
+
+  onModuleInit() {
+    this.captureResourceSample();
+  }
+
+  onModuleDestroy() {
+    this.stopResourceSampling();
+  }
+
+  private ensureResourceSampling() {
+    this.lastOverviewAt = Date.now();
+    if (this.resourceTimer) return;
+    this.captureResourceSample();
+    this.resourceTimer = setInterval(() => {
+      if (Date.now() - this.lastOverviewAt > this.viewerIdleMs) {
+        this.stopResourceSampling();
+        return;
+      }
+      this.captureResourceSample();
+    }, 2000);
+  }
+
+  private stopResourceSampling() {
+    if (!this.resourceTimer) return;
+    clearInterval(this.resourceTimer);
+    this.resourceTimer = null;
+  }
+
+  private readCpuTotals() {
+    let idle = 0;
+    let total = 0;
+    for (const cpu of os.cpus()) {
+      idle += cpu.times.idle;
+      total +=
+        cpu.times.user +
+        cpu.times.nice +
+        cpu.times.sys +
+        cpu.times.idle +
+        cpu.times.irq;
+    }
+    return { idle, total };
+  }
+
+  private captureResourceSample() {
+    const now = Date.now();
+    const cpu = this.readCpuTotals();
+    const idleDelta = cpu.idle - this.lastCpuSample.idle;
+    const totalDelta = cpu.total - this.lastCpuSample.total;
+    const hostCpuPct =
+      totalDelta > 0
+        ? Number(
+            Math.max(0, Math.min(100, (1 - idleDelta / totalDelta) * 100)).toFixed(
+              1,
+            ),
+          )
+        : 0;
+
+    const processCpu = process.cpuUsage();
+    const elapsedUs = Math.max(1, (now - this.lastResourceAt) * 1000);
+    const usedUs =
+      processCpu.user -
+      this.lastProcessCpu.user +
+      (processCpu.system - this.lastProcessCpu.system);
+    const cores = Math.max(1, os.cpus().length);
+    const processCpuPct = Number(
+      Math.max(0, Math.min(100, (usedUs / elapsedUs / cores) * 100)).toFixed(1),
+    );
+
+    const mem = process.memoryUsage();
+    const hostMemTotalMb = Math.round(os.totalmem() / 1024 / 1024);
+    const hostMemUsedMb = Math.round(
+      (os.totalmem() - os.freemem()) / 1024 / 1024,
+    );
+    const hostMemPct =
+      hostMemTotalMb > 0
+        ? Number(((hostMemUsedMb / hostMemTotalMb) * 100).toFixed(1))
+        : 0;
+    const stamp = new Date(now);
+
+    this.resourceHistory.push({
+      at: stamp.toISOString(),
+      label: stamp.toLocaleTimeString('en-GB', { hour12: false }),
+      hostCpuPct,
+      processCpuPct,
+      hostMemPct,
+      hostMemUsedMb,
+      hostMemTotalMb,
+      rssMb: Math.round(mem.rss / 1024 / 1024),
+      heapUsedMb: Math.round(mem.heapUsed / 1024 / 1024),
+      heapTotalMb: Math.round(mem.heapTotal / 1024 / 1024),
+      opsSockets: this.safeOpsStats().connected,
+      publicSockets: this.safePublicStats().connected,
+    });
+    if (this.resourceHistory.length > 90) {
+      this.resourceHistory.splice(0, this.resourceHistory.length - 90);
+    }
+
+    this.lastCpuSample = cpu;
+    this.lastProcessCpu = processCpu;
+    this.lastResourceAt = now;
+  }
+
+  private latestResources() {
+    const latest = this.resourceHistory[this.resourceHistory.length - 1];
+    const hostMemTotalMb = Math.round(os.totalmem() / 1024 / 1024);
+    const hostMemFreeMb = Math.round(os.freemem() / 1024 / 1024);
+    return {
+      host: {
+        hostname: os.hostname(),
+        platform: `${os.platform()} ${os.arch()}`,
+        cpuCount: os.cpus().length,
+        cpuModel: os.cpus()[0]?.model?.trim() || 'CPU',
+        cpuPct: latest?.hostCpuPct ?? 0,
+        memTotalMb: hostMemTotalMb,
+        memUsedMb: latest?.hostMemUsedMb ?? hostMemTotalMb - hostMemFreeMb,
+        memFreeMb: hostMemFreeMb,
+        memPct: latest?.hostMemPct ?? 0,
+        load1m: Number((os.loadavg()[0] ?? 0).toFixed(2)),
+      },
+      processCpuPct: latest?.processCpuPct ?? 0,
+      history: this.resourceHistory,
+    };
+  }
+
+  private safeOpsStats() {
+    try {
+      return this.opsGateway.getStats();
+    } catch {
+      return {
+        namespace: '/ops',
+        status: 'DOWN' as const,
+        feed: 'DOWN' as const,
+        connected: 0,
+        rooms: 0,
+        websocket: 0,
+        polling: 0,
+        roles: {} as Record<string, number>,
+        transports: {} as Record<string, number>,
+        clients: [] as Array<{
+          id: string;
+          roleCode: string;
+          tenantId: string | null;
+          branchId: string | null;
+          stationId: string | null;
+          transport: string;
+          connectedAt: string | null;
+        }>,
+        acceptedCount: 0,
+        rejectedCount: 0,
+        disconnectCount: 0,
+        emitCount: 0,
+        lastEventAt: null,
+        lastEventType: null,
+        recentEvents: [],
+      };
+    }
+  }
+
+  private safePublicStats() {
+    try {
+      return this.publicFeedGateway.getStats();
+    } catch {
+      return {
+        namespace: '/public',
+        status: 'DOWN' as const,
+        feed: 'DOWN' as const,
+        connected: 0,
+        websocket: 0,
+        polling: 0,
+        connectCount: 0,
+        disconnectCount: 0,
+        broadcastCount: 0,
+        lastEventAt: null,
+        lastEventType: null,
+        recentEvents: [],
+      };
+    }
+  }
 
   private normalizePath(rawPath?: string | null): string {
     if (!rawPath) return '';
@@ -314,6 +522,7 @@ export class SystemMonitoringService {
 
   async getOverview(userId: string, probe = false) {
     await this.superAdminService.verifySuperAdminAccess(userId);
+    this.ensureResourceSampling();
 
     const now = new Date();
     const todayDate = businessDateUtc(now);
@@ -375,6 +584,7 @@ export class SystemMonitoringService {
     ]);
 
     const mem = process.memoryUsage();
+    const resources = this.latestResources();
     let totalFailedJobs = 0;
     for (const q of redisAndQueues.queues) {
       totalFailedJobs += q.failed;
@@ -422,9 +632,16 @@ export class SystemMonitoringService {
           heapUsedMb: Math.round(mem.heapUsed / 1024 / 1024),
           heapTotalMb: Math.round(mem.heapTotal / 1024 / 1024),
           cpuLoad1m: Number((os.loadavg()[0] ?? 0).toFixed(2)),
+          cpuPct: resources.processCpuPct,
           nodeVersion: process.version,
           dockerImage: process.env.DOCKER_IMAGE ?? null,
         },
+        host: resources.host,
+      },
+      resourceHistory: resources.history,
+      sockets: {
+        ops: this.safeOpsStats(),
+        publicFeed: this.safePublicStats(),
       },
       queues: redisAndQueues.queues,
       sync: {

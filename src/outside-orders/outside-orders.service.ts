@@ -107,31 +107,75 @@ export class OutsideOrdersService {
 
   async listOutsideOrders(
     userId: string,
-    query: { status?: string; businessDate?: string; limit?: number },
+    query: { status?: string; businessDate?: string; limit?: number; page?: number; tab?: string; search?: string },
   ) {
     const ctx = await this.requireStaffContext(userId);
 
-    const where: Prisma.OutsideOrderWhereInput = {
+    const page = Number(query.page ?? 1);
+    const limit = Math.min(100, Number(query.limit ?? 50));
+    if (!Number.isSafeInteger(page) || page < 1 || !Number.isInteger(limit) || limit < 1 ||
+        !Number.isSafeInteger(page * limit)) {
+      throw new BadRequestException('Invalid pagination');
+    }
+    const search = query.search?.trim().toLowerCase() || '';
+    const tab = query.tab || 'all';
+    const scope: Prisma.OutsideOrderWhereInput = {
       tenantId: ctx.tenantId!,
       branchId: ctx.branchId!,
-      // Waiter outside board stays separate from dispatcher call pickup.
-      ...(ctx.roleCode === 'DISPATCHER'
-        ? { source: 'DISPATCHER' }
-        : { source: { not: 'DISPATCHER' } }),
-      // Waiters only see their own outside orders (not every open stationId=null row).
+      source: ctx.roleCode === 'DISPATCHER' ? 'DISPATCHER' : { not: 'DISPATCHER' },
       ...(ctx.roleCode === 'WAITER' && ctx.staffMembershipId
-        ? { createdByMembershipId: ctx.staffMembershipId }
-        : {}),
-      ...(query.status ? { status: query.status } : {}),
-      ...(query.businessDate
-        ? { businessDate: new Date(query.businessDate) }
-        : {}),
+        ? { createdByMembershipId: ctx.staffMembershipId } : {}),
     };
 
+    // Aggregate before paging so the material tab and dashboard use the same totals.
+    const [summary] = await this.prisma.$queryRaw<{
+      ids: string[]; total: number; active: number; closed: number;
+      materialsOut: number; pendingAudit: number;
+    }[]>(Prisma.sql`
+      WITH scoped AS (
+        SELECT o.id, o.opened_at, o.status, o.requires_material_return,
+          (${search} = '' OR strpos(lower(o.destination_name), ${search}) > 0
+            OR strpos(lower(o.customer_name), ${search}) > 0
+            OR strpos(o.customer_phone, ${search}) > 0
+            OR strpos(lower(m.employee_display_name), ${search}) > 0) AS matched,
+          coalesce(sum(l.qty_issued), 0) AS issued,
+          coalesce(sum(l.qty_returned), 0) AS returned,
+          coalesce(sum(l.qty_shortfall), 0) AS shortfall,
+          bool_or(i.status = 'DISPUTED') AS disputed
+        FROM outside_orders o
+        JOIN tenant_staff_memberships m ON m.id = o.created_by_membership_id
+        LEFT JOIN orders child ON child.outside_order_id = o.id
+        LEFT JOIN order_material_issues i ON i.order_id = child.id
+        LEFT JOIN order_material_issue_lines l ON l.issue_id = i.id
+        WHERE o.tenant_id = ${ctx.tenantId}::uuid AND o.branch_id = ${ctx.branchId}::uuid
+          AND (o.source = 'DISPATCHER') = ${ctx.roleCode === 'DISPATCHER'}
+          ${scope.createdByMembershipId ? Prisma.sql`AND o.created_by_membership_id = ${ctx.staffMembershipId}::uuid` : Prisma.empty}
+          ${query.status ? Prisma.sql`AND o.status = ${query.status}` : Prisma.empty}
+          ${query.businessDate ? Prisma.sql`AND o.business_date = ${query.businessDate}::date` : Prisma.empty}
+        GROUP BY o.id, m.employee_display_name
+      ), filtered AS (
+        SELECT id, opened_at FROM scoped WHERE matched AND
+          CASE ${tab}
+            WHEN 'active' THEN status <> 'CLOSED'
+            WHEN 'closed' THEN status = 'CLOSED'
+            WHEN 'materials_out' THEN requires_material_return AND
+              (issued = 0 OR returned + shortfall < issued)
+            ELSE true END
+      )
+      SELECT count(*) FILTER (WHERE status <> 'CLOSED')::int AS active,
+        count(*) FILTER (WHERE status = 'CLOSED')::int AS closed,
+        count(*) FILTER (WHERE disputed)::int AS "pendingAudit",
+        coalesce(sum(greatest(0, issued - returned)) FILTER (WHERE requires_material_return
+          AND returned + shortfall < issued), 0)::float8 AS "materialsOut",
+        (SELECT count(*)::int FROM filtered) AS total,
+        ARRAY(SELECT id FROM filtered ORDER BY opened_at DESC, id DESC
+          LIMIT ${limit} OFFSET ${(page - 1) * limit}) AS ids
+      FROM scoped
+    `);
+    const { ids, total, ...stats } = summary;
     const rows = await this.prisma.outsideOrder.findMany({
-      where,
-      orderBy: { openedAt: 'desc' },
-      take: query.limit ? Math.min(100, query.limit) : 50,
+      where: { ...scope, id: { in: ids } },
+      orderBy: [{ openedAt: 'desc' }, { id: 'desc' }],
       include: {
         createdBy: { select: { id: true, employeeDisplayName: true } },
         orders: {
@@ -222,7 +266,10 @@ export class OutsideOrdersService {
       };
     });
 
-    return { data };
+    return {
+      data, stats,
+      pagination: { page, limit, total, totalPages: Math.max(1, Math.ceil(total / limit)) },
+    };
   }
 
   async getOutsideOrder(userId: string, id: string) {

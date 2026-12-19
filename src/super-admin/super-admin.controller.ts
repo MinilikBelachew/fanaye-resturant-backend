@@ -33,9 +33,11 @@ import {
   GetTenantActivityQueryDto,
   ImpersonateResponseDto,
   ImpersonateSessionDto,
+  GetLiveOpsQueryDto,
   ListOfflineAccessQueryDto,
   ListPlatformAuditQueryDto,
   ListPlatformStaffQueryDto,
+  ListSuperAdminTenantsQueryDto,
   LiveOpsResponseDto,
   OfflineAccessListResponseDto,
   PermissionListResponseDto,
@@ -57,6 +59,7 @@ import {
   TenantActivityResponseDto,
   TenantDetailResponseDto,
   TenantListResponseDto,
+  TenantOptionsResponseDto,
   UpdateSubscriptionPlanDto,
   UpdateTenantDto,
 } from './dto/super-admin-dashboard.dto';
@@ -81,15 +84,23 @@ export class SuperAdminController {
 
   @Get('dashboard')
   @ApiQuery({ name: 'businessDate', required: false })
+  @ApiQuery({ name: 'period', required: false })
+  @ApiQuery({ name: 'fromDate', required: false })
+  @ApiQuery({ name: 'toDate', required: false })
   @ApiOkResponse({ type: SuperAdminDashboardResponseDto })
   getDashboard(
     @Request() request,
     @Query('businessDate') businessDate?: string,
+    @Query('period') period?: string,
+    @Query('fromDate') fromDate?: string,
+    @Query('toDate') toDate?: string,
   ): Promise<SuperAdminDashboardResponseDto> {
-    return this.superAdminService.getDashboard(
-      this.requireUserId(request),
+    return this.superAdminService.getDashboard(this.requireUserId(request), {
       businessDate,
-    );
+      period,
+      fromDate,
+      toDate,
+    });
   }
 
   @Get('plans')
@@ -132,8 +143,22 @@ export class SuperAdminController {
 
   @Get('tenants')
   @ApiOkResponse({ type: TenantListResponseDto })
-  getTenants(@Request() request): Promise<TenantListResponseDto> {
-    return this.superAdminService.getTenants(this.requireUserId(request));
+  getTenants(
+    @Request() request,
+    @Query() query: ListSuperAdminTenantsQueryDto,
+  ): Promise<TenantListResponseDto> {
+    return this.superAdminService.getTenants(
+      this.requireUserId(request),
+      query,
+    );
+  }
+
+  @Get('tenants/options')
+  @ApiOkResponse({ type: TenantOptionsResponseDto })
+  getTenantOptions(
+    @Request() request,
+  ): Promise<TenantOptionsResponseDto> {
+    return this.superAdminService.getTenantOptions(this.requireUserId(request));
   }
 
   @Get('tenants/:id')
@@ -228,8 +253,14 @@ export class SuperAdminController {
 
   @Get('live-ops')
   @ApiOkResponse({ type: LiveOpsResponseDto })
-  getLiveOps(@Request() request): Promise<LiveOpsResponseDto> {
-    return this.superAdminService.getLiveOps(this.requireUserId(request));
+  getLiveOps(
+    @Request() request,
+    @Query() query: GetLiveOpsQueryDto,
+  ): Promise<LiveOpsResponseDto> {
+    return this.superAdminService.getLiveOps(
+      this.requireUserId(request),
+      query,
+    );
   }
 
   @Get('staff')

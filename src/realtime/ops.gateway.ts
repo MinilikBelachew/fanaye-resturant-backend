@@ -33,6 +33,7 @@ type OpsSocketData = {
   staffMembershipId: string | null;
   roleCode: string;
   stationId: string | null;
+  connectedAt: string;
 };
 
 @Injectable()
@@ -45,6 +46,17 @@ type OpsSocketData = {
 })
 export class OpsGateway implements OnGatewayConnection, OnGatewayDisconnect {
   private readonly logger = new Logger(OpsGateway.name);
+  private acceptedCount = 0;
+  private rejectedCount = 0;
+  private disconnectCount = 0;
+  private emitCount = 0;
+  private lastEventAt: string | null = null;
+  private lastEventType: string | null = null;
+  private recentEvents: Array<{
+    at: string;
+    kind: 'connect' | 'disconnect' | 'reject' | 'emit';
+    detail: string;
+  }> = [];
 
   @WebSocketServer()
   server!: Server;
@@ -59,6 +71,7 @@ export class OpsGateway implements OnGatewayConnection, OnGatewayDisconnect {
     try {
       const token = this.extractToken(client);
       if (!token) {
+        this.recordReject('missing token');
         client.disconnect(true);
         return;
       }
@@ -84,6 +97,7 @@ export class OpsGateway implements OnGatewayConnection, OnGatewayDisconnect {
           staffMembershipId: null,
           roleCode: 'FLOOR_KIOSK',
           stationId: null,
+          connectedAt: new Date().toISOString(),
         } satisfies OpsSocketData;
         await client.join(tenantRoom(String(payload.tenantId)));
         await client.join(branchRoom(String(payload.branchId)));
@@ -93,10 +107,12 @@ export class OpsGateway implements OnGatewayConnection, OnGatewayDisconnect {
           branchId: payload.branchId,
           roleCode: 'FLOOR_KIOSK',
         });
+        this.recordConnect(client, 'FLOOR_KIOSK');
         return;
       }
 
       if (!payload?.id) {
+        this.recordReject('invalid token');
         client.disconnect(true);
         return;
       }
@@ -109,6 +125,7 @@ export class OpsGateway implements OnGatewayConnection, OnGatewayDisconnect {
         staffMembershipId: context.staffMembershipId,
         roleCode: context.roleCode,
         stationId: context.stationId,
+        connectedAt: new Date().toISOString(),
       };
       client.data = data;
 
@@ -152,9 +169,13 @@ export class OpsGateway implements OnGatewayConnection, OnGatewayDisconnect {
         branchId: context.branchId,
         stationId: context.stationId,
       });
+      this.recordConnect(client, context.roleCode);
     } catch (error) {
       this.logger.warn(
         `Socket auth failed: ${error instanceof Error ? error.message : 'unknown'}`,
+      );
+      this.recordReject(
+        error instanceof Error ? error.message : 'auth failed',
       );
       client.disconnect(true);
     }
@@ -162,6 +183,13 @@ export class OpsGateway implements OnGatewayConnection, OnGatewayDisconnect {
 
   handleDisconnect(client: Socket) {
     const data = client.data as OpsSocketData | undefined;
+    this.disconnectCount += 1;
+    this.pushRecent(
+      'disconnect',
+      data?.roleCode
+        ? `${data.roleCode}${data.branchId ? ` · ${data.branchId.slice(0, 8)}` : ''}`
+        : 'unknown client',
+    );
     if (data?.userId) {
       this.logger.debug(`ops disconnect user=${data.userId}`);
     }
@@ -205,6 +233,98 @@ export class OpsGateway implements OnGatewayConnection, OnGatewayDisconnect {
       this.server.to(room).emit('ops.notification', envelope);
       this.server.to(room).emit(event.type, envelope);
     }
+    this.emitCount += 1;
+    this.lastEventAt = envelope.createdAt;
+    this.lastEventType = event.type;
+    this.pushRecent('emit', `${event.type} → ${rooms.length} room${rooms.length === 1 ? '' : 's'}`);
+  }
+
+  getStats() {
+    const sockets = this.listSockets();
+    const roles: Record<string, number> = {};
+    const transports: Record<string, number> = {};
+    let websocket = 0;
+    let polling = 0;
+    const clients = sockets.map((socket) => {
+      const data = socket.data as OpsSocketData | undefined;
+      const role = data?.roleCode || 'UNKNOWN';
+      roles[role] = (roles[role] ?? 0) + 1;
+      const transport =
+        socket.conn?.transport?.name ||
+        socket.handshake?.headers?.upgrade ||
+        'unknown';
+      const transportName = String(transport);
+      transports[transportName] = (transports[transportName] ?? 0) + 1;
+      if (transportName === 'websocket') websocket += 1;
+      if (transportName === 'polling') polling += 1;
+      return {
+        id: socket.id.slice(0, 8),
+        roleCode: role,
+        tenantId: data?.tenantId ?? null,
+        branchId: data?.branchId ?? null,
+        stationId: data?.stationId ?? null,
+        transport: transportName,
+        connectedAt: data?.connectedAt ?? null,
+      };
+    });
+
+    return {
+      namespace: '/ops',
+      status: this.server ? ('UP' as const) : ('DOWN' as const),
+      feed: this.server ? ('UP' as const) : ('DOWN' as const),
+      connected: sockets.length,
+      rooms: this.countRooms(),
+      websocket,
+      polling,
+      roles,
+      transports,
+      clients,
+      acceptedCount: this.acceptedCount,
+      rejectedCount: this.rejectedCount,
+      disconnectCount: this.disconnectCount,
+      emitCount: this.emitCount,
+      lastEventAt: this.lastEventAt,
+      lastEventType: this.lastEventType,
+      recentEvents: this.recentEvents,
+    };
+  }
+
+  private listSockets(): Socket[] {
+    const ns = this.server as unknown as {
+      sockets?: Map<string, Socket>;
+    };
+    if (ns?.sockets instanceof Map) return [...ns.sockets.values()];
+    return [];
+  }
+
+  private countRooms(): number {
+    const ns = this.server as unknown as {
+      adapter?: { rooms?: Map<string, Set<string>> };
+    };
+    return ns?.adapter?.rooms?.size ?? 0;
+  }
+
+  private recordConnect(client: Socket, roleCode: string) {
+    this.acceptedCount += 1;
+    const transport = client.conn?.transport?.name || 'unknown';
+    this.pushRecent('connect', `${roleCode} · ${transport}`);
+  }
+
+  private recordReject(reason: string) {
+    this.rejectedCount += 1;
+    this.pushRecent('reject', reason);
+  }
+
+  private pushRecent(
+    kind: 'connect' | 'disconnect' | 'reject' | 'emit',
+    detail: string,
+  ) {
+    this.recentEvents.unshift({
+      at: new Date().toISOString(),
+      kind,
+      detail,
+    });
+    if (this.recentEvents.length > 20) this.recentEvents.length = 20;
   }
 
   private extractToken(client: Socket): string | null {

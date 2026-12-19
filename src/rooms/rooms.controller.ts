@@ -103,6 +103,8 @@ export class RoomsController {
     @Query('to') to?: string,
     @Query('search') search?: string,
     @Query('roomId') roomId?: string,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
   ) {
     return this.rooms.listStays(String(request.user.id), {
       status,
@@ -110,6 +112,8 @@ export class RoomsController {
       to,
       search,
       roomId,
+      page: page ? Number(page) : undefined,
+      limit: limit ? Number(limit) : undefined,
     });
   }
 

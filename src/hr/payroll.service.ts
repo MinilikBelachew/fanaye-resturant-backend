@@ -252,12 +252,21 @@ export class PayrollService {
     branchId?: string,
     pageRaw?: number,
     limitRaw?: number,
+    month?: string,
   ) {
     const context = await this.requireManage(userId);
     const scopeBranch = this.resolveBranchId(context, branchId);
     const page = Math.max(1, Number(pageRaw) || 1);
     const limit = Math.min(100, Math.max(1, Number(limitRaw) || 25));
+    if (month && !/^[1-9]\d{3}-(0[1-9]|1[0-2])$/.test(month)) {
+      throw new BadRequestException('Expected month in YYYY-MM format');
+    }
+    const start = month ? new Date(month + '-01T00:00:00Z') : undefined;
     const where = {
+      ...(start ? { periodStart: {
+        gte: start,
+        lt: new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth() + 1, 1)),
+      } } : {}),
       tenantId: context.tenantId!,
       ...(scopeBranch ? { branchId: scopeBranch } : {}),
       status: { not: 'CANCELLED' },
@@ -268,7 +277,7 @@ export class PayrollService {
       this.prisma.payrollRun.findMany({
         where,
         include: { _count: { select: { lines: true } } },
-        orderBy: [{ periodStart: 'desc' }, { createdAt: 'desc' }],
+        orderBy: [{ periodStart: 'desc' }, { createdAt: 'desc' }, { id: 'desc' }],
         skip: (page - 1) * limit,
         take: limit,
       }),

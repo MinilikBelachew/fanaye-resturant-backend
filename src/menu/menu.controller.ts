@@ -123,8 +123,15 @@ export class MenuAdminController {
     @Request() request,
     @Query('q') q?: string,
     @Query('stationId') stationId?: string,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
   ): Promise<AdminMenuItemListResponseDto> {
-    return this.menu.list(String(request.user.id), { q, stationId });
+    return this.menu.list(String(request.user.id), {
+      q,
+      stationId,
+      page: page ? Number(page) : undefined,
+      limit: limit ? Number(limit) : undefined,
+    });
   }
 
   @Get('vip-pricing')

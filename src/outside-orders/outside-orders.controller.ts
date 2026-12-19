@@ -47,11 +47,17 @@ export class OutsideOrdersController {
     @Query('status') status?: string,
     @Query('businessDate') businessDate?: string,
     @Query('limit') limit?: number,
+    @Query('page') page?: number,
+    @Query('tab') tab?: string,
+    @Query('search') search?: string,
   ) {
     return this.outsideOrders.listOutsideOrders(String(req.user.id), {
       status,
       businessDate,
       limit,
+      page,
+      tab,
+      search,
     });
   }
 

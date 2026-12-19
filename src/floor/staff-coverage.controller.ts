@@ -68,8 +68,19 @@ export class StaffCoverageController {
     @Request() request,
     @Query('scope') scope?: string,
     @Query('branchId') branchId?: string,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+    @Query('search') search?: string,
+    @Query('roleGroup') roleGroup?: string,
   ): Promise<AdminStaffListResponseDto> {
-    return this.staff.listStaff(String(request.user.id), { scope, branchId });
+    return this.staff.listStaff(String(request.user.id), {
+      scope,
+      branchId,
+      page: page ? Number(page) : undefined,
+      limit: limit ? Number(limit) : undefined,
+      search,
+      roleGroup,
+    });
   }
 
   @Get('staff/:membershipId/detail')

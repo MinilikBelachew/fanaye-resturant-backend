@@ -161,6 +161,21 @@ export class VipPricingResponseDto {
 export class AdminMenuItemListResponseDto {
   @ApiProperty({ type: [AdminMenuItemDto] })
   data: AdminMenuItemDto[];
+
+  @ApiPropertyOptional()
+  pagination?: {
+    page: number;
+    limit: number;
+    total: number;
+    totalPages: number;
+  };
+
+  @ApiPropertyOptional()
+  counts?: {
+    total: number;
+    available: number;
+    soldOut: number;
+  };
 }
 
 export class AdminMenuItemResponseDto {

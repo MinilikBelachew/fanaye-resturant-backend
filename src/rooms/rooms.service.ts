@@ -467,6 +467,8 @@ export class RoomsService {
       to?: string;
       search?: string;
       roomId?: string;
+      page?: number;
+      limit?: number;
     },
   ) {
     const context = await this.requireBranch(userId);
@@ -502,38 +504,51 @@ export class RoomsService {
       toDate.setHours(23, 59, 59, 999);
     }
 
-    const rows = await this.prisma.roomStay.findMany({
-      where: {
-        branchId: context.branchId!,
-        ...(statusWhere ? { status: statusWhere } : {}),
-        ...(filters.roomId ? { hotelRoomId: filters.roomId } : {}),
-        ...(fromDate ? { plannedCheckOutAt: { gte: fromDate } } : {}),
-        ...(toDate ? { checkInAt: { lte: toDate } } : {}),
-        ...(search
-          ? {
-              OR: [
-                { guestName: { contains: search, mode: 'insensitive' } },
-                { guestPhone: { contains: search, mode: 'insensitive' } },
-                { reservationCode: { contains: search, mode: 'insensitive' } },
-                {
-                  hotelRoom: {
-                    roomNumber: { contains: search, mode: 'insensitive' },
-                  },
+    const where: Prisma.RoomStayWhereInput = {
+      branchId: context.branchId!,
+      ...(statusWhere ? { status: statusWhere } : {}),
+      ...(filters.roomId ? { hotelRoomId: filters.roomId } : {}),
+      ...(fromDate ? { plannedCheckOutAt: { gte: fromDate } } : {}),
+      ...(toDate ? { checkInAt: { lte: toDate } } : {}),
+      ...(search
+        ? {
+            OR: [
+              { guestName: { contains: search, mode: 'insensitive' } },
+              { guestPhone: { contains: search, mode: 'insensitive' } },
+              { reservationCode: { contains: search, mode: 'insensitive' } },
+              {
+                hotelRoom: {
+                  roomNumber: { contains: search, mode: 'insensitive' },
                 },
-              ],
-            }
-          : {}),
-      },
-      include: STAY_LIST_INCLUDE,
-      orderBy:
-        statusParam === 'RESERVED'
-          ? { checkInAt: 'asc' }
-          : { createdAt: 'desc' },
-      take: 300,
-    });
+              },
+            ],
+          }
+        : {}),
+    };
+    const page = Math.max(Number(filters.page) || 1, 1);
+    const limit = Math.min(Math.max(Number(filters.limit) || 20, 1), 100);
+    const [rows, total] = await Promise.all([
+      this.prisma.roomStay.findMany({
+        where,
+        include: STAY_LIST_INCLUDE,
+        orderBy:
+          statusParam === 'RESERVED'
+            ? [{ checkInAt: 'asc' }, { id: 'asc' }]
+            : [{ createdAt: 'desc' }, { id: 'desc' }],
+        skip: (page - 1) * limit,
+        take: limit,
+      }),
+      this.prisma.roomStay.count({ where }),
+    ]);
 
     return {
       data: rows.map((row) => this.toStayDto(row)),
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: Math.max(1, Math.ceil(total / limit)),
+      },
     };
   }
 

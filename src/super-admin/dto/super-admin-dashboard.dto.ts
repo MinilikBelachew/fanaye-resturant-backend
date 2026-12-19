@@ -7,6 +7,7 @@ import {
   IsEmail,
   IsIn,
   IsInt,
+  IsNumber,
   IsOptional,
   IsString,
   IsUUID,
@@ -71,6 +72,12 @@ export class SuperAdminKpisDto {
 
   @ApiProperty({ example: '99.98%' })
   systemUptimePercentage: string;
+
+  @ApiProperty({ example: 128 })
+  ordersTodayCount: number;
+
+  @ApiProperty({ example: 46 })
+  staffCount: number;
 }
 
 export class NetworkGmvTrendPointDto {
@@ -205,6 +212,26 @@ export class TenantFleetItemDto {
   active: boolean;
 }
 
+export class BranchSalesItemDto {
+  @ApiProperty({ example: 'uuid-branch' })
+  id: string;
+
+  @ApiProperty({ example: 'Bole' })
+  name: string;
+
+  @ApiProperty({ example: 'uuid-tenant' })
+  tenantId: string;
+
+  @ApiProperty({ example: "Mama's Kitchen" })
+  tenantName: string;
+
+  @ApiProperty({ example: 18200 })
+  gmvValue: number;
+
+  @ApiProperty({ example: 'ETB 18.2k' })
+  gmvFormatted: string;
+}
+
 export class PlatformAuditEventDto {
   @ApiProperty({ example: 'uuid-event' })
   id: string;
@@ -249,12 +276,55 @@ export class PlatformAuditEventDto {
   metadataJson?: any;
 }
 
+export class DailyNetworkPointDto {
+  @ApiProperty({ example: '12/19' })
+  period: string;
+
+  @ApiProperty({ example: 48200 })
+  gmv: number;
+
+  @ApiProperty({ example: 26100 })
+  digital: number;
+
+  @ApiProperty({ example: 18400 })
+  cash: number;
+
+  @ApiProperty({ example: 38 })
+  orders: number;
+}
+
+export class PaymentMixItemDto {
+  @ApiProperty({ example: 'TRANSFER' })
+  id: string;
+
+  @ApiProperty({ example: 'Digital' })
+  name: string;
+
+  @ApiProperty({ example: 26100 })
+  amountValue: number;
+
+  @ApiProperty({ example: 58 })
+  sharePercentage: number;
+
+  @ApiProperty({ example: '#e85d04' })
+  color: string;
+}
+
 export class SuperAdminDashboardDataDto {
   @ApiProperty({ type: () => SuperAdminKpisDto })
   kpis: SuperAdminKpisDto;
 
   @ApiProperty({ type: () => [NetworkGmvTrendPointDto] })
   gmvTrend: NetworkGmvTrendPointDto[];
+
+  @ApiProperty({ type: () => [DailyNetworkPointDto] })
+  dailyTrend: DailyNetworkPointDto[];
+
+  @ApiProperty({ type: () => [PaymentMixItemDto] })
+  paymentMix: PaymentMixItemDto[];
+
+  @ApiProperty({ example: 'today' })
+  paymentMixPeriod: 'today' | 'week' | 'custom';
 
   @ApiProperty({ type: () => [PlatformHealthRadarPointDto] })
   healthRadar: PlatformHealthRadarPointDto[];
@@ -271,11 +341,29 @@ export class SuperAdminDashboardDataDto {
   @ApiProperty({ type: () => [TenantFleetItemDto] })
   tenants: TenantFleetItemDto[];
 
+  @ApiProperty({ type: () => [BranchSalesItemDto] })
+  branchSales: BranchSalesItemDto[];
+
   @ApiProperty({ type: () => [PlatformAuditEventDto] })
   recentAuditEvents: PlatformAuditEventDto[];
 
   @ApiProperty({ example: '2026-09-08' })
   businessDate: string;
+
+  @ApiProperty({ example: 'today' })
+  period: 'today' | 'week' | 'custom';
+
+  @ApiProperty({ example: '2026-12-19' })
+  fromDate: string;
+
+  @ApiProperty({ example: '2026-12-19' })
+  toDate: string;
+
+  @ApiProperty({ example: 'Today' })
+  periodLabel: string;
+
+  @ApiProperty({ example: 'hour' })
+  chartGranularity: 'hour' | 'day';
 }
 
 export class SuperAdminDashboardResponseDto {
@@ -395,9 +483,62 @@ export class TenantDetailDto {
   enabledPaymentBankKeys?: string[];
 }
 
+export class ListSuperAdminTenantsQueryDto {
+  @ApiPropertyOptional({ default: 1 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  page?: number;
+
+  @ApiPropertyOptional({ default: 20 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(100)
+  limit?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @Transform(emptyToUndefined)
+  search?: string;
+}
+
 export class TenantListResponseDto {
   @ApiProperty({ type: () => [TenantDetailDto] })
   data: TenantDetailDto[];
+
+  @ApiPropertyOptional()
+  pagination?: {
+    page: number;
+    limit: number;
+    total: number;
+    totalPages: number;
+  };
+}
+
+export class TenantOptionDto {
+  @ApiProperty()
+  id: string;
+
+  @ApiProperty()
+  name: string;
+
+  @ApiPropertyOptional()
+  city?: string;
+
+  @ApiPropertyOptional()
+  status?: string;
+
+  @ApiProperty()
+  branchesList: Array<{ id: string; name: string; displayCode?: string }>;
+}
+
+export class TenantOptionsResponseDto {
+  @ApiProperty({ type: () => [TenantOptionDto] })
+  data: TenantOptionDto[];
 }
 
 export class TenantDetailResponseDto {
@@ -909,6 +1050,14 @@ export class LiveOpsResponseDto {
 
   @ApiProperty({ type: () => [LiveOpsBranchDto] })
   branches: LiveOpsBranchDto[];
+
+  @ApiPropertyOptional()
+  pagination?: {
+    page: number;
+    limit: number;
+    total: number;
+    totalPages: number;
+  };
 }
 
 export class ListPlatformStaffQueryDto {
@@ -938,6 +1087,11 @@ export class ListPlatformStaffQueryDto {
   @IsOptional()
   @IsString()
   tenantId?: string;
+
+  @ApiPropertyOptional({ description: 'Filter by branch UUID' })
+  @IsOptional()
+  @IsUUID()
+  branchId?: string;
 
   @ApiPropertyOptional({
     description: 'Filter by role code (e.g. WAITER, CASHIER, MANAGER)',
@@ -988,6 +1142,12 @@ export class PlatformStaffMemberDto {
 
   @ApiPropertyOptional()
   tenantSlug?: string;
+
+  @ApiPropertyOptional({
+    type: 'array',
+    description: 'Active branch assignments for this staff member',
+  })
+  branches?: Array<{ id: string; name: string }>;
 
   @ApiProperty({ type: [String], example: ['WAITER'] })
   roles: string[];
@@ -1403,6 +1563,37 @@ export class GetPlatformTransactionsQueryDto {
   @IsString()
   search?: string;
 
+  @ApiPropertyOptional({
+    description: 'Payment status, e.g. SETTLED, VERIFIED, COLLECTED',
+  })
+  @IsOptional()
+  @IsString()
+  status?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  minAmount?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  maxAmount?: number;
+
+  @ApiPropertyOptional({ enum: ['paidAt', 'amount'], default: 'paidAt' })
+  @IsOptional()
+  @IsString()
+  sortBy?: string;
+
+  @ApiPropertyOptional({ enum: ['asc', 'desc'], default: 'desc' })
+  @IsOptional()
+  @IsString()
+  sortDir?: string;
+
   @ApiPropertyOptional({ default: 1 })
   @IsOptional()
   @Type(() => Number)
@@ -1491,6 +1682,12 @@ export class PlatformTransactionsResponseDto {
     transferAmount: number;
     count: number;
   };
+
+  @ApiProperty({ type: () => [PaymentMixItemDto] })
+  paymentMix: PaymentMixItemDto[];
+
+  @ApiProperty()
+  channels: Array<{ key: string; label: string }>;
 }
 
 export class DesktopLicenseStatusDto {
@@ -1563,6 +1760,21 @@ export class ListOfflineAccessQueryDto {
   @IsString()
   @Transform(emptyToUndefined)
   search?: string;
+
+  @ApiPropertyOptional({ default: 1 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  page?: number;
+
+  @ApiPropertyOptional({ default: 20 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(100)
+  limit?: number;
 }
 
 export class OfflineAccessTenantItemDto {
@@ -1635,6 +1847,31 @@ export class OfflineAccessListResponseDto {
 
   @ApiProperty({ type: () => [OfflineAccessTenantItemDto] })
   data: OfflineAccessTenantItemDto[];
+
+  @ApiPropertyOptional()
+  pagination?: {
+    page: number;
+    limit: number;
+    total: number;
+    totalPages: number;
+  };
+}
+
+export class GetLiveOpsQueryDto {
+  @ApiPropertyOptional({ default: 1 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  page?: number;
+
+  @ApiPropertyOptional({ default: 20 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(100)
+  limit?: number;
 }
 
 

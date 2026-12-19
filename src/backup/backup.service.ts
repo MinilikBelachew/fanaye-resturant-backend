@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../database/prisma.service';
 import { TenantExporterService } from './tenant-exporter.service';
@@ -35,6 +36,7 @@ export class BackupService {
       include: {
         entitlements: {
           where: { entitlementKey: { in: ['TELEGRAM_BACKUP', 'BACKUP_HISTORY'] } },
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         },
       },
     });
@@ -215,10 +217,39 @@ export class BackupService {
   /**
    * Get Super Admin dashboard overview across all tenants
    */
-  async getSuperAdminOverview() {
+  async getSuperAdminOverview(query?: {
+    page?: number;
+    limit?: number;
+    search?: string;
+  }) {
     await this.telegram.processIncomingUpdates();
 
+    const search = query?.search?.trim() || '';
+    const page = Math.max(1, Math.floor(Number(query?.page) || 1));
+    const limit = Math.min(100, Math.max(1, Math.floor(Number(query?.limit) || 20)));
+    const [summary] = await this.prisma.$queryRaw<{
+      total: number; linked: number; matched: number; ids: string[];
+    }[]>(Prisma.sql`
+      WITH matches AS (
+        SELECT id, created_at FROM tenants
+        WHERE strpos(lower(display_name), lower(${search})) > 0
+           OR strpos(id::text, lower(${search})) > 0
+      ), latest AS (
+        SELECT DISTINCT ON (tenant_id) value_json FROM tenant_entitlements
+        WHERE entitlement_key = 'TELEGRAM_BACKUP'
+        ORDER BY tenant_id, created_at DESC, id DESC
+      )
+      SELECT (SELECT count(*)::int FROM tenants) AS total,
+        (SELECT count(*)::int FROM latest
+         WHERE coalesce(value_json->>'chatId', '') <> ''
+           AND value_json->'enabled' IS DISTINCT FROM 'false'::jsonb) AS linked,
+        (SELECT count(*)::int FROM matches) AS matched,
+        ARRAY(SELECT id FROM matches ORDER BY created_at DESC, id DESC
+          LIMIT ${limit} OFFSET ${(page - 1) * limit}) AS ids
+    `);
+    const total = summary.matched;
     const tenants = await this.prisma.tenant.findMany({
+      where: { id: { in: summary.ids } },
       select: {
         id: true,
         displayName: true,
@@ -228,7 +259,7 @@ export class BackupService {
           where: { entitlementKey: { in: ['TELEGRAM_BACKUP', 'BACKUP_HISTORY'] } },
         },
       },
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     });
 
     const tenantSummaries: TenantBackupSummaryDto[] = tenants.map((t) => {
@@ -248,12 +279,19 @@ export class BackupService {
       };
     });
 
+
     return {
       globalSettings: this.globalSettings,
       botUsername: this.telegram.getBotUsername(),
-      totalTenants: tenants.length,
-      linkedTenants: tenantSummaries.filter((t) => t.telegramLinked).length,
+      totalTenants: summary.total,
+      linkedTenants: summary.linked,
       tenants: tenantSummaries,
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: Math.max(1, Math.ceil(total / limit) || 1),
+      },
     };
   }
 

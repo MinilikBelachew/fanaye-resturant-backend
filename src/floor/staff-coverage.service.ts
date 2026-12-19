@@ -183,7 +183,14 @@ export class StaffCoverageService {
 
   async listStaff(
     userId: string,
-    opts?: { scope?: string; branchId?: string },
+    opts?: {
+      scope?: string;
+      branchId?: string;
+      page?: number;
+      limit?: number;
+      search?: string;
+      roleGroup?: string;
+    },
   ): Promise<AdminStaffListResponseDto> {
     const context = await this.requireCoverageActor(userId);
     const { branchIds, scopeAll } = await this.resolveStaffScope(context, opts);
@@ -229,9 +236,67 @@ export class StaffCoverageService {
           },
         };
 
-    const [memberships, shifts] = await Promise.all([
+    const search = opts?.search?.trim();
+    const roleGroup = opts?.roleGroup?.trim();
+    const searchWhere = search
+      ? {
+          OR: [
+            {
+              employeeDisplayName: {
+                contains: search,
+                mode: 'insensitive' as const,
+              },
+            },
+            { user: { email: { contains: search, mode: 'insensitive' as const } } },
+            { user: { phone: { contains: search, mode: 'insensitive' as const } } },
+          ],
+        }
+      : {};
+    const roleWhere =
+      roleGroup === 'waiters'
+        ? {
+            roleAssignments: {
+              some: { status: 'ACTIVE', role: { code: 'WAITER' } },
+            },
+          }
+        : roleGroup === 'stations'
+          ? {
+              roleAssignments: {
+                some: { status: 'ACTIVE', role: { code: 'STATION_OPERATOR' } },
+              },
+            }
+          : roleGroup === 'management'
+            ? {
+                roleAssignments: {
+                  some: {
+                    status: 'ACTIVE',
+                    role: {
+                      code: {
+                        in: [
+                          'OWNER_ADMIN',
+                          'MANAGER',
+                          'SUPERVISOR',
+                          'FNB_MANAGER',
+                          'CASHIER',
+                          'STORE_MANAGER',
+                        ],
+                      },
+                    },
+                  },
+                },
+              }
+            : {};
+    const listWhere = {
+      AND: [membershipWhere, searchWhere, roleWhere],
+    };
+    const countWhere = { AND: [membershipWhere, searchWhere] };
+    const page = Math.max(Number(opts?.page) || 1, 1);
+    const limit = Math.min(Math.max(Number(opts?.limit) || 20, 1), 100);
+
+    const [memberships, shifts, total, waitersCount, stationCount, matched] =
+      await Promise.all([
       this.prisma.tenantStaffMembership.findMany({
-        where: membershipWhere,
+        where: listWhere,
         include: {
           user: {
             include: {
@@ -286,7 +351,9 @@ export class StaffCoverageService {
             take: 5,
           },
         },
-        orderBy: { employeeDisplayName: 'asc' },
+        orderBy: [{ employeeDisplayName: 'asc' }, { id: 'asc' }],
+        skip: (page - 1) * limit,
+        take: limit,
       }),
       scopeAll
         ? Promise.resolve([])
@@ -294,11 +361,54 @@ export class StaffCoverageService {
             where: { branchId: branchIds[0], status: 'ACTIVE' },
             orderBy: { startLocalTime: 'asc' },
           }),
+      this.prisma.tenantStaffMembership.count({ where: countWhere }),
+      this.prisma.tenantStaffMembership.count({
+            where: {
+              AND: [
+                membershipWhere,
+                searchWhere,
+                {
+                  roleAssignments: {
+                    some: { status: 'ACTIVE', role: { code: 'WAITER' } },
+                  },
+                },
+              ],
+            },
+          }),
+      this.prisma.tenantStaffMembership.count({
+            where: {
+              AND: [
+                membershipWhere,
+                searchWhere,
+                {
+                  roleAssignments: {
+                    some: {
+                      status: 'ACTIVE',
+                      role: { code: 'STATION_OPERATOR' },
+                    },
+                  },
+                },
+              ],
+            },
+          }),
+      this.prisma.tenantStaffMembership.count({ where: listWhere }),
     ]);
 
     return {
       data: memberships.map((member) => this.toStaffDto(member)),
       shifts: shifts.map((shift) => this.toShiftDto(shift)),
+      pagination: {
+        page,
+        limit,
+        total: matched,
+        totalPages: Math.max(1, Math.ceil(matched / limit)),
+      },
+      counts: {
+        total,
+        waiters: waitersCount,
+        stations: stationCount,
+        management: Math.max(0, total - waitersCount - stationCount),
+      },
     };
   }
 

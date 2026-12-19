@@ -420,27 +420,40 @@ export class HrService {
       : new Date(to.getTime() - 13 * 24 * 60 * 60 * 1000);
     from.setHours(0, 0, 0, 0);
 
-    const rows = await this.prisma.shiftSession.findMany({
-      where: {
-        tenantId: context.tenantId!,
-        ...(branchId ? { branchId } : {}),
-        ...(query.membershipId
-          ? { staffMembershipId: query.membershipId }
-          : {}),
-        businessDate: { gte: from, lte: to },
-      },
-      include: {
-        membership: {
-          select: { id: true, employeeDisplayName: true, jobTitle: true },
+    const where = {
+      tenantId: context.tenantId!,
+      ...(branchId ? { branchId } : {}),
+      ...(query.membershipId
+        ? { staffMembershipId: query.membershipId }
+        : {}),
+      businessDate: { gte: from, lte: to },
+    };
+    const page = Math.max(Number(query.page) || 1, 1);
+    const limit = Math.min(Math.max(Number(query.limit) || 25, 1), 100);
+    const [rows, total] = await Promise.all([
+      this.prisma.shiftSession.findMany({
+        where,
+        include: {
+          membership: {
+            select: { id: true, employeeDisplayName: true, jobTitle: true },
+          },
+          branch: { select: { id: true, name: true } },
+          role: { select: { code: true, name: true } },
         },
-        branch: { select: { id: true, name: true } },
-        role: { select: { code: true, name: true } },
-      },
-      orderBy: [{ businessDate: 'desc' }, { clockInAt: 'desc' }],
-      take: 200,
-    });
+        orderBy: [{ businessDate: 'desc' }, { clockInAt: 'desc' }, { id: 'desc' }],
+        skip: (page - 1) * limit,
+        take: limit,
+      }),
+      this.prisma.shiftSession.count({ where }),
+    ]);
 
     return {
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: Math.max(1, Math.ceil(total / limit) || 1),
+      },
       data: rows.map((row) => {
         const hours =
           row.clockOutAt != null
@@ -496,30 +509,43 @@ export class HrService {
     await this.ensureLeaveTypes(context.tenantId!);
     const branchId = this.resolveBranchId(context, query.branchId);
 
-    const rows = await this.prisma.staffLeaveRequest.findMany({
-      where: {
-        tenantId: context.tenantId!,
-        ...(branchId ? { branchId } : {}),
-        ...(query.membershipId
-          ? { staffMembershipId: query.membershipId }
-          : {}),
-        ...(query.status ? { status: query.status } : {}),
-        ...(query.from || query.to
-          ? {
-              startDate: {
-                ...(query.from ? { gte: new Date(query.from) } : {}),
-                ...(query.to ? { lte: new Date(query.to) } : {}),
-              },
-            }
-          : {}),
-      },
-      include: this.leaveInclude,
-      orderBy: [{ createdAt: 'desc' }],
-      take: 100,
-    });
+    const where = {
+      tenantId: context.tenantId!,
+      ...(branchId ? { branchId } : {}),
+      ...(query.membershipId
+        ? { staffMembershipId: query.membershipId }
+        : {}),
+      ...(query.status ? { status: query.status } : {}),
+      ...(query.from || query.to
+        ? {
+            startDate: {
+              ...(query.from ? { gte: new Date(query.from) } : {}),
+              ...(query.to ? { lte: new Date(query.to) } : {}),
+            },
+          }
+        : {}),
+    };
+    const page = Math.max(Number(query.page) || 1, 1);
+    const limit = Math.min(Math.max(Number(query.limit) || 25, 1), 100);
+    const [rows, total] = await Promise.all([
+      this.prisma.staffLeaveRequest.findMany({
+        where,
+        include: this.leaveInclude,
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        skip: (page - 1) * limit,
+        take: limit,
+      }),
+      this.prisma.staffLeaveRequest.count({ where }),
+    ]);
 
     return {
       data: rows.map((row) => this.toLeaveDto(row)),
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: Math.max(1, Math.ceil(total / limit) || 1),
+      },
     };
   }
 

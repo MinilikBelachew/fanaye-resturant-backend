@@ -96,47 +96,69 @@ export class MenuService {
 
   async list(
     userId: string,
-    opts?: { q?: string; stationId?: string },
+    opts?: { q?: string; stationId?: string; page?: number; limit?: number },
   ): Promise<AdminMenuItemListResponseDto> {
     const context = await this.requireAdmin(userId);
     await this.resolveMenu(context);
     const q = opts?.q?.trim();
     const stationId = opts?.stationId?.trim();
-    const items = await this.prisma.menuItem.findMany({
-      where: {
+    const where: Prisma.MenuItemWhereInput = {
+      tenantId: context.tenantId!,
+      menu: {
         tenantId: context.tenantId!,
-        menu: {
-          tenantId: context.tenantId!,
-          status: 'ACTIVE',
-          branchId: context.branchId!,
-        },
-        status: { in: ['ACTIVE', 'DRAFT'] },
-        ...(stationId && stationId !== 'all'
-          ? { preparationStationId: stationId }
-          : {}),
-        ...(q
-          ? {
-              OR: [
-                { name: { contains: q, mode: 'insensitive' } },
-                { description: { contains: q, mode: 'insensitive' } },
-                {
-                  category: {
-                    name: { contains: q, mode: 'insensitive' },
-                  },
-                },
-                {
-                  station: {
-                    name: { contains: q, mode: 'insensitive' },
-                  },
-                },
-              ],
-            }
-          : {}),
+        status: 'ACTIVE',
+        branchId: context.branchId!,
       },
-      include: this.itemInclude(),
-      orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
-    });
-    return { data: items.map((item) => this.toDto(item)) };
+      status: { in: ['ACTIVE', 'DRAFT'] },
+      ...(stationId && stationId !== 'all'
+        ? { preparationStationId: stationId }
+        : {}),
+      ...(q
+        ? {
+            OR: [
+              { name: { contains: q, mode: 'insensitive' } },
+              { description: { contains: q, mode: 'insensitive' } },
+              {
+                category: {
+                  name: { contains: q, mode: 'insensitive' },
+                },
+              },
+              {
+                station: {
+                  name: { contains: q, mode: 'insensitive' },
+                },
+              },
+            ],
+          }
+        : {}),
+    };
+    const page = Math.max(Number(opts?.page) || 1, 1);
+    const limit = Math.min(Math.max(Number(opts?.limit) || 10, 1), 100);
+    const [items, total, available] = await Promise.all([
+      this.prisma.menuItem.findMany({
+        where,
+        include: this.itemInclude(),
+        orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }, { id: 'asc' }],
+        skip: (page - 1) * limit,
+        take: limit,
+      }),
+      this.prisma.menuItem.count({ where }),
+      this.prisma.menuItem.count({ where: { ...where, soldOut: false } }),
+    ]);
+    return {
+      data: items.map((item) => this.toDto(item)),
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: Math.max(1, Math.ceil(total / limit) || 1),
+      },
+      counts: {
+        total,
+        available,
+        soldOut: Math.max(0, total - available),
+      },
+    };
   }
 
   async listModifierGroups(

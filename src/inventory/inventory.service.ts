@@ -6860,29 +6860,26 @@ export class InventoryService {
       requireBranch: false,
     });
     const { page, limit, skip } = this.pageOf(query);
+    const term = { contains: query.q?.trim(), mode: 'insensitive' as const };
+    const where: Prisma.DriverWhereInput = {
+      tenantId: ctx.tenantId!,
+      ...(query.status ? { status: query.status } : {}),
+      ...(term.contains ? { OR: [
+        { displayName: term }, { phone: term }, { licencePlate: term }, { vehicleDesc: term },
+      ] } : {}),
+    };
     const [rows, total] = await this.prisma.$transaction([
       this.prisma.driver.findMany({
-        where: {
-          tenantId: ctx.tenantId!,
-          ...(query.status ? { status: query.status } : {}),
-          ...(query.q
-            ? { displayName: { contains: query.q, mode: 'insensitive' } }
-            : {}),
-        },
-        orderBy: { displayName: 'asc' },
+        where,
+        orderBy: [{ displayName: 'asc' }, { id: 'asc' }],
         skip,
         take: limit,
       }),
-      this.prisma.driver.count({
-        where: {
-          tenantId: ctx.tenantId!,
-          ...(query.status ? { status: query.status } : {}),
-        },
-      }),
+      this.prisma.driver.count({ where }),
     ]);
     return {
       data: rows.map((d) => this.toDriverDto(d)),
-      meta: { page, limit, total },
+      meta: { page, limit, total, totalPages: Math.ceil(total / limit) || 1 },
     };
   }
 
@@ -7006,28 +7003,24 @@ export class InventoryService {
       };
     }
 
+    const term = { contains: query.q?.trim(), mode: 'insensitive' as const };
     const where: Prisma.VendorWhereInput = {
       tenantId: ctx.tenantId!,
-      ...(query.status ? { status: query.status } : {}),
-      ...branchFilter,
-      ...(query.q?.trim()
-        ? {
-            OR: [
-              { name: { contains: query.q.trim(), mode: 'insensitive' } },
-              {
-                contactPerson: {
-                  contains: query.q.trim(),
-                  mode: 'insensitive',
-                },
-              },
-            ],
-          }
-        : {}),
+      status: query.status || undefined,
+      type: query.type || undefined,
+      AND: [
+        branchFilter,
+        ...(query.scope === 'BRANCH_ONLY' && query.branchId ? [{ branchId: query.branchId }] : []),
+      ],
+      ...(term.contains ? { OR: [
+        { name: term }, { contactPerson: term }, { phone: term }, { address: term },
+        { branch: { name: term } },
+      ] } : {}),
     };
-    const [rows, total] = await this.prisma.$transaction([
+    const [rows, total, central] = await this.prisma.$transaction([
       this.prisma.vendor.findMany({
         where,
-        orderBy: [{ status: 'asc' }, { name: 'asc' }],
+        orderBy: [{ status: 'asc' }, { name: 'asc' }, { id: 'asc' }],
         skip,
         take: limit,
         include: {
@@ -7035,10 +7028,11 @@ export class InventoryService {
         },
       }),
       this.prisma.vendor.count({ where }),
+      this.prisma.vendor.count({ where: { AND: [where, { branchId: null }] } }),
     ]);
     return {
       data: rows.map((v) => this.toVendorDto(v)),
-      meta: { page, limit, total, totalPages: Math.ceil(total / limit) || 1 },
+      meta: { page, limit, total, central, totalPages: Math.ceil(total / limit) || 1 },
     };
   }
 

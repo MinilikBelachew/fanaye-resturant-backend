@@ -8,6 +8,7 @@ import {
   HttpStatus,
   Param,
   Post,
+  Query,
   Request,
   Response,
   UploadedFile,
@@ -160,12 +161,21 @@ export class BackupController {
 
   @Get('super-admin/overview')
   @ApiOperation({ summary: 'Super Admin: All tenants backup overview and status' })
-  async getSuperAdminOverview(@Request() req) {
+  async getSuperAdminOverview(
+    @Request() req,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+    @Query('search') search?: string,
+  ) {
     const ctx = await this.getVerifiedContext(req);
     if (ctx.roleCode !== 'PLATFORM_SUPER_ADMIN') {
       throw new ForbiddenException('Restricted to Platform Super Admins.');
     }
-    return this.backupService.getSuperAdminOverview();
+    return this.backupService.getSuperAdminOverview({
+      page: page ? Number(page) : undefined,
+      limit: limit ? Number(limit) : undefined,
+      search,
+    });
   }
 
   @Post('super-admin/settings')

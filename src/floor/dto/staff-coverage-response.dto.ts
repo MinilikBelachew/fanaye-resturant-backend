@@ -189,6 +189,22 @@ export class AdminStaffListResponseDto {
 
   @ApiProperty({ type: [AdminShiftDefinitionDto] })
   shifts: AdminShiftDefinitionDto[];
+
+  @ApiPropertyOptional()
+  pagination?: {
+    page: number;
+    limit: number;
+    total: number;
+    totalPages: number;
+  };
+
+  @ApiPropertyOptional()
+  counts?: {
+    total: number;
+    waiters: number;
+    stations: number;
+    management: number;
+  };
 }
 
 export class AdminStaffMemberResponseDto {
