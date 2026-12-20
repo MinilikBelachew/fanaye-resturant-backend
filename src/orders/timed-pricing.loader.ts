@@ -24,7 +24,7 @@ export async function loadBranchPriceRules(
     },
     include: {
       targets: {
-        select: { menuItemId: true, menuCategoryId: true },
+        select: { menuItemId: true, menuCategoryId: true, fixedPrice: true },
       },
     },
     orderBy: [{ priority: 'desc' }, { updatedAt: 'desc' }],

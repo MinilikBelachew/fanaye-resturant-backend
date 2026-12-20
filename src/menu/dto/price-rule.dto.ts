@@ -5,6 +5,7 @@ import {
   IsIn,
   IsInt,
   IsNumber,
+  IsObject,
   IsOptional,
   IsString,
   IsUUID,
@@ -37,7 +38,10 @@ export class CreateMenuPriceRuleDto {
   @IsIn(SCHEDULE_KINDS)
   scheduleKind!: (typeof SCHEDULE_KINDS)[number];
 
-  @ApiPropertyOptional({ type: [Number], description: 'ISO weekdays 1=Mon..7=Sun' })
+  @ApiPropertyOptional({
+    type: [Number],
+    description: 'ISO weekdays 1=Mon..7=Sun',
+  })
   @ValidateIf((o) => o.scheduleKind === 'RECURRING')
   @IsArray()
   @IsInt({ each: true })
@@ -84,6 +88,14 @@ export class CreateMenuPriceRuleDto {
   @ArrayMaxSize(500)
   @IsUUID('4', { each: true })
   menuItemIds?: string[];
+
+  @ApiPropertyOptional({
+    type: 'object',
+    additionalProperties: { type: 'number' },
+  })
+  @IsOptional()
+  @IsObject()
+  itemPrices?: Record<string, number>;
 
   @ApiPropertyOptional({ type: [String] })
   @ValidateIf((o) => o.scopeKind === 'CATEGORIES')
@@ -165,6 +177,14 @@ export class UpdateMenuPriceRuleDto {
   @IsArray()
   @IsUUID('4', { each: true })
   menuItemIds?: string[];
+
+  @ApiPropertyOptional({
+    type: 'object',
+    additionalProperties: { type: 'number' },
+  })
+  @IsOptional()
+  @IsObject()
+  itemPrices?: Record<string, number>;
 
   @ApiPropertyOptional({ type: [String] })
   @IsOptional()

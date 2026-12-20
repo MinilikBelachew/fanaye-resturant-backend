@@ -53,7 +53,7 @@ export class MenuPriceRulesService {
       },
       include: {
         targets: {
-          select: { menuItemId: true, menuCategoryId: true },
+          select: { menuItemId: true, menuCategoryId: true, fixedPrice: true },
         },
       },
       orderBy: [{ priority: 'desc' }, { updatedAt: 'desc' }],
@@ -80,6 +80,7 @@ export class MenuPriceRulesService {
   ): Promise<MenuPriceRuleResponseDto> {
     const context = await this.requireAdmin(userId);
     this.validateDto(dto);
+    this.validateItemPrices(dto);
 
     const created = await this.prisma.$transaction(async (tx) => {
       const rule = await tx.menuPriceRule.create({
@@ -118,6 +119,7 @@ export class MenuPriceRulesService {
               )
             ).map((t) => ({
               tenantId: context.tenantId!,
+              fixedPrice: t.menuItemId ? dto.itemPrices?.[t.menuItemId] : null,
               menuItemId: t.menuItemId ?? null,
               menuCategoryId: t.menuCategoryId ?? null,
             })),
@@ -125,7 +127,11 @@ export class MenuPriceRulesService {
         },
         include: {
           targets: {
-            select: { menuItemId: true, menuCategoryId: true },
+            select: {
+              menuItemId: true,
+              menuCategoryId: true,
+              fixedPrice: true,
+            },
           },
         },
       });
@@ -160,22 +166,40 @@ export class MenuPriceRulesService {
       startsAt:
         dto.startsAt !== undefined
           ? dto.startsAt
-          : existing.startsAt?.toISOString() ?? null,
+          : (existing.startsAt?.toISOString() ?? null),
       endsAt:
         dto.endsAt !== undefined
           ? dto.endsAt
-          : existing.endsAt?.toISOString() ?? null,
+          : (existing.endsAt?.toISOString() ?? null),
       adjustmentKind: dto.adjustmentKind ?? existing.adjustmentKind,
-      adjustmentValue:
-        dto.adjustmentValue ?? Number(existing.adjustmentValue),
+      adjustmentValue: dto.adjustmentValue ?? Number(existing.adjustmentValue),
       scopeKind,
       menuItemIds: dto.menuItemIds,
       menuCategoryIds: dto.menuCategoryIds,
     };
     this.validateDto(merged as CreateMenuPriceRuleDto);
+    const ids =
+      dto.menuItemIds ??
+      existing.targets.flatMap((t) => (t.menuItemId ? [t.menuItemId] : []));
+    this.validateItemPrices({
+      ...merged,
+      menuItemIds: ids,
+      itemPrices: dto.itemPrices,
+    });
+    const previousPrices = new Map(
+      existing.targets.map((t) => [t.menuItemId, t.fixedPrice]),
+    );
+    const fixed =
+      scopeKind === 'ITEMS' && merged.adjustmentKind === 'FIXED_PRICE';
 
     const updated = await this.prisma.$transaction(async (tx) => {
-      if (dto.scopeKind || dto.menuItemIds || dto.menuCategoryIds) {
+      if (
+        dto.scopeKind ||
+        dto.menuItemIds ||
+        dto.menuCategoryIds ||
+        dto.itemPrices ||
+        merged.adjustmentKind !== existing.adjustmentKind
+      ) {
         await tx.menuPriceRuleTarget.deleteMany({ where: { ruleId } });
         const targets = await this.buildTargets(
           tx,
@@ -195,6 +219,11 @@ export class MenuPriceRulesService {
             data: targets.map((t) => ({
               tenantId: context.tenantId!,
               ruleId,
+              fixedPrice:
+                fixed && t.menuItemId
+                  ? (dto.itemPrices?.[t.menuItemId] ??
+                    previousPrices.get(t.menuItemId))
+                  : null,
               menuItemId: t.menuItemId ?? null,
               menuCategoryId: t.menuCategoryId ?? null,
             })),
@@ -242,7 +271,11 @@ export class MenuPriceRulesService {
         },
         include: {
           targets: {
-            select: { menuItemId: true, menuCategoryId: true },
+            select: {
+              menuItemId: true,
+              menuCategoryId: true,
+              fixedPrice: true,
+            },
           },
         },
       });
@@ -252,10 +285,7 @@ export class MenuPriceRulesService {
     return { data: this.toDto(updated, timeZone, new Date()) };
   }
 
-  async end(
-    userId: string,
-    ruleId: string,
-  ): Promise<{ success: boolean }> {
+  async end(userId: string, ruleId: string): Promise<{ success: boolean }> {
     const context = await this.requireAdmin(userId);
     await this.findRule(context, ruleId);
     await this.prisma.menuPriceRule.update({
@@ -431,6 +461,39 @@ export class MenuPriceRulesService {
     }
   }
 
+  private validateItemPrices(
+    dto: {
+      scopeKind: string;
+      adjustmentKind: string;
+      menuItemIds?: string[];
+      itemPrices?: Record<string, number>;
+    },
+  ) {
+    const prices = dto.itemPrices;
+    if (prices == null) return;
+    const ids = new Set(dto.menuItemIds);
+    if (
+      dto.scopeKind !== 'ITEMS' ||
+      dto.adjustmentKind !== 'FIXED_PRICE' ||
+      !ids.size ||
+      Object.keys(prices).length !== ids.size ||
+      Object.entries(prices).some(
+        ([id, price]) =>
+          !ids.has(id) ||
+          typeof price !== 'number' ||
+          !Number.isFinite(price) ||
+          price < 0 ||
+          price > Number.MAX_SAFE_INTEGER / 100 ||
+          new Prisma.Decimal(price).decimalPlaces() > 2,
+      )
+    ) {
+      throw new UnprocessableEntityException({
+        status: 422,
+        errors: { itemPrices: 'invalid' },
+      });
+    }
+  }
+
   private async findRule(context: AuthContextDto, ruleId: string) {
     const row = await this.prisma.menuPriceRule.findFirst({
       where: {
@@ -440,7 +503,7 @@ export class MenuPriceRulesService {
       },
       include: {
         targets: {
-          select: { menuItemId: true, menuCategoryId: true },
+          select: { menuItemId: true, menuCategoryId: true, fixedPrice: true },
         },
       },
     });
@@ -466,6 +529,7 @@ export class MenuPriceRulesService {
       createdAt: Date;
       updatedAt: Date;
       targets: Array<{
+        fixedPrice: Prisma.Decimal | null;
         menuItemId: string | null;
         menuCategoryId: string | null;
       }>;
@@ -505,6 +569,7 @@ export class MenuPriceRulesService {
       scopeKind: like.scopeKind,
       priority: row.priority,
       targets: row.targets.map((t) => ({
+        fixedPrice: t.fixedPrice == null ? null : money(t.fixedPrice),
         menuItemId: t.menuItemId,
         menuCategoryId: t.menuCategoryId,
       })),

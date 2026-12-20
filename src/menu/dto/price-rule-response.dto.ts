@@ -7,6 +7,9 @@ import type {
 } from '../../orders/timed-pricing.util';
 
 export class MenuPriceRuleTargetDto {
+  @ApiPropertyOptional({ nullable: true, type: String })
+  fixedPrice!: string | null;
+
   @ApiPropertyOptional({ nullable: true, type: String, format: 'uuid' })
   menuItemId!: string | null;
 

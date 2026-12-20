@@ -586,6 +586,7 @@ export class CashCustodyService {
   ): Promise<WaiterCashSummaryDto> {
     const [payments, drops, handoverEntries] = await Promise.all([
       this.prisma.payment.findMany({
+        select: { amount: true },
         where: {
           branchId,
           collectorMembershipId: waiterMembershipId,
@@ -595,11 +596,18 @@ export class CashCustodyService {
         },
       }),
       this.prisma.cashDrop.findMany({
+        select: {
+          status: true,
+          resolutionAmount: true,
+          countedAmount: true,
+          declaredAmount: true,
+        },
         where: {
           waiterShiftSessionId: shiftSessionId,
         },
       }),
       this.prisma.cashLedgerEntry.findMany({
+        select: { amountDelta: true },
         where: {
           waiterShiftSessionId: shiftSessionId,
           holderType: 'WAITER_SHIFT',

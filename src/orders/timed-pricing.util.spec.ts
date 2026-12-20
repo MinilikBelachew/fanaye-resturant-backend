@@ -12,7 +12,8 @@ import {
 } from './timed-pricing.util';
 
 function rule(
-  partial: Partial<TimedPriceRuleLike> & Pick<TimedPriceRuleLike, 'id' | 'name'>,
+  partial: Partial<TimedPriceRuleLike> &
+    Pick<TimedPriceRuleLike, 'id' | 'name'>,
 ): TimedPriceRuleLike {
   return {
     status: 'ACTIVE',
@@ -110,9 +111,9 @@ describe('timed-pricing.util', () => {
     });
 
     it('should supports HH:mm string times', () => {
-      expect(
-        isRecurringWindowActive(MON_1700, TZ, [1], '16:00', '18:00'),
-      ).toBe(true);
+      expect(isRecurringWindowActive(MON_1700, TZ, [1], '16:00', '18:00')).toBe(
+        true,
+      );
     });
 
     it('should matches overnight windows across midnight', () => {
@@ -214,6 +215,48 @@ describe('timed-pricing.util', () => {
   });
 
   describe('pickBestTimedRule', () => {
+    it('should use each item price in preview and checkout without changing the shared rule', () => {
+      const prices = {
+        coffee: 70,
+        tea: 40,
+        burger: 350,
+        free: 0,
+        legacy: null,
+      };
+      const r = rule({
+        id: 'special',
+        name: 'Special',
+        scopeKind: 'ITEMS',
+        adjustmentKind: 'FIXED_PRICE',
+        adjustmentValue: 55,
+        targets: Object.entries(prices).map(([menuItemId, fixedPrice]) => ({
+          menuItemId,
+          fixedPrice,
+          menuCategoryId: null,
+        })),
+      });
+      for (const [menuItemId, price] of Object.entries(prices)) {
+        const expected = price ?? 55;
+        expect(
+          pickBestTimedRule([r], menuItemId, null, MON_1700, TZ)
+            ?.adjustmentValue,
+        ).toBe(expected);
+        const result = resolveUnitPrice({
+          currentPrice: 50,
+          isVip: false,
+          itemVipPercent: null,
+          defaultVipPercent: null,
+          rules: [r],
+          menuItemId,
+          menuCategoryId: null,
+          now: MON_1700,
+          timeZone: TZ,
+          resolveVip: resolveVipUnitPrice,
+        });
+        expect(result.unitPrice.toNumber()).toBe(expected);
+      }
+      expect(r.adjustmentValue).toBe(55);
+    });
     it('should ignores PAUSED / DRAFT and prefers higher priority then newer updatedAt', () => {
       const paused = rule({
         id: 'paused',
@@ -258,9 +301,7 @@ describe('timed-pricing.util', () => {
         scopeKind: 'ITEMS',
         targets: [{ menuItemId: 'beer', menuCategoryId: null }],
       });
-      expect(
-        pickBestTimedRule([r], 'burger', null, MON_1700, TZ),
-      ).toBeNull();
+      expect(pickBestTimedRule([r], 'burger', null, MON_1700, TZ)).toBeNull();
     });
   });
 

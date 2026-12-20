@@ -24,6 +24,7 @@ export const TIMED_RULE_STATUSES = [
 export type TimedRuleStatus = (typeof TIMED_RULE_STATUSES)[number];
 
 export type TimedPriceRuleTarget = {
+  fixedPrice?: Prisma.Decimal | number | string | null;
   menuItemId: string | null;
   menuCategoryId: string | null;
 };
@@ -97,7 +98,9 @@ function floorMoney(value: Prisma.Decimal): Prisma.Decimal {
 }
 
 /** Minutes since local midnight from a Prisma @db.Time value or HH:mm string. */
-export function localTimeToMinutes(value: Date | string | null | undefined): number {
+export function localTimeToMinutes(
+  value: Date | string | null | undefined,
+): number {
   if (value == null) return 0;
   if (typeof value === 'string') {
     const m = value.match(/(\d{1,2}):(\d{2})/);
@@ -146,9 +149,7 @@ export function isRecurringWindowActive(
 
   if (start < end) {
     // Same-day window e.g. 16:00–18:00
-    return (
-      daysOfWeek.includes(isoWeekday) && minutes >= start && minutes < end
-    );
+    return daysOfWeek.includes(isoWeekday) && minutes >= start && minutes < end;
   }
 
   // Overnight e.g. 22:00–02:00: active on start day from start→midnight,
@@ -253,7 +254,14 @@ export function pickBestTimedRule(
     if (b.priority !== a.priority) return b.priority - a.priority;
     return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
   });
-  return matches[0] ?? null;
+  const best = matches[0];
+  if (best.scopeKind === 'ITEMS' && best.adjustmentKind === 'FIXED_PRICE') {
+    const price = best.targets.find(
+      (t) => t.menuItemId === menuItemId,
+    )?.fixedPrice;
+    if (price != null) return { ...best, adjustmentValue: price };
+  }
+  return best;
 }
 
 /**

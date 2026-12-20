@@ -1206,6 +1206,7 @@ model MenuPriceRule {
 }
 
 model MenuPriceRuleTarget {
+  fixedPrice     Decimal? @map("fixed_price") @db.Decimal(19, 2)
   id             String  @id @default(uuid()) @db.Uuid
   tenantId       String  @map("tenant_id") @db.Uuid
   ruleId         String  @map("rule_id") @db.Uuid
