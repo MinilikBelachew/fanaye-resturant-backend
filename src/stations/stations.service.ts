@@ -239,6 +239,19 @@ export class StationsService {
       },
     });
 
+    if (station.status === 'ACTIVE') {
+      const settings = await this.prisma.branchSettings.findUnique({
+        where: { branchId: context.branchId! },
+        select: { stationInventoryEnabled: true },
+      });
+      if (settings?.stationInventoryEnabled) {
+        await this.ensureStationInventoryLocations(
+          context.tenantId!,
+          context.branchId!,
+        );
+      }
+    }
+
     return {
       id: station.id,
       name: station.name,
@@ -272,18 +285,19 @@ export class StationsService {
     }
 
     let code = existing.code;
-    if (dto.code && dto.code !== existing.code) {
+    const trimmedCode = dto.code?.trim();
+    if (trimmedCode && trimmedCode !== existing.code) {
       const codeConflict = await this.prisma.preparationStation.findFirst({
         where: {
           branchId: context.branchId!,
-          code: dto.code,
+          code: { equals: trimmedCode, mode: 'insensitive' },
           id: { not: stationId },
         },
       });
       if (codeConflict) {
         throw new ConflictException('A station with this code already exists.');
       }
-      code = dto.code;
+      code = trimmedCode;
     }
 
     let status = existing.status;
@@ -320,25 +334,43 @@ export class StationsService {
       },
     });
 
-    if (existing.status !== updated.status) {
+    if (existing.name !== updated.name) {
+      await this.prisma.inventoryLocation.updateMany({
+        where: {
+          tenantId: context.tenantId!,
+          branchId: context.branchId!,
+          stationId: updated.id,
+          type: 'STATION_STORE',
+        },
+        data: {
+          name: `${updated.name} store`.slice(0, 120),
+        },
+      });
+    }
+
+    if (existing.status !== updated.status || existing.name !== updated.name) {
+      const statusChanged = existing.status !== updated.status;
       this.opsNotify.broadcast({
         type: OpsEventType.STATION_STATUS_CHANGED,
         tenantId: context.tenantId!,
         branchId: context.branchId!,
         severity: 'INFO',
-        title:
-          updated.status === 'ACTIVE'
+        title: statusChanged
+          ? updated.status === 'ACTIVE'
             ? `${updated.name} is online`
-            : `${updated.name} is offline`,
-        body:
-          updated.status === 'ACTIVE'
+            : `${updated.name} is offline`
+          : `Station renamed to ${updated.name}`,
+        body: statusChanged
+          ? updated.status === 'ACTIVE'
             ? 'Station can accept tickets again.'
-            : 'Station tickets and menu items are paused.',
+            : 'Station tickets and menu items are paused.'
+          : `${existing.name} is now ${updated.name}.`,
         rooms: [stationRoom(updated.id), managerRoom(context.branchId!)],
         relatedEntityType: 'PreparationStation',
         relatedEntityId: updated.id,
         payload: {
           stationId: updated.id,
+          stationName: updated.name,
           status: updated.status,
           enabled: updated.status === 'ACTIVE',
         },

@@ -2091,7 +2091,7 @@ export class StaffCoverageService {
       const station = await this.prisma.preparationStation.findFirst({
         where: {
           branchId: targetBranchId,
-          code: stationCode.toUpperCase(),
+          code: { equals: stationCode.trim(), mode: 'insensitive' },
           status: 'ACTIVE',
         },
       });
