@@ -215,6 +215,47 @@ describe('timed-pricing.util', () => {
   });
 
   describe('pickBestTimedRule', () => {
+    it.each([
+      ['PERCENT_ON', 384, 494],
+      ['PERCENT_OFF', 256, 266],
+      ['AMOUNT_ON', 340, 410],
+      ['AMOUNT_OFF', 300, 350],
+      ['FIXED_PRICE', 20, 30],
+    ] as const)(
+      'should resolve independent %s adjustments for each item',
+      (adjustmentKind, first, second) => {
+        const r = rule({
+          id: 'special',
+          name: 'Special',
+          scopeKind: 'ITEMS',
+          adjustmentKind,
+          adjustmentValue: 5,
+          targets: [
+            { menuItemId: 'beef', fixedPrice: '20.00', menuCategoryId: null },
+            { menuItemId: 'kitfo', fixedPrice: '30.00', menuCategoryId: null },
+          ],
+        });
+        for (const [menuItemId, currentPrice, expected] of [
+          ['beef', 320, first],
+          ['kitfo', 380, second],
+        ] as const) {
+          const result = resolveUnitPrice({
+            currentPrice,
+            isVip: false,
+            itemVipPercent: null,
+            defaultVipPercent: null,
+            rules: [r],
+            menuItemId,
+            menuCategoryId: null,
+            now: MON_1700,
+            timeZone: TZ,
+            resolveVip: resolveVipUnitPrice,
+          });
+          expect(result.unitPrice.toNumber()).toBe(expected);
+        }
+        expect(r.adjustmentValue).toBe(5);
+      },
+    );
     it('should use each item price in preview and checkout without changing the shared rule', () => {
       const prices = {
         coffee: 70,

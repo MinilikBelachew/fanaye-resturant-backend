@@ -189,8 +189,8 @@ export class MenuPriceRulesService {
     const previousPrices = new Map(
       existing.targets.map((t) => [t.menuItemId, t.fixedPrice]),
     );
-    const fixed =
-      scopeKind === 'ITEMS' && merged.adjustmentKind === 'FIXED_PRICE';
+    // Keep overrides on partial edits, but never carry ETB values into percentages.
+    const keepOverrides = merged.adjustmentKind === existing.adjustmentKind;
 
     const updated = await this.prisma.$transaction(async (tx) => {
       if (
@@ -220,9 +220,9 @@ export class MenuPriceRulesService {
               tenantId: context.tenantId!,
               ruleId,
               fixedPrice:
-                fixed && t.menuItemId
+                scopeKind === 'ITEMS' && t.menuItemId
                   ? (dto.itemPrices?.[t.menuItemId] ??
-                    previousPrices.get(t.menuItemId))
+                    (keepOverrides ? previousPrices.get(t.menuItemId) : null))
                   : null,
               menuItemId: t.menuItemId ?? null,
               menuCategoryId: t.menuCategoryId ?? null,
@@ -461,20 +461,17 @@ export class MenuPriceRulesService {
     }
   }
 
-  private validateItemPrices(
-    dto: {
-      scopeKind: string;
-      adjustmentKind: string;
-      menuItemIds?: string[];
-      itemPrices?: Record<string, number>;
-    },
-  ) {
+  private validateItemPrices(dto: {
+    scopeKind: string;
+    adjustmentKind: string;
+    menuItemIds?: string[];
+    itemPrices?: Record<string, number>;
+  }) {
     const prices = dto.itemPrices;
     if (prices == null) return;
     const ids = new Set(dto.menuItemIds);
     if (
       dto.scopeKind !== 'ITEMS' ||
-      dto.adjustmentKind !== 'FIXED_PRICE' ||
       !ids.size ||
       Object.keys(prices).length !== ids.size ||
       Object.entries(prices).some(
@@ -483,6 +480,9 @@ export class MenuPriceRulesService {
           typeof price !== 'number' ||
           !Number.isFinite(price) ||
           price < 0 ||
+          ((dto.adjustmentKind === 'PERCENT_OFF' ||
+            dto.adjustmentKind === 'PERCENT_ON') &&
+            price > 100) ||
           price > Number.MAX_SAFE_INTEGER / 100 ||
           new Prisma.Decimal(price).decimalPlaces() > 2,
       )

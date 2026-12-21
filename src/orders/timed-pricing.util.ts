@@ -255,7 +255,8 @@ export function pickBestTimedRule(
     return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
   });
   const best = matches[0];
-  if (best.scopeKind === 'ITEMS' && best.adjustmentKind === 'FIXED_PRICE') {
+  if (best.scopeKind === 'ITEMS') {
+    // The legacy fixedPrice column stores the override in the rule's own units.
     const price = best.targets.find(
       (t) => t.menuItemId === menuItemId,
     )?.fixedPrice;
