@@ -213,6 +213,8 @@ export class SystemMonitoringService implements OnModuleInit, OnModuleDestroy {
         roles: {} as Record<string, number>,
         transports: {} as Record<string, number>,
         clients: [] as Array<{
+          displayName: string | null;
+          branchName: string | null;
           id: string;
           roleCode: string;
           tenantId: string | null;

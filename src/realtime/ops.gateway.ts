@@ -27,6 +27,8 @@ import {
 } from './ops-rooms';
 
 type OpsSocketData = {
+  displayName?: string | null;
+  branchName?: string | null;
   userId: string;
   tenantId: string | null;
   branchId: string | null;
@@ -120,6 +122,8 @@ export class OpsGateway implements OnGatewayConnection, OnGatewayDisconnect {
       const context = await this.identity.getByUserId(String(payload.id));
       const data: OpsSocketData = {
         userId: context.userId,
+        displayName: context.displayName?.trim() || null,
+        branchName: context.branchName?.trim() || null,
         tenantId: context.tenantId,
         branchId: context.branchId,
         staffMembershipId: context.staffMembershipId,
@@ -259,6 +263,8 @@ export class OpsGateway implements OnGatewayConnection, OnGatewayDisconnect {
       if (transportName === 'polling') polling += 1;
       return {
         id: socket.id.slice(0, 8),
+        displayName: data?.displayName ?? null,
+        branchName: data?.branchName ?? null,
         roleCode: role,
         tenantId: data?.tenantId ?? null,
         branchId: data?.branchId ?? null,
