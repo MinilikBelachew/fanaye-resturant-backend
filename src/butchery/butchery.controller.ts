@@ -38,7 +38,6 @@ export class ButcheryController {
       butcheryEnabled?: boolean;
       butcherTicketsEnabled?: boolean;
       butcheryCategoryId?: string | null;
-      prepStyles?: string[];
       approveOnlyMembershipIds?: string[];
     },
   ) {
@@ -68,8 +67,9 @@ export class ButcheryController {
     @Request() req,
     @Body()
     body: {
-      menuItemId: string;
-      weightKg: number;
+      menuItemId?: string;
+      quantity?: number;
+      items?: Array<{ menuItemId: string; quantity: number; note?: string }>;
       paymentMethod: 'CASH' | 'TRANSFER';
       transferChannel?: string;
       transferReference?: string;
@@ -117,13 +117,11 @@ export class ButcheryController {
     @Body()
     body: {
       menuItemId?: string;
-      weightKg?: number;
-      prepStyle?: string;
+      quantity?: number;
       note?: string;
       items?: Array<{
         menuItemId: string;
-        weightKg: number;
-        prepStyle?: string;
+        quantity: number;
         note?: string;
       }>;
     },
@@ -154,10 +152,7 @@ export class ButcheryController {
     @Request() req,
     @Param('orderItemId', ParseUUIDPipe) orderItemId: string,
   ) {
-    return this.service.markMeatTicketPrinted(
-      String(req.user.id),
-      orderItemId,
-    );
+    return this.service.markMeatTicketPrinted(String(req.user.id), orderItemId);
   }
 
   @Post('table-meat-jobs/:orderItemId/ready')
@@ -225,10 +220,7 @@ export class ButcheryController {
   }
 
   @Post('cash-handovers/:id/confirm')
-  confirmCashHandover(
-    @Request() req,
-    @Param('id', ParseUUIDPipe) id: string,
-  ) {
+  confirmCashHandover(@Request() req, @Param('id', ParseUUIDPipe) id: string) {
     return this.service.confirmCashHandover(String(req.user.id), id);
   }
 }

@@ -3633,8 +3633,12 @@ model ButcherySale {
   saleNumber             String    @map("sale_number") @db.VarChar(40)
   menuItemId             String?   @map("menu_item_id") @db.Uuid
   itemNameSnapshot       String    @map("item_name_snapshot") @db.VarChar(180)
-  weightKg               Decimal   @map("weight_kg") @db.Decimal(12, 3)
-  unitPricePerKg         Decimal   @map("unit_price_per_kg") @db.Decimal(19, 2)
+  quantity               Int?
+  unitPrice              Decimal?  @map("unit_price") @db.Decimal(19, 2)
+  itemsSnapshot          Json?     @map("items_snapshot")
+  /// Historical sales recorded by weight before portion pricing.
+  weightKg               Decimal?  @map("weight_kg") @db.Decimal(12, 3)
+  unitPricePerKg         Decimal?  @map("unit_price_per_kg") @db.Decimal(19, 2)
   totalAmount            Decimal   @map("total_amount") @db.Decimal(19, 2)
   currencyCode           String    @default("ETB") @map("currency_code") @db.Char(3)
   /// CASH | TRANSFER

@@ -16,14 +16,17 @@ import { OpsEventType } from '../realtime/ops-events';
 import { OpsNotifyService } from '../realtime/ops-notify.service';
 import { createButcherTicketForOrderItem } from './butcher-ticket.util';
 
-const DEFAULT_BUTCHERY_PREP_STYLES = [
-  'Tibs',
-  'Gashlight',
-  'Derek Tibs',
-  'Kurt',
-  'Kitfo',
-  'Zilzil Tibs',
-];
+function requirePortions(quantity: number | undefined): number {
+  if (
+    typeof quantity !== 'number' ||
+    !Number.isInteger(quantity) ||
+    quantity < 1 ||
+    quantity > 2147483647
+  ) {
+    throw new BadRequestException('Quantity must be a positive whole number.');
+  }
+  return quantity;
+}
 
 @Injectable()
 export class ButcheryService {
@@ -83,24 +86,6 @@ export class ButcheryService {
     });
     const map = (row?.valueJson as Record<string, string | null> | null) ?? {};
     return map[branchId] ?? null;
-  }
-
-  private async getButcheryPrepStyles(
-    tenantId: string,
-    branchId: string,
-  ): Promise<string[]> {
-    const row = await this.prisma.tenantEntitlement.findFirst({
-      where: {
-        tenantId,
-        entitlementKey: 'BUTCHERY_PREP_STYLES_BY_BRANCH',
-      },
-      orderBy: { createdAt: 'desc' },
-    });
-    const map = (row?.valueJson as Record<string, string[]> | null) ?? {};
-    const list = map[branchId];
-    return Array.isArray(list) && list.length > 0
-      ? list
-      : DEFAULT_BUTCHERY_PREP_STYLES;
   }
 
   private async getApproveOnlyMembershipIds(
@@ -167,10 +152,7 @@ export class ButcheryService {
       ctx.tenantId!,
       ctx.branchId!,
     );
-    if (
-      ctx.staffMembershipId &&
-      approveOnly.includes(ctx.staffMembershipId)
-    ) {
+    if (ctx.staffMembershipId && approveOnly.includes(ctx.staffMembershipId)) {
       throw new ForbiddenException(
         'This butcher is set to Approve only — cannot record sales or send kitchen orders. Change this in Owner Settings → Butchery.',
       );
@@ -221,7 +203,6 @@ export class ButcheryService {
     const [
       settings,
       butcheryCategoryId,
-      prepStyles,
       categories,
       approveOnlyMembershipIds,
       butchers,
@@ -231,7 +212,6 @@ export class ButcheryService {
         select: { butcheryEnabled: true, butcherTicketsEnabled: true },
       }),
       this.getButcheryCategoryId(ctx.tenantId!, targetBranchId),
-      this.getButcheryPrepStyles(ctx.tenantId!, targetBranchId),
       this.prisma.menuCategory.findMany({
         where: {
           tenantId: ctx.tenantId!,
@@ -258,7 +238,6 @@ export class ButcheryService {
       butcheryEnabled: settings?.butcheryEnabled ?? false,
       butcherTicketsEnabled: settings?.butcherTicketsEnabled ?? false,
       butcheryCategoryId,
-      prepStyles,
       categories,
       approveOnlyMembershipIds,
       butchers,
@@ -274,7 +253,6 @@ export class ButcheryService {
       butcheryEnabled?: boolean;
       butcherTicketsEnabled?: boolean;
       butcheryCategoryId?: string | null;
-      prepStyles?: string[];
       approveOnlyMembershipIds?: string[];
     },
   ) {
@@ -338,23 +316,6 @@ export class ButcheryService {
       );
     }
 
-    if (dto.prepStyles !== undefined) {
-      const cleaned = Array.from(
-        new Set(
-          dto.prepStyles
-            .map((s) => String(s).trim())
-            .filter((s) => s.length > 0),
-        ),
-      );
-      await this.upsertBranchEntitlementMap(
-        ctx.tenantId!,
-        userId,
-        'BUTCHERY_PREP_STYLES_BY_BRANCH',
-        targetBranchId,
-        cleaned.length > 0 ? cleaned : DEFAULT_BUTCHERY_PREP_STYLES,
-      );
-    }
-
     if (dto.approveOnlyMembershipIds !== undefined) {
       const butcherStaff = await this.listButcheryStaff(
         ctx.tenantId!,
@@ -377,10 +338,9 @@ export class ButcheryService {
       );
     }
 
-    const [butcheryCategoryId, prepStyles, approveOnlyMembershipIds, butchers] =
+    const [butcheryCategoryId, approveOnlyMembershipIds, butchers] =
       await Promise.all([
         this.getButcheryCategoryId(ctx.tenantId!, targetBranchId),
-        this.getButcheryPrepStyles(ctx.tenantId!, targetBranchId),
         this.getApproveOnlyMembershipIds(ctx.tenantId!, targetBranchId),
         this.listButcheryStaff(ctx.tenantId!, targetBranchId),
       ]);
@@ -390,7 +350,6 @@ export class ButcheryService {
       butcheryEnabled,
       butcherTicketsEnabled,
       butcheryCategoryId,
-      prepStyles,
       approveOnlyMembershipIds,
       butchers,
     };
@@ -470,8 +429,12 @@ export class ButcheryService {
         saleNumber: s.saleNumber,
         menuItemId: s.menuItemId,
         itemName: s.itemNameSnapshot,
-        weightKg: Number(s.weightKg),
-        unitPricePerKg: Number(s.unitPricePerKg),
+        items: s.itemsSnapshot,
+        quantity: s.quantity,
+        unitPrice: s.unitPrice == null ? null : Number(s.unitPrice),
+        weightKg: s.weightKg == null ? null : Number(s.weightKg),
+        unitPricePerKg:
+          s.unitPricePerKg == null ? null : Number(s.unitPricePerKg),
         totalAmount: Number(s.totalAmount),
         currencyCode: s.currencyCode,
         paymentMethod: s.paymentMethod,
@@ -497,11 +460,72 @@ export class ButcheryService {
     };
   }
 
+  private async orderLines(
+    ctx: AuthContextDto,
+    dto: {
+      menuItemId?: string;
+      quantity?: number;
+      note?: string;
+      items?: Array<{ menuItemId: string; quantity: number; note?: string }>;
+    },
+  ) {
+    const raw =
+      dto.items ??
+      (dto.menuItemId
+        ? [
+            {
+              menuItemId: dto.menuItemId,
+              quantity: dto.quantity,
+              note: dto.note,
+            },
+          ]
+        : []);
+    if (!Array.isArray(raw) || !raw.length)
+      throw new BadRequestException('Add at least one meat item.');
+    const lines = raw.map((line) => {
+      if (
+        !line ||
+        typeof line.menuItemId !== 'string' ||
+        !line.menuItemId ||
+        (line.note != null && typeof line.note !== 'string')
+      )
+        throw new BadRequestException('Invalid order line.');
+      return {
+        menuItemId: line.menuItemId,
+        quantity: requirePortions(line.quantity),
+        note: line.note?.trim() || null,
+      };
+    });
+    const menuItems = await this.prisma.menuItem.findMany({
+      where: {
+        id: { in: lines.map((line) => line.menuItemId) },
+        tenantId: ctx.tenantId!,
+        menu: { branchId: ctx.branchId! },
+        status: 'ACTIVE',
+        soldOut: false,
+      },
+      include: { station: true },
+    });
+    const menuMap = new Map(menuItems.map((item) => [item.id, item]));
+    return lines.map((line) => {
+      const menuItem = menuMap.get(line.menuItemId);
+      if (!menuItem) throw new NotFoundException('Menu item unavailable.');
+      if (menuItem.currencyCode !== menuItems[0].currencyCode)
+        throw new BadRequestException('Mixed currencies are not supported.');
+      return {
+        ...line,
+        menuItem,
+        unitPrice: new Prisma.Decimal(menuItem.currentPrice),
+      };
+    });
+  }
+
   async createTakeawaySale(
     userId: string,
     dto: {
-      menuItemId: string;
-      weightKg: number;
+      menuItemId?: string;
+      quantity?: number;
+      items?: Array<{ menuItemId: string; quantity: number; note?: string }>;
       paymentMethod: 'CASH' | 'TRANSFER';
       transferChannel?: string;
       transferReference?: string;
@@ -513,22 +537,27 @@ export class ButcheryService {
     await this.assertButcheryEnabled(ctx.branchId!);
     await this.assertCanSellButchery(ctx);
 
-    const weight = Number(dto.weightKg);
-    if (!Number.isFinite(weight) || weight <= 0) {
-      throw new BadRequestException('Weight (kg) must be greater than 0.');
-    }
+    const lines = await this.orderLines(ctx, dto);
     if (!['CASH', 'TRANSFER'].includes(dto.paymentMethod)) {
       throw new BadRequestException('Payment method must be CASH or TRANSFER.');
     }
 
-    const menuItem = await this.prisma.menuItem.findFirst({
-      where: {
-        id: dto.menuItemId,
-        tenantId: ctx.tenantId!,
-        menu: { branchId: ctx.branchId! },
-      },
-    });
-    if (!menuItem) throw new NotFoundException('Menu item not found.');
+    const single = lines.length === 1 ? lines[0] : null;
+    const quantity = requirePortions(
+      lines.reduce((sum, line) => sum + line.quantity, 0),
+    );
+    const itemsSnapshot = lines.map(
+      ({ menuItem, unitPrice, quantity, note }) => ({
+        menuItemId: menuItem.id,
+        itemName: menuItem.name,
+        unitPrice: unitPrice.toFixed(2),
+        quantity,
+        note,
+      }),
+    );
+    const summary = lines
+      .map((line) => line.quantity + ' x ' + line.menuItem.name)
+      .join(', ');
 
     const tz = await this.getBranchTimezone(ctx.branchId!);
     const today = businessDateUtc(new Date(), tz);
@@ -537,9 +566,10 @@ export class ButcheryService {
     });
     const saleNumber = `BCH-${String(countToday + 1).padStart(3, '0')}`;
 
-    const unitPrice = new Prisma.Decimal(menuItem.currentPrice);
-    const weightDec = new Prisma.Decimal(weight.toFixed(3));
-    const total = unitPrice.mul(weightDec).toDecimalPlaces(2);
+    const total = lines.reduce(
+      (sum, line) => sum.plus(line.unitPrice.mul(line.quantity)),
+      new Prisma.Decimal(0),
+    );
 
     const sellerName = ctx.displayName || 'Butcher';
     const created = await this.prisma.butcherySale.create({
@@ -548,12 +578,13 @@ export class ButcheryService {
         branchId: ctx.branchId!,
         businessDate: today,
         saleNumber,
-        menuItemId: menuItem.id,
-        itemNameSnapshot: menuItem.name,
-        weightKg: weightDec,
-        unitPricePerKg: unitPrice,
+        menuItemId: single?.menuItem.id ?? null,
+        itemNameSnapshot: single?.menuItem.name ?? summary.slice(0, 180),
+        itemsSnapshot,
+        quantity,
+        unitPrice: single?.unitPrice ?? null,
         totalAmount: total,
-        currencyCode: menuItem.currencyCode,
+        currencyCode: lines[0].menuItem.currencyCode,
         paymentMethod: dto.paymentMethod,
         transferChannel:
           dto.paymentMethod === 'TRANSFER'
@@ -580,7 +611,7 @@ export class ButcheryService {
       branchId: ctx.branchId!,
       severity: 'INFO',
       title: `Butchery Takeaway · ${saleNumber}`,
-      body: `${sellerName} recorded ${weight} kg ${menuItem.name} (${total.toFixed(2)} ETB) — awaiting 2nd approval.`,
+      body: `${sellerName} recorded ${summary} (${total.toFixed(2)} ETB) — awaiting 2nd approval.`,
       relatedEntityType: 'ButcherySale',
       relatedEntityId: created.id,
       payload: { butcherySaleId: created.id, status: created.status },
@@ -675,13 +706,11 @@ export class ButcheryService {
     userId: string,
     dto: {
       menuItemId?: string;
-      weightKg?: number;
-      prepStyle?: string;
+      quantity?: number;
       note?: string;
       items?: Array<{
         menuItemId: string;
-        weightKg: number;
-        prepStyle?: string;
+        quantity: number;
         note?: string;
       }>;
     },
@@ -690,42 +719,7 @@ export class ButcheryService {
     await this.assertButcheryEnabled(ctx.branchId!);
     await this.assertCanSellButchery(ctx);
 
-    const rawLines =
-      Array.isArray(dto.items) && dto.items.length > 0
-        ? dto.items
-        : dto.menuItemId
-          ? [
-              {
-                menuItemId: dto.menuItemId,
-                weightKg: Number(dto.weightKg),
-                prepStyle: dto.prepStyle,
-                note: dto.note,
-              },
-            ]
-          : [];
-
-    if (rawLines.length === 0) {
-      throw new BadRequestException('Add at least one meat item.');
-    }
-
-    for (const line of rawLines) {
-      const w = Number(line.weightKg);
-      if (!Number.isFinite(w) || w <= 0) {
-        throw new BadRequestException('Weight (kg) must be greater than 0.');
-      }
-    }
-
-    const menuIds = Array.from(new Set(rawLines.map((l) => l.menuItemId)));
-    const menuItems = await this.prisma.menuItem.findMany({
-      where: {
-        id: { in: menuIds },
-        tenantId: ctx.tenantId!,
-        menu: { branchId: ctx.branchId! },
-      },
-      include: { station: true },
-    });
-    const menuMap = new Map(menuItems.map((m) => [m.id, m]));
-
+    const lines = await this.orderLines(ctx, dto);
     const fallbackStation = await this.prisma.preparationStation.findFirst({
       where: { branchId: ctx.branchId!, status: 'ACTIVE' },
       orderBy: { sortOrder: 'asc' },
@@ -763,39 +757,24 @@ export class ButcheryService {
     let totalAmount = new Prisma.Decimal(0);
     const itemCreates: Prisma.OrderItemCreateWithoutOrderInput[] = [];
 
-    for (const line of rawLines) {
-      const menuItem = menuMap.get(line.menuItemId);
-      if (!menuItem) {
-        throw new NotFoundException('Menu item not found.');
-      }
+    for (const line of lines) {
+      const { menuItem, unitPrice } = line;
       const station = menuItem.station ?? fallbackStation;
       if (!station) {
         throw new BadRequestException('No active kitchen station found.');
       }
 
-      const weight = Number(line.weightKg);
-      const linePrice = new Prisma.Decimal(menuItem.currentPrice)
-        .mul(new Prisma.Decimal(weight.toFixed(3)))
-        .toDecimalPlaces(2);
-      totalAmount = totalAmount.plus(linePrice);
-
-      const weightLabel = Number.isInteger(weight)
-        ? `${weight} kg`
-        : `${Number(weight.toFixed(3))} kg`;
-      const style = line.prepStyle?.trim();
-      const itemLabel = style
-        ? `${menuItem.name} · ${style} (${weightLabel})`
-        : `${menuItem.name} (${weightLabel})`;
+      totalAmount = totalAmount.plus(unitPrice.mul(line.quantity));
 
       itemCreates.push({
         tenant: { connect: { id: ctx.tenantId! } },
         branch: { connect: { id: ctx.branchId! } },
         businessDate: today,
         menuItem: { connect: { id: menuItem.id } },
-        itemNameSnapshot: itemLabel,
-        unitPriceSnapshot: linePrice,
+        itemNameSnapshot: menuItem.name,
+        unitPriceSnapshot: unitPrice,
         currencyCode: menuItem.currencyCode,
-        quantity: 1,
+        quantity: line.quantity,
         originalStation: { connect: { id: station.id } },
         currentStation: { connect: { id: station.id } },
         stationNameSnapshot: station.name,
@@ -833,7 +812,9 @@ export class ButcheryService {
         ticketNumber: number;
         issuedAt: Date;
       }> = [];
-      for (const item of created.items) {
+      // One customer slip for the entire order, linked to its first line.
+      const item = created.items[0];
+      if (item) {
         const ticket = await createButcherTicketForOrderItem(tx, {
           tenantId: ctx.tenantId!,
           branchId: ctx.branchId!,
@@ -853,7 +834,9 @@ export class ButcheryService {
       return { order: created, tickets: issued };
     });
 
-    const summaryLabel = order.items.map((i) => i.itemNameSnapshot).join(', ');
+    const summaryLabel = order.items
+      .map((i) => i.quantity + ' x ' + i.itemNameSnapshot)
+      .join(', ');
     this.opsNotify.broadcast({
       type: OpsEventType.TICKET_QUEUED,
       tenantId: ctx.tenantId!,
@@ -961,6 +944,7 @@ export class ButcheryService {
         items: o.items.map((i) => ({
           orderItemId: i.id,
           itemName: i.itemNameSnapshot,
+          quantity: i.quantity,
           unitPrice: Number(i.unitPriceSnapshot),
           state: i.state,
           stationName: i.stationNameSnapshot,
@@ -1051,6 +1035,7 @@ export class ButcheryService {
             items: o.items.map((i) => ({
               orderItemId: i.id,
               itemName: i.itemNameSnapshot,
+              quantity: i.quantity,
               unitPrice: Number(i.unitPriceSnapshot),
               state: i.state,
               stationName: i.stationNameSnapshot,
@@ -1127,10 +1112,9 @@ export class ButcheryService {
         specialInstruction: item.specialInstruction,
         confirmedAt: item.confirmedAt,
         version: item.version,
-        tableDisplayName:
-          item.tableSession?.table.displayNumber
-            ? `Table ${item.tableSession.table.displayNumber}`
-            : item.tableSession?.table.displayName ?? 'Table',
+        tableDisplayName: item.tableSession?.table.displayNumber
+          ? `Table ${item.tableSession.table.displayNumber}`
+          : (item.tableSession?.table.displayName ?? 'Table'),
         waiterName: item.order.createdBy?.employeeDisplayName ?? 'Waiter',
         stationName: item.stationNameSnapshot,
         ticketNumber: item.butcherTicket?.ticketNumber ?? null,
@@ -1211,7 +1195,7 @@ export class ButcheryService {
 
     const tableDisplayName = item.tableSession?.table.displayNumber
       ? `Table ${item.tableSession.table.displayNumber}`
-      : item.tableSession?.table.displayName ?? null;
+      : (item.tableSession?.table.displayName ?? null);
 
     return {
       data: {
@@ -1257,9 +1241,14 @@ export class ButcheryService {
   async listWaiterMeatTickets(userId: string) {
     const ctx = await this.requireContext(userId);
     if (
-      !['WAITER', 'DISPATCHER', 'MANAGER', 'OWNER_ADMIN', 'FNB_MANAGER', 'BUTCHER'].includes(
-        ctx.roleCode,
-      )
+      ![
+        'WAITER',
+        'DISPATCHER',
+        'MANAGER',
+        'OWNER_ADMIN',
+        'FNB_MANAGER',
+        'BUTCHER',
+      ].includes(ctx.roleCode)
     ) {
       throw new ForbiddenException('Not allowed to view butcher tickets.');
     }
@@ -1267,15 +1256,24 @@ export class ButcheryService {
     const tz = await this.getBranchTimezone(ctx.branchId!);
     const today = businessDateUtc(new Date(), tz);
 
+    const active = {
+      cancelledAt: null,
+      state: { in: ['WAITING_BUTCHER', 'QUEUED', 'IN_PREP', 'READY'] },
+    };
     const tickets = await this.prisma.butcherTicket.findMany({
       where: {
         tenantId: ctx.tenantId!,
         branchId: ctx.branchId!,
         businessDate: today,
-        orderItem: {
-          cancelledAt: null,
-          state: { in: ['WAITING_BUTCHER', 'QUEUED', 'IN_PREP', 'READY'] },
-        },
+        OR: [
+          { orderItem: active },
+          {
+            source: 'CUSTOMER_WALKUP',
+            orderItem: {
+              order: { items: { some: { ...active, butcherTicket: null } } },
+            },
+          },
+        ],
       },
       include: {
         orderItem: {
@@ -1289,6 +1287,18 @@ export class ButcheryService {
             },
             order: {
               include: {
+                items: {
+                  where: active,
+                  select: {
+                    id: true,
+                    itemNameSnapshot: true,
+                    quantity: true,
+                    state: true,
+                    specialInstruction: true,
+                    confirmedAt: true,
+                    butcherTicket: { select: { id: true } },
+                  },
+                },
                 createdBy: { select: { employeeDisplayName: true } },
               },
             },
@@ -1300,24 +1310,40 @@ export class ButcheryService {
     });
 
     return {
-      data: tickets.map((t) => ({
-        ticketNumber: t.ticketNumber,
-        issuedAt: t.issuedAt,
-        printedAt: t.printedAt,
-        source: t.source,
-        orderItemId: t.orderItemId,
-        orderId: t.orderItem.orderId,
-        itemName: t.orderItem.itemNameSnapshot,
-        quantity: t.orderItem.quantity,
-        state: t.orderItem.state,
-        confirmedAt: t.orderItem.confirmedAt,
-        specialInstruction: t.orderItem.specialInstruction,
-        tableDisplayName: t.orderItem.tableSession?.table.displayNumber
-          ? `Table ${t.orderItem.tableSession.table.displayNumber}`
-          : t.orderItem.tableSession?.table.displayName ?? '—',
-        waiterName:
-          t.orderItem.order.createdBy?.employeeDisplayName ?? 'Waiter',
-      })),
+      data: tickets.map((t) => {
+        const lines = t.orderItem.order.items
+          .filter(
+            (i) =>
+              i.id === t.orderItemId ||
+              (t.source === 'CUSTOMER_WALKUP' && !i.butcherTicket),
+          )
+          .map((i) => ({
+            orderItemId: i.id,
+            itemName: i.itemNameSnapshot,
+            quantity: i.quantity,
+            state: i.state,
+            specialInstruction: i.specialInstruction,
+          }));
+        return {
+          lines,
+          ticketNumber: t.ticketNumber,
+          issuedAt: t.issuedAt,
+          printedAt: t.printedAt,
+          source: t.source,
+          orderItemId: t.orderItemId,
+          orderId: t.orderItem.orderId,
+          itemName: t.orderItem.itemNameSnapshot,
+          quantity: t.orderItem.quantity,
+          state: t.orderItem.state,
+          confirmedAt: t.orderItem.confirmedAt,
+          specialInstruction: t.orderItem.specialInstruction,
+          tableDisplayName: t.orderItem.tableSession?.table.displayNumber
+            ? `Table ${t.orderItem.tableSession.table.displayNumber}`
+            : (t.orderItem.tableSession?.table.displayName ?? '—'),
+          waiterName:
+            t.orderItem.order.createdBy?.employeeDisplayName ?? 'Waiter',
+        };
+      }),
     };
   }
 
@@ -1334,7 +1360,9 @@ export class ButcheryService {
       },
       include: {
         tableSession: {
-          include: { table: { select: { displayName: true, displayNumber: true } } },
+          include: {
+            table: { select: { displayName: true, displayNumber: true } },
+          },
         },
       },
     });
@@ -1353,10 +1381,9 @@ export class ButcheryService {
       },
     });
 
-    const tableLabel =
-      item.tableSession?.table.displayNumber
-        ? `Table ${item.tableSession.table.displayNumber}`
-        : item.tableSession?.table.displayName ?? 'Table';
+    const tableLabel = item.tableSession?.table.displayNumber
+      ? `Table ${item.tableSession.table.displayNumber}`
+      : (item.tableSession?.table.displayName ?? 'Table');
 
     this.opsNotify.broadcast({
       type: OpsEventType.TICKET_QUEUED,
@@ -1396,7 +1423,9 @@ export class ButcheryService {
       },
       include: {
         tableSession: {
-          include: { table: { select: { displayName: true, displayNumber: true } } },
+          include: {
+            table: { select: { displayName: true, displayNumber: true } },
+          },
         },
       },
     });
@@ -1423,10 +1452,9 @@ export class ButcheryService {
       });
     });
 
-    const tableLabel =
-      item.tableSession?.table.displayNumber
-        ? `Table ${item.tableSession.table.displayNumber}`
-        : item.tableSession?.table.displayName ?? 'Table';
+    const tableLabel = item.tableSession?.table.displayNumber
+      ? `Table ${item.tableSession.table.displayNumber}`
+      : (item.tableSession?.table.displayName ?? 'Table');
 
     this.opsNotify.broadcast({
       type: OpsEventType.TICKET_QUEUED,
@@ -1556,10 +1584,7 @@ export class ButcheryService {
     };
   }
 
-  async getCashSummary(
-    userId: string,
-    query?: { from?: string; to?: string },
-  ) {
+  async getCashSummary(userId: string, query?: { from?: string; to?: string }) {
     const ctx = await this.requireContext(userId);
     const settings = await this.prisma.branchSettings.findUnique({
       where: { branchId: ctx.branchId! },
@@ -1663,7 +1688,10 @@ export class ButcheryService {
     let approvedCount = 0;
     let pendingCount = 0;
     let rejectedCount = 0;
-    const channelMap = new Map<string, { channel: string; count: number; total: number }>();
+    const channelMap = new Map<
+      string,
+      { channel: string; count: number; total: number }
+    >();
 
     for (const s of rangeSales) {
       const amt = Number(s.totalAmount || 0);
@@ -1674,7 +1702,11 @@ export class ButcheryService {
         } else {
           approvedTransfer += amt;
           const ch = (s.transferChannel || 'BANK').toUpperCase();
-          const prev = channelMap.get(ch) ?? { channel: ch, count: 0, total: 0 };
+          const prev = channelMap.get(ch) ?? {
+            channel: ch,
+            count: 0,
+            total: 0,
+          };
           prev.count += 1;
           prev.total = Math.round((prev.total + amt) * 100) / 100;
           channelMap.set(ch, prev);
@@ -1686,7 +1718,9 @@ export class ButcheryService {
       }
     }
 
-    const allTimeApprovedCash = Number(allApprovedCashAgg._sum.totalAmount || 0);
+    const allTimeApprovedCash = Number(
+      allApprovedCashAgg._sum.totalAmount || 0,
+    );
     const confirmedHandoverTotal = allHandovers
       .filter((h) => h.status === 'CONFIRMED')
       .reduce((sum, h) => sum + Number(h.amount || 0), 0);
