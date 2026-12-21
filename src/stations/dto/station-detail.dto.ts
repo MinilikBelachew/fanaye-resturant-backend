@@ -27,6 +27,12 @@ export class StationDetailResponseDto {
   @ApiProperty()
   enabled: boolean;
 
+  @ApiProperty({ enum: ['FULL_PREP', 'QUICK_SERVE'] })
+  workflowMode: string;
+
+  @ApiProperty()
+  directOrderEnabled: boolean;
+
   @ApiPropertyOptional()
   defaultDelayThresholdMinutes?: number | null;
 

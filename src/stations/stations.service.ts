@@ -498,6 +498,8 @@ export class StationsService {
       code: station.code,
       status: station.status,
       enabled: station.status === 'ACTIVE',
+      workflowMode: normalizeWorkflowMode(station.workflowMode),
+      directOrderEnabled: Boolean(station.directOrderEnabled),
       defaultDelayThresholdMinutes: station.defaultDelayThresholdMinutes,
       avgPrepMin: station.defaultDelayThresholdMinutes ?? 10,
       sortOrder: station.sortOrder,
