@@ -24,6 +24,7 @@ import {
   PlatformBackupInterval,
   PlatformDriveBackupService,
 } from './platform-drive-backup.service';
+import { TelegramBackupService } from './telegram-backup.service';
 import { IdentityContextService } from '../identity/identity-context.service';
 import { GlobalBackupSettingsDto, TelegramLinkDto } from './dto/backup.dto';
 
@@ -33,7 +34,10 @@ import { GlobalBackupSettingsDto, TelegramLinkDto } from './dto/backup.dto';
   version: '1',
 })
 export class BackupGdriveCallbackController {
-  constructor(private readonly driveBackup: PlatformDriveBackupService) {}
+  constructor(
+    private readonly driveBackup: PlatformDriveBackupService,
+    private readonly telegram: TelegramBackupService,
+  ) {}
 
   @Get('callback')
   @ApiOperation({
@@ -54,6 +58,16 @@ export class BackupGdriveCallbackController {
       state,
     );
     return res.redirect(redirectUrl);
+  }
+
+  @Post('telegram-webhook')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Optional Telegram Bot webhook endpoint for instant owner linking',
+  })
+  async handleTelegramWebhook(@Body() update: unknown) {
+    await this.telegram.handleIncomingUpdate(update);
+    return { ok: true };
   }
 }
 

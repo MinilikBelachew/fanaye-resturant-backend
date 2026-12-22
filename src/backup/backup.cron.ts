@@ -32,11 +32,11 @@ export class BackupCronService implements OnModuleInit, OnModuleDestroy {
       }
     }, 15_000);
 
-    // 2. Check scheduled backup interval every 60 seconds
+    // 2. Check scheduled backup interval every 5 minutes
     this.checkTimer = setInterval(async () => {
       await this.evaluateSchedule();
       await this.evaluatePlatformDriveSchedule();
-    }, 60_000);
+    }, 5 * 60_000);
   }
 
   onModuleDestroy() {
