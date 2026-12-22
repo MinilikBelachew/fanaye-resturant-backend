@@ -20,8 +20,42 @@ import { FileInterceptor } from '@nestjs/platform-express';
 import { ApiBearerAuth, ApiBody, ApiConsumes, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Response as ExpressResponse } from 'express';
 import { BackupService } from './backup.service';
+import {
+  PlatformBackupInterval,
+  PlatformDriveBackupService,
+} from './platform-drive-backup.service';
 import { IdentityContextService } from '../identity/identity-context.service';
 import { GlobalBackupSettingsDto, TelegramLinkDto } from './dto/backup.dto';
+
+@ApiTags('Backup & Disaster Recovery')
+@Controller({
+  path: 'backup/super-admin/gdrive',
+  version: '1',
+})
+export class BackupGdriveCallbackController {
+  constructor(private readonly driveBackup: PlatformDriveBackupService) {}
+
+  @Get('callback')
+  @ApiOperation({
+    summary: 'Google OAuth2 redirect callback for Super Admin Drive backups',
+  })
+  async handleCallback(
+    @Query('code') code: string,
+    @Query('state') state: string,
+    @Query('error') error: string | undefined,
+    @Response() res: ExpressResponse,
+  ) {
+    if (error) {
+      const base = this.driveBackup.getFrontendRedirectBase('en');
+      return res.redirect(`${base}?gdrive=error&msg=${encodeURIComponent(error)}`);
+    }
+    const { redirectUrl } = await this.driveBackup.handleOAuthCallback(
+      code,
+      state,
+    );
+    return res.redirect(redirectUrl);
+  }
+}
 
 @ApiTags('Backup & Disaster Recovery')
 @ApiBearerAuth()
@@ -33,6 +67,7 @@ import { GlobalBackupSettingsDto, TelegramLinkDto } from './dto/backup.dto';
 export class BackupController {
   constructor(
     private readonly backupService: BackupService,
+    private readonly driveBackup: PlatformDriveBackupService,
     private readonly identityContext: IdentityContextService,
   ) {}
 
@@ -231,6 +266,101 @@ export class BackupController {
       throw new ForbiddenException('Restricted to Platform Super Admins.');
     }
     return this.backupService.sendBackupToTelegram(tenantId);
+  }
+
+  // ===========================================================================
+  // SUPER ADMIN FULL PLATFORM BACKUP -> GOOGLE DRIVE
+  // ===========================================================================
+
+  @Get('super-admin/gdrive/status')
+  @ApiOperation({
+    summary: 'Super Admin: Full platform Google Drive backup status & history',
+  })
+  async getGdriveStatus(@Request() req) {
+    const ctx = await this.getVerifiedContext(req);
+    if (ctx.roleCode !== 'PLATFORM_SUPER_ADMIN') {
+      throw new ForbiddenException('Restricted to Platform Super Admins.');
+    }
+    return this.driveBackup.getStatus();
+  }
+
+  @Get('super-admin/gdrive/auth-url')
+  @ApiOperation({
+    summary: 'Super Admin: Get Google Drive OAuth consent URL',
+  })
+  async getGdriveAuthUrl(@Request() req, @Query('locale') locale?: string) {
+    const ctx = await this.getVerifiedContext(req);
+    if (ctx.roleCode !== 'PLATFORM_SUPER_ADMIN') {
+      throw new ForbiddenException('Restricted to Platform Super Admins.');
+    }
+    return this.driveBackup.getAuthUrl(ctx.userId, locale || 'en');
+  }
+
+  @Post('super-admin/gdrive/settings')
+  @ApiOperation({
+    summary: 'Super Admin: Save Google Drive full backup schedule & settings',
+  })
+  @HttpCode(HttpStatus.OK)
+  async updateGdriveSettings(
+    @Request() req,
+    @Body()
+    body: {
+      enabled?: boolean;
+      interval?: PlatformBackupInterval;
+      sendHour?: number;
+      retentionCount?: number;
+      encryptBackups?: boolean;
+      folderName?: string;
+      telegramChatId?: string;
+    },
+  ) {
+    const ctx = await this.getVerifiedContext(req);
+    if (ctx.roleCode !== 'PLATFORM_SUPER_ADMIN') {
+      throw new ForbiddenException('Restricted to Platform Super Admins.');
+    }
+    return this.driveBackup.updateSettings(body);
+  }
+
+  @Post('super-admin/gdrive/backup-now')
+  @ApiOperation({
+    summary: 'Super Admin: Run full database pg_dump & upload to Google Drive now',
+  })
+  @HttpCode(HttpStatus.OK)
+  async runGdriveBackupNow(@Request() req) {
+    const ctx = await this.getVerifiedContext(req);
+    if (ctx.roleCode !== 'PLATFORM_SUPER_ADMIN') {
+      throw new ForbiddenException('Restricted to Platform Super Admins.');
+    }
+    return this.driveBackup.runFullBackup('MANUAL');
+  }
+
+  @Post('super-admin/gdrive/disconnect')
+  @ApiOperation({
+    summary: 'Super Admin: Disconnect Google Drive full backup account',
+  })
+  @HttpCode(HttpStatus.OK)
+  async disconnectGdrive(@Request() req) {
+    const ctx = await this.getVerifiedContext(req);
+    if (ctx.roleCode !== 'PLATFORM_SUPER_ADMIN') {
+      throw new ForbiddenException('Restricted to Platform Super Admins.');
+    }
+    return this.driveBackup.disconnect();
+  }
+
+  @Post('super-admin/gdrive/test-telegram')
+  @ApiOperation({
+    summary: 'Super Admin: Send a test Telegram notification to Admin Chat ID',
+  })
+  @HttpCode(HttpStatus.OK)
+  async testGdriveTelegram(
+    @Request() req,
+    @Body() body?: { telegramChatId?: string },
+  ) {
+    const ctx = await this.getVerifiedContext(req);
+    if (ctx.roleCode !== 'PLATFORM_SUPER_ADMIN') {
+      throw new ForbiddenException('Restricted to Platform Super Admins.');
+    }
+    return this.driveBackup.sendTestTelegramAlert(body?.telegramChatId);
   }
 }
 

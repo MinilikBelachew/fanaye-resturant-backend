@@ -1,6 +1,7 @@
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { BackupService } from './backup.service';
 import { TelegramBackupService } from './telegram-backup.service';
+import { PlatformDriveBackupService } from './platform-drive-backup.service';
 import { BackupInterval } from './dto/backup.dto';
 
 @Injectable()
@@ -10,10 +11,13 @@ export class BackupCronService implements OnModuleInit, OnModuleDestroy {
   private pollTimer: NodeJS.Timeout | null = null;
   private lastRunDay = -1;
   private lastRunHour = -1;
+  private lastDriveDay = -1;
+  private lastDriveHour = -1;
 
   constructor(
     private readonly backupService: BackupService,
     private readonly telegram: TelegramBackupService,
+    private readonly driveBackup: PlatformDriveBackupService,
   ) {}
 
   onModuleInit() {
@@ -31,6 +35,7 @@ export class BackupCronService implements OnModuleInit, OnModuleDestroy {
     // 2. Check scheduled backup interval every 60 seconds
     this.checkTimer = setInterval(async () => {
       await this.evaluateSchedule();
+      await this.evaluatePlatformDriveSchedule();
     }, 60_000);
   }
 
@@ -103,6 +108,74 @@ export class BackupCronService implements OnModuleInit, OnModuleDestroy {
       } catch (err: any) {
         this.logger.error(`Automated backup cron failed: ${err.message}`, err.stack);
       }
+    }
+  }
+
+  private async evaluatePlatformDriveSchedule() {
+    try {
+      const cfg = await this.driveBackup.getScheduleConfig();
+      if (!cfg.connected || !cfg.enabled || cfg.interval === 'MANUAL') {
+        return;
+      }
+
+      const now = new Date();
+      const eatDateStr = now.toLocaleDateString('en-US', {
+        timeZone: 'Africa/Addis_Ababa',
+      });
+      const eatDate = new Date(eatDateStr);
+      const dayOfWeek = eatDate.getDay();
+      const currentDay = eatDate.getDate();
+      const currentHour = parseInt(
+        now.toLocaleTimeString('en-US', {
+          timeZone: 'Africa/Addis_Ababa',
+          hour12: false,
+          hour: 'numeric',
+        }),
+        10,
+      );
+
+      let shouldRun = false;
+      if (cfg.interval === 'EVERY_6_HOURS') {
+        if (
+          (currentHour - cfg.sendHour + 24) % 6 === 0 &&
+          this.lastDriveHour !== currentHour
+        ) {
+          shouldRun = true;
+        }
+      } else if (cfg.interval === 'TWICE_DAILY') {
+        const secondHour = (cfg.sendHour + 12) % 24;
+        if (
+          (currentHour === cfg.sendHour || currentHour === secondHour) &&
+          this.lastDriveHour !== currentHour
+        ) {
+          shouldRun = true;
+        }
+      } else if (cfg.interval === 'DAILY') {
+        if (currentHour === cfg.sendHour && this.lastDriveDay !== currentDay) {
+          shouldRun = true;
+        }
+      } else if (cfg.interval === 'WEEKLY') {
+        if (
+          dayOfWeek === 0 &&
+          currentHour === cfg.sendHour &&
+          this.lastDriveDay !== currentDay
+        ) {
+          shouldRun = true;
+        }
+      }
+
+      if (shouldRun) {
+        this.lastDriveDay = currentDay;
+        this.lastDriveHour = currentHour;
+        this.logger.log(
+          `Running scheduled full platform Google Drive backup (${cfg.interval} at ${currentHour}:00 EAT)...`,
+        );
+        await this.driveBackup.runFullBackup('CRON');
+      }
+    } catch (err: any) {
+      this.logger.error(
+        `Scheduled platform Google Drive backup failed: ${err.message}`,
+      );
     }
   }
 }
