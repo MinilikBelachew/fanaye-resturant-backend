@@ -422,7 +422,13 @@ export class StationsService {
         _count: {
           select: {
             currentOrderItems: true,
+            originalOrderItems: true,
             menuItems: true,
+            dailyCloseLines: true,
+            productionExceptions: true,
+            staff: true,
+            fallbackFrom: true,
+            fallbackTo: true,
           },
         },
       },
@@ -432,10 +438,17 @@ export class StationsService {
       throw new NotFoundException('Station not found.');
     }
 
-    if (
+    const hasReferences =
       existing._count.currentOrderItems > 0 ||
-      existing._count.menuItems > 0
-    ) {
+      existing._count.originalOrderItems > 0 ||
+      existing._count.menuItems > 0 ||
+      existing._count.dailyCloseLines > 0 ||
+      existing._count.productionExceptions > 0 ||
+      existing._count.staff > 0 ||
+      existing._count.fallbackFrom > 0 ||
+      existing._count.fallbackTo > 0;
+
+    if (hasReferences) {
       await this.prisma.preparationStation.update({
         where: { id: stationId },
         data: { status: 'INACTIVE' },
@@ -443,7 +456,7 @@ export class StationsService {
       return {
         success: true,
         message:
-          'Station has associated menu items or orders and was deactivated.',
+          'Station has associated menu items, orders, or history and was deactivated.',
       };
     }
 

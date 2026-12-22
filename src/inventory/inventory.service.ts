@@ -723,11 +723,14 @@ export class InventoryService {
       throw new NotFoundException('Branch not found for inventory location.');
     }
 
-    return db.inventoryLocation.create({
-      data: {
+    const code = `BRANCH_${branch.displayCode}`.slice(0, 40);
+    return db.inventoryLocation.upsert({
+      where: { tenantId_code: { tenantId, code } },
+      update: { status: 'ACTIVE', isDefault: true },
+      create: {
         tenantId,
         branchId,
-        code: `BRANCH_${branch.displayCode}`.slice(0, 40),
+        code,
         name: `${branch.name} store`.slice(0, 120),
         type: 'BRANCH_STORE',
         isDefault: true,
@@ -8035,13 +8038,17 @@ export class InventoryService {
     });
     if (!station) return null;
 
-    const code = `ST_${station.id.replace(/-/g, '').slice(0, 14)}_${branchId.replace(/-/g, '').slice(0, 8)}`.toUpperCase();
-    return db.inventoryLocation.create({
-      data: {
+    const code = `ST_${station.id.replace(/-/g, '').slice(0, 14)}_${branchId.replace(/-/g, '').slice(0, 8)}`
+      .toUpperCase()
+      .slice(0, 40);
+    return db.inventoryLocation.upsert({
+      where: { tenantId_code: { tenantId, code } },
+      update: { status: 'ACTIVE', stationId: station.id },
+      create: {
         tenantId,
         branchId,
         stationId: station.id,
-        code: code.slice(0, 40),
+        code,
         name: `${station.name} store`.slice(0, 120),
         type: 'STATION_STORE',
         isDefault: false,

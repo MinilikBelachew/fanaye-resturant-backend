@@ -1210,7 +1210,13 @@ export class StaffCoverageService {
         collectedPayments: { take: 1 },
         cashierSessions: { take: 1 },
         shiftSessions: { take: 1 },
+        shiftAssignments: { take: 1 },
+        leaveRequests: { take: 1 },
+        leaveBalances: { take: 1 },
+        tableAssignments: { take: 1 },
         primaryTableSessions: { take: 1 },
+        primaryRoomSessions: { take: 1 },
+        checkedInRoomStays: { take: 1 },
         generatedBills: { take: 1 },
       },
     });
@@ -1249,7 +1255,13 @@ export class StaffCoverageService {
         membership.collectedPayments.length > 0 ||
         membership.cashierSessions.length > 0 ||
         membership.shiftSessions.length > 0 ||
+        membership.shiftAssignments.length > 0 ||
+        membership.leaveRequests.length > 0 ||
+        membership.leaveBalances.length > 0 ||
+        membership.tableAssignments.length > 0 ||
         membership.primaryTableSessions.length > 0 ||
+        membership.primaryRoomSessions.length > 0 ||
+        membership.checkedInRoomStays.length > 0 ||
         membership.generatedBills.length > 0;
 
       if (!hasHistory) {

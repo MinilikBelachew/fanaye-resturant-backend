@@ -69,8 +69,15 @@ export class HrService {
   private async ensureLeaveTypes(tenantId: string) {
     const count = await this.prisma.leaveType.count({ where: { tenantId } });
     if (count === 0) {
-      await this.prisma.leaveType.create({
-        data: {
+      await this.prisma.leaveType.upsert({
+        where: {
+          tenantId_name: {
+            tenantId,
+            name: 'Annual',
+          },
+        },
+        update: {},
+        create: {
           tenantId,
           name: 'Annual',
           tracksBalance: true,
