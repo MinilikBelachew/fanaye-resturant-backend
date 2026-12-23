@@ -417,6 +417,84 @@ async function check(tx) {
   assert.equal(floor.summary.totalTablesCount, 19);
   assert.equal(floor.summary.activeTablesCount, 1);
   console.log('PASS tenant activity filters and whole-floor totals');
+  // Exercise real stock and ledger writes inside the disposable transaction.
+  const stationId = id(),
+    shelf = id(),
+    ingredientId = ingredients[2].id;
+  await tx.inventoryLocation.update({
+    where: { id: locationId },
+    data: { isDefault: true },
+  });
+  await seed('InventoryLocation', [
+    {
+      id: shelf,
+      name: 'Kitchen',
+      code: 'KITCHEN',
+      type: 'STATION_STORE',
+      stationId,
+    },
+  ]);
+  const events = [];
+  const stock = service(InventoryService);
+  const operator = {
+    ...ctx,
+    roleCode: 'STATION_OPERATOR',
+    stationId,
+    staffMembershipId: staff,
+  };
+  Object.assign(stock, {
+    identity: { getByUserId: () => operator },
+    requireInventoryAccess: () => ({ ...ctx, staffMembershipId: staff }),
+    hasCentralInventoryScope: () => false,
+    isCrossBranchPurchaser: () => false,
+    isStationInventoryEnabled: () => true,
+    opsNotify: {
+      broadcast: (e) => events.push(e.type),
+      notifyStorekeepers: () => {},
+    },
+  });
+  const quantity = async (locationId) =>
+    Number(
+      (
+        await tx.inventoryStockBalance.findFirst({
+          where: { ingredientId, locationId },
+        })
+      )?.onHandQty ?? 0,
+    );
+  const purchase = await stock.createPurchaseHandover(userId, {
+    locationId,
+    items: [{ ingredientId, quantity: 5, unitCost: 3 }],
+  });
+  assert.equal(await quantity(locationId), 2);
+  await stock.acceptPurchaseHandover(userId, purchase.data.id);
+  assert.equal(await quantity(locationId), 7);
+  const delivery = await stock.sendToStationStore(userId, {
+    toLocationId: shelf,
+    lines: [{ ingredientId, quantity: 3 }],
+  });
+  assert.equal(await quantity(locationId), 4);
+  assert.equal(await quantity(shelf), 0);
+  operator.branchId = id();
+  await assert.rejects(
+    stock.acceptStationTransfer(userId, delivery.data.id),
+    /another branch/,
+  );
+  operator.branchId = branchId;
+  await stock.acceptStationTransfer(userId, delivery.data.id);
+  await assert.rejects(
+    stock.acceptStationTransfer(userId, delivery.data.id),
+    /already/,
+  );
+  assert.equal(await quantity(shelf), 3);
+  assert.deepEqual(events, [
+    'inventory.purchase_handover.created',
+    'inventory.purchase_handover.accepted',
+    'inventory.transfer.sent',
+    'inventory.transfer.received',
+  ]);
+  console.log(
+    'PASS purchase handover, branch stock, station delivery, branch guard, retry and event sequence',
+  );
   throw rollback;
 }
 db.$transaction(check, { timeout: 60000 })

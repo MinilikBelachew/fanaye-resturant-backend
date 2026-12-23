@@ -28,6 +28,7 @@ export const OpsEventType = {
   INVENTORY_SUPPLY_REQUEST_PREPARING: 'inventory.supply_request.preparing',
   INVENTORY_SUPPLY_REQUEST_DISPATCHED: 'inventory.supply_request.dispatched',
   INVENTORY_SUPPLY_REQUEST_REJECTED: 'inventory.supply_request.rejected',
+  INVENTORY_TRANSFER_UPDATED: 'inventory.transfer.updated',
   INVENTORY_TRANSFER_SENT: 'inventory.transfer.sent',
   INVENTORY_TRANSFER_RECEIVED: 'inventory.transfer.received',
   INVENTORY_TRANSFER_REJECTED: 'inventory.transfer.rejected',

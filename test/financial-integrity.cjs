@@ -110,7 +110,12 @@ const testFlow = async () => {
             station: { status: 'ACTIVE' },
           },
         });
-        const table = await tx.diningTable.findFirst({ where: { branchId } });
+        const table = await tx.diningTable.findFirstOrThrow({
+          where: {
+            branchId,
+            sessions: { none: { closedAt: null, status: { not: 'CLOSED' } } },
+          },
+        });
         const id = ctx.userId;
         const snapshot = async (d) => {
           let x = (await close.buildSnapshot(branchId, d)).raw;
@@ -239,6 +244,17 @@ const testFlow = async () => {
         };
         const a = await open(false, 4);
         const [first, second, third, fourth] = a.items;
+        const stations = service('stations/stations','StationsService');
+        stations.requireStation = async () => mgr;
+        const preparing = await stations.startPreparation(mgr.userId, fourth.id, {
+          expectedVersion: fourth.version,
+        });
+        assert.equal(preparing.state, 'IN_PREPARATION');
+        const ready = await stations.markReady(mgr.userId, fourth.id, {
+          expectedVersion: preparing.version,
+        });
+        assert.equal(ready.state, 'READY');
+        console.log('PASS confirmed order through station preparation and readiness');
         const price = (i) => Number(i.unitPriceSnapshot) * i.quantity;
         await cancel(first);
         await decide(second, true);

@@ -2135,8 +2135,17 @@ export class InventoryService {
       unitCost: Prisma.Decimal | null;
     }[] = [];
 
+    const ingredients = await this.prisma.inventoryIngredient.findMany({
+      where: {
+        tenantId: ctx.tenantId!,
+        id: { in: dto.items.map((item) => item.ingredientId) },
+      },
+      select: { id: true, name: true, unit: true },
+    });
+    const byId = new Map(ingredients.map((item) => [item.id, item]));
     for (const item of dto.items) {
-      const ingredient = await this.findIngredient(ctx, item.ingredientId);
+      const ingredient = byId.get(item.ingredientId);
+      if (!ingredient) throw new NotFoundException('Ingredient not found.');
       const unitTrimmed = item.unit?.trim() || null;
       await toBaseQty(
         this.prisma,
@@ -4804,6 +4813,7 @@ export class InventoryService {
   async createAndSendTransfer(
     userId: string,
     dto: CreateTransferDto & { _driverId?: string; _pushDropId?: string },
+    notify = true,
   ) {
     const ctx = await this.requireInventoryAccess(userId, {
       requireBranch: false,
@@ -4974,6 +4984,16 @@ export class InventoryService {
       return created;
     });
 
+    if (notify) {
+      this.emitInventoryEvent(
+        ctx.tenantId!,
+        transfer.toLocation.branchId,
+        OpsEventType.INVENTORY_TRANSFER_SENT,
+        'Inventory transfer sent',
+        null,
+        { transferId: transfer.id, status: transfer.status },
+      );
+    }
     return { data: this.toTransferDto(transfer) };
   }
 
@@ -5765,18 +5785,23 @@ export class InventoryService {
       );
     }
 
-    const transferResult = await this.createAndSendTransfer(userId, {
-      fromLocationId: request.toLocationId,
-      toLocationId: request.fromLocationId,
-      note:
-        dto.decisionNote?.trim() ||
-        request.note ||
-        `Supply request ${request.id.slice(0, 8)}`,
-      lines: request.lines.map((line) => ({
-        ingredientId: line.ingredientId,
-        quantity: num(line.quantityRequested),
-      })),
-    });
+    // Dispatch broadcasts after linking the request and assigning the driver.
+    const transferResult = await this.createAndSendTransfer(
+      userId,
+      {
+        fromLocationId: request.toLocationId,
+        toLocationId: request.fromLocationId,
+        note:
+          dto.decisionNote?.trim() ||
+          request.note ||
+          `Supply request ${request.id.slice(0, 8)}`,
+        lines: request.lines.map((line) => ({
+          ingredientId: line.ingredientId,
+          quantity: num(line.quantityRequested),
+        })),
+      },
+      false,
+    );
 
     let driverId = dto.driverId?.trim() || null;
     let transferStatus = 'SENT';
@@ -7280,6 +7305,14 @@ export class InventoryService {
       include: this.transferInclude(),
     });
 
+    this.emitInventoryEvent(
+      ctx.tenantId!,
+      updated.toLocation.branchId,
+      OpsEventType.INVENTORY_TRANSFER_UPDATED,
+      'Driver assigned',
+      null,
+      { transferId: updated.id, status: updated.status },
+    );
     return { data: this.toTransferDto(updated) };
   }
 
@@ -7375,6 +7408,14 @@ export class InventoryService {
       include: this.transferInclude(),
     });
 
+    this.emitInventoryEvent(
+      ctx.tenantId!,
+      updated.toLocation.branchId,
+      OpsEventType.INVENTORY_TRANSFER_UPDATED,
+      'Transfer in transit',
+      null,
+      { transferId: updated.id, status: updated.status },
+    );
     return { data: this.toTransferDto(updated) };
   }
 
@@ -7406,6 +7447,14 @@ export class InventoryService {
       include: this.transferInclude(),
     });
 
+    this.emitInventoryEvent(
+      ctx.tenantId!,
+      updated.toLocation.branchId,
+      OpsEventType.INVENTORY_TRANSFER_UPDATED,
+      'Transfer arrived',
+      null,
+      { transferId: updated.id, status: updated.status },
+    );
     return { data: this.toTransferDto(updated) };
   }
 
@@ -7490,21 +7539,23 @@ export class InventoryService {
       );
     }
 
-    // Validate all destination locations exist and are branch stores
+    const destinations = await this.prisma.inventoryLocation.findMany({
+      where: {
+        id: { in: dto.branches.map((branch) => branch.toLocationId) },
+        tenantId: ctx.tenantId!,
+        status: 'ACTIVE',
+        type: 'BRANCH_STORE',
+      },
+      select: { id: true },
+    });
+    const activeIds = new Set(destinations.map(({ id }) => id));
     for (const branch of dto.branches) {
-      const to = await this.prisma.inventoryLocation.findFirst({
-        where: {
-          id: branch.toLocationId,
-          tenantId: ctx.tenantId!,
-          status: 'ACTIVE',
-        },
-      });
-      if (!to || to.type !== 'BRANCH_STORE') {
+      if (!activeIds.has(branch.toLocationId)) {
         throw new BadRequestException(
           `Destination ${branch.toLocationId} is not an active branch store.`,
         );
       }
-      if (to.id === from.id) {
+      if (branch.toLocationId === from.id) {
         throw new BadRequestException('Source and destination must differ.');
       }
     }
@@ -7543,20 +7594,9 @@ export class InventoryService {
           `Push drop ${drop.id.slice(0, 8)}`,
         lines: branch.lines,
         _pushDropId: drop.id,
+        _driverId: dto.driverId ?? undefined,
       });
-      if (dto.driverId) {
-        const updated = await this.prisma.inventoryTransfer.update({
-          where: { id: result.data.id },
-          data: {
-            driverId: dto.driverId,
-            dispatchedAt: new Date(),
-          },
-          include: this.transferInclude(),
-        });
-        transfers.push(this.toTransferDto(updated));
-      } else {
-        transfers.push(result.data);
-      }
+      transfers.push(result.data);
     }
 
     return {

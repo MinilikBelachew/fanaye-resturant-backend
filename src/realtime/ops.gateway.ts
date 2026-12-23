@@ -233,9 +233,19 @@ export class OpsGateway implements OnGatewayConnection, OnGatewayDisconnect {
       return;
     }
 
-    for (const room of rooms) {
-      this.server.to(room).emit('ops.notification', envelope);
-      this.server.to(room).emit(event.type, envelope);
+    // A socket can belong to several target rooms. Socket.IO unions them per emit.
+    const tenant = tenantRoom(event.tenantId);
+    let detailRooms = rooms;
+    if (event.type.startsWith('inventory.') && rooms.includes(tenant)) {
+      detailRooms = rooms.filter((room) => room !== tenant);
+      // Other branches can have related queues, but must fetch details under
+      // their own permissions. Never send them a branch's inventory payload.
+      this.server.to(tenant).except(detailRooms).emit('ops.inventory.changed');
+    }
+    if (detailRooms.length) {
+      const target = this.server.to(detailRooms);
+      target.emit('ops.notification', envelope);
+      target.emit(event.type, envelope);
     }
     this.emitCount += 1;
     this.lastEventAt = envelope.createdAt;
