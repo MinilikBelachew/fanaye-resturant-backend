@@ -63,8 +63,10 @@ export class MarketPricesController {
     @Query('marketplaceId') marketplaceId?: string,
     @Query('categoryId') categoryId?: string,
     @Query('limit') limit?: string,
+    @Query('page') page?: string,
   ) {
     return this.service.listPriceHistory({
+      page: Number(page),
       dateFrom,
       dateTo,
       itemId,
@@ -286,4 +288,3 @@ export class MarketPricesController {
     );
   }
 }
-

@@ -418,6 +418,7 @@ export class MarketPricesService {
   }
 
   async listPriceHistory(query: {
+    page?: number;
     dateFrom?: string;
     dateTo?: string;
     itemId?: string;
@@ -453,33 +454,38 @@ export class MarketPricesService {
 
     const take = Math.min(Math.max(Number(query.limit) || 150, 1), 500);
 
-    const rows = await this.prisma.marketPriceHistory.findMany({
-      where,
-      include: {
-        item: {
-          select: {
-            id: true,
-            name: true,
-            slug: true,
-            category: { select: { id: true, name: true } },
-            unit: { select: { code: true, label: true } },
+    const page =
+      Number.isSafeInteger(query.page) && query.page! > 0 ? query.page! : 1;
+    const [stats, rows] = await this.prisma.$transaction([
+      this.prisma.marketPriceHistory.aggregate({
+        where,
+        _count: true,
+        _min: { price: true },
+        _max: { price: true },
+        _avg: { price: true },
+      }),
+      this.prisma.marketPriceHistory.findMany({
+        where,
+        include: {
+          item: {
+            select: {
+              id: true,
+              name: true,
+              slug: true,
+              category: { select: { id: true, name: true } },
+              unit: { select: { code: true, label: true } },
+            },
           },
+          marketplace: { select: { id: true, name: true, slug: true } },
         },
-        marketplace: { select: { id: true, name: true, slug: true } },
-      },
-      orderBy: { recordedAt: 'desc' },
-      take,
-    });
-
-    const prices = rows.map((r) => Number(r.price));
-    const avgPrice =
-      prices.length > 0
-        ? Math.round(
-            (prices.reduce((a, b) => a + b, 0) / prices.length) * 100,
-          ) / 100
-        : null;
-
+        orderBy: [{ recordedAt: 'desc' }, { id: 'desc' }],
+        skip: (page - 1) * take,
+        take,
+      }),
+    ]);
     return {
+      page,
+      totalPages: Math.max(1, Math.ceil(stats._count / take)),
       entries: rows.map((r) => ({
         id: r.id,
         itemId: r.itemId,
@@ -494,10 +500,11 @@ export class MarketPricesService {
         recordedAt: r.recordedAt.toISOString(),
       })),
       summary: {
-        count: rows.length,
-        avgPrice,
-        minPrice: prices.length > 0 ? Math.min(...prices) : null,
-        maxPrice: prices.length > 0 ? Math.max(...prices) : null,
+        count: stats._count,
+        avgPrice:
+          stats._avg.price == null ? null : Number(stats._avg.price.toFixed(2)),
+        minPrice: stats._min.price == null ? null : Number(stats._min.price),
+        maxPrice: stats._max.price == null ? null : Number(stats._max.price),
       },
     };
   }
@@ -995,4 +1002,3 @@ export class MarketPricesService {
     return this.getPlatformRolePermissions(userId, roleCode);
   }
 }
-

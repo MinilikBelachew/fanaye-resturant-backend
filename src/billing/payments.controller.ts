@@ -54,6 +54,15 @@ export class WaiterPaymentsController {
 export class CashierPaymentsController {
   constructor(private readonly billingService: BillingService) {}
 
+  @Get('payment-stats')
+  stats(
+    @Request() request,
+    @Query('from') from: string,
+    @Query('to') to: string,
+  ) {
+    return this.billingService.paymentStats(String(request.user.id), from, to);
+  }
+
   @Get('live-tables')
   @ApiQuery({ name: 'page', required: false, type: Number })
   @ApiQuery({ name: 'limit', required: false, type: Number })
@@ -61,11 +70,15 @@ export class CashierPaymentsController {
     @Request() request,
     @Query('page') page?: string,
     @Query('limit') limit?: string,
+    @Query('q') q?: string,
+    @Query('filter') filter?: string,
   ) {
     return this.billingService.listCashierLiveTables(
       String(request.user.id),
       page ? Number(page) : undefined,
       limit ? Number(limit) : undefined,
+      q,
+      filter,
     );
   }
 
@@ -80,8 +93,18 @@ export class CashierPaymentsController {
     @Query('to') to?: string,
     @Query('page') page?: string,
     @Query('limit') limit?: string,
+    @Query('q') q?: string,
+    @Query('after') after?: string,
+    @Query('sort') sort?: string,
+    @Query('dir') dir?: string,
+    @Query('method') method?: string,
   ) {
     return this.billingService.listPayments(String(request.user.id), {
+      q,
+      after,
+      sort,
+      dir,
+      method,
       from,
       to,
       page: page ? Number(page) : undefined,

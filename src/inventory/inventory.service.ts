@@ -1295,7 +1295,7 @@ export class InventoryService {
             select: { id: true, name: true, amharicName: true, code: true },
           },
         },
-        orderBy: { name: 'asc' },
+        orderBy: [{ name: 'asc' }, { id: 'asc' }],
         skip,
         take: limit,
       }),
@@ -1685,29 +1685,65 @@ export class InventoryService {
       query.itemScope,
     );
 
-    // Catalog + balances loaded for page summary; hard-cap SKUs so a huge
-    // tenant cannot unbounded-load. Pagination still slices in memory below.
-    const ingredients = await this.prisma.inventoryIngredient.findMany({
-      where: {
-        tenantId: ctx.tenantId!,
-        status: query.status || 'ACTIVE',
-        ...(query.categoryId ? { categoryId: query.categoryId } : {}),
-        ...(query.q?.trim()
-          ? { name: { contains: query.q.trim(), mode: 'insensitive' } }
-          : {}),
-        ...(scopedIds ? { id: { in: scopedIds } } : {}),
+    // Keep the summary and the displayed balances on the same snapshot.
+    const { ingredients, stats } = await this.prisma.$transaction(
+      async (tx) => {
+        const [stats] = await tx.$queryRaw<
+          Array<{
+            ids: string[];
+            total: number;
+            low: number;
+            value: string;
+            lowvalue: string;
+          }>
+        >(Prisma.sql`
+        WITH stock AS (
+          SELECT i.id, i.name, coalesce(b.qty,0) <= coalesce(i.par_level,0) AS low,
+            round(coalesce(b.qty,0) * coalesce(i.unit_cost,0),2) AS value
+          FROM inventory_ingredients i
+          LEFT JOIN LATERAL (
+            SELECT on_hand_qty AS qty FROM inventory_stock_balances
+            WHERE ingredient_id=i.id AND tenant_id=i.tenant_id
+              ${locationId ? Prisma.sql`AND location_id=${locationId}::uuid` : Prisma.empty}
+            ORDER BY location_id NULLS FIRST, id LIMIT 1
+          ) b ON true
+          WHERE i.tenant_id=${ctx.tenantId}::uuid AND i.status=${query.status || 'ACTIVE'}
+            ${query.categoryId ? Prisma.sql`AND i.category_id=${query.categoryId}::uuid` : Prisma.empty}
+            ${query.q?.trim() ? Prisma.sql`AND strpos(lower(i.name),lower(${query.q.trim()}))>0` : Prisma.empty}
+            ${scopedIds ? Prisma.sql`AND i.id=ANY(${scopedIds}::uuid[])` : Prisma.empty}
+        ), matched AS (SELECT * FROM stock WHERE NOT ${lowStock} OR low)
+        SELECT count(*)::int total, (count(*) FILTER (WHERE low))::int low,
+          coalesce(sum(value),0)::text value,
+          coalesce(sum(value) FILTER (WHERE low),0)::text lowvalue,
+          ARRAY(SELECT id FROM matched ORDER BY name,id LIMIT ${limit} OFFSET ${skip}) ids
+        FROM matched`);
+        const ingredients = await tx.inventoryIngredient.findMany({
+          where: { tenantId: ctx.tenantId!, id: { in: stats.ids } },
+          orderBy: [{ name: 'asc' }, { id: 'asc' }],
+          include: {
+            balances: {
+              where: {
+                tenantId: ctx.tenantId!,
+                locationId: locationId || undefined,
+              },
+              orderBy: [
+                { locationId: { sort: 'asc', nulls: 'first' } },
+                { id: 'asc' },
+              ],
+              take: 1,
+              select: { locationId: true, onHandQty: true, updatedAt: true },
+            },
+            category: {
+              select: { id: true, name: true, amharicName: true, code: true },
+            },
+          },
+        });
+        return { ingredients, stats };
       },
-      include: {
-        balances: locationId ? { where: { locationId } } : true,
-        category: {
-          select: { id: true, name: true, amharicName: true, code: true },
-        },
-      },
-      orderBy: { name: 'asc' },
-      take: 2000,
-    });
+      { isolationLevel: 'RepeatableRead' },
+    );
 
-    let rows = ingredients.map((ing) => {
+    const data = ingredients.map((ing) => {
       const bal = this.pickBalance(ing.balances, locationId);
       const onHand = num(bal?.onHandQty);
       const par = num(ing.parLevel);
@@ -1741,20 +1777,10 @@ export class InventoryService {
         updatedAt: bal?.updatedAt ?? ing.updatedAt,
       };
     });
-    if (lowStock) rows = rows.filter((r) => r.isLowStock);
-
-    const totalStockValue = roundMoney(
-      rows.reduce((sum, r) => sum + r.stockValue, 0),
-    );
-    const lowStockValue = roundMoney(
-      rows
-        .filter((r) => r.isLowStock)
-        .reduce((sum, r) => sum + r.stockValue, 0),
-    );
-    const lowStockCount = rows.filter((r) => r.isLowStock).length;
-
-    const total = rows.length;
-    const data = rows.slice(skip, skip + limit);
+    const total = stats.total;
+    const totalStockValue = Number(stats.value);
+    const lowStockValue = Number(stats.lowvalue);
+    const lowStockCount = stats.low;
     return {
       data,
       meta: { page, limit, total, totalPages: Math.ceil(total / limit) || 1 },
@@ -3024,12 +3050,22 @@ export class InventoryService {
           }
         : {}),
     };
+    // Confirm the anchor still belongs to this scope before seeking.
+    const anchor =
+      query.after && page > 1
+        ? await this.prisma.inventoryLedgerEntry.findFirst({
+            where: { ...where, id: query.after },
+            select: { id: true },
+          })
+        : null;
     const [total, rows] = await Promise.all([
       this.prisma.inventoryLedgerEntry.count({ where }),
       this.prisma.inventoryLedgerEntry.findMany({
         where,
         include: {
-          ingredient: true,
+          ingredient: {
+            select: { id: true, name: true, unit: true, unitCost: true },
+          },
           location: {
             select: {
               id: true,
@@ -3049,8 +3085,8 @@ export class InventoryService {
             },
           },
         },
-        orderBy: { createdAt: 'desc' },
-        skip,
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        ...(anchor ? { cursor: anchor, skip: 1 } : { skip }),
         take: limit,
       }),
     ]);
@@ -4739,6 +4775,8 @@ export class InventoryService {
         where.id = '00000000-0000-0000-0000-000000000000';
       }
     } else if (direction === 'outgoing' && main) {
+      if (query.status === 'DECLINED')
+        where.status = { in: ['REJECTED', 'CANCELLED'] };
       where.fromLocationId = main.id;
     }
 
@@ -4747,7 +4785,7 @@ export class InventoryService {
       this.prisma.inventoryTransfer.findMany({
         where,
         include: this.transferInclude(),
-        orderBy: { createdAt: 'desc' },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         skip,
         take: limit,
       }),
@@ -7585,11 +7623,24 @@ export class InventoryService {
         : {}),
     };
 
-    const [total, rows] = await this.prisma.$transaction([
+    const [total, summary, rows] = await this.prisma.$transaction([
       this.prisma.inventoryMaterial.count({ where }),
+      this.prisma.inventoryMaterialBalance.aggregate({
+        where: {
+          tenantId: ctx.tenantId!,
+          branchId: ctx.branchId,
+          material: where,
+        },
+        _sum: { onHandQty: true, issuedQty: true, lostQty: true },
+      }),
       this.prisma.inventoryMaterial.findMany({
         where,
-        orderBy: [{ category: 'asc' }, { sortOrder: 'asc' }, { name: 'asc' }],
+        orderBy: [
+          { category: 'asc' },
+          { sortOrder: 'asc' },
+          { name: 'asc' },
+          { id: 'asc' },
+        ],
         skip: (page - 1) * limit,
         take: limit,
       }),
@@ -7623,6 +7674,12 @@ export class InventoryService {
 
     return {
       data: rows.map((r) => this.toMaterialDto(r, totals.get(r.id))),
+      summary: {
+        totalItems: total,
+        totalOnHand: Number(summary._sum.onHandQty ?? 0),
+        totalIssued: Number(summary._sum.issuedQty ?? 0),
+        totalLost: Number(summary._sum.lostQty ?? 0),
+      },
       meta: {
         total,
         page,

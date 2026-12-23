@@ -511,6 +511,7 @@ export class StartCountDto {
 }
 
 export class InventoryListQueryDto {
+  @IsOptional() @IsUUID() after?: string;
   @ApiPropertyOptional({ default: 1 })
   @IsOptional()
   @Type(() => Number)

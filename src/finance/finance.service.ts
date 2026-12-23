@@ -16,6 +16,7 @@ import {
   businessDateUtc,
   localDayRange,
 } from '../common/business-date';
+import { loadSummaryData } from './summary-data';
 import {
   CreateFinanceCategoryDto,
   CreateFinanceEntryDto,
@@ -156,41 +157,77 @@ export class FinanceService {
     const scope = await this.resolveScope(context, query.branchId);
     const { from, to } = this.resolveRange(query);
 
-    const summary = await this.buildSummary(scope, from, to);
+    const fromYmd = ymd(from);
+    const toYmd = ymd(to);
+    const ledgerFrom = localDayRange(fromYmd, ADDIS_OFFSET).start;
+    const ledgerTo = localDayRange(toYmd, ADDIS_OFFSET).end;
+
+    const snapshot = await this.prisma.$transaction(
+      (tx) =>
+        loadSummaryData(
+          tx,
+          {
+            tenantId: scope.tenantId,
+            branchIds: scope.branchIds,
+            includeTenantWidePayroll: scope.includeTenantWidePayroll,
+            includeWarehouseLedger: scope.includeWarehouseLedger,
+          },
+          from,
+          to,
+          ledgerFrom,
+          ledgerTo,
+          INVENTORY_ENTRY_TYPES,
+          COUNTED_PAYROLL_STATUSES,
+        ),
+      { isolationLevel: 'RepeatableRead' },
+    );
+
+    const summary = this.buildSummaryFromData(scope, from, to, snapshot);
 
     if (scope.scope === 'TENANT') {
-      const branches = await this.prisma.branch.findMany({
-        where: { tenantId: scope.tenantId, id: { in: scope.branchIds } },
-        select: { id: true, name: true },
-        orderBy: { name: 'asc' },
-      });
-      const rollups = await Promise.all(
-        branches.map(async (branch) => {
-          const core = await this.computeCore(
-            {
-              ...scope,
-              scope: 'BRANCH',
-              branchIds: [branch.id],
-              branchId: branch.id,
-              includeTenantWidePayroll: false,
-              includeWarehouseLedger: false,
-            },
-            from,
-            to,
-            false,
+      summary.branches = snapshot.branchNames.map((branch) => {
+        const billed = snapshot.bills
+          .filter((b) => b.branchId === branch.id)
+          .reduce((sum, b) => sum + Number(b._sum.totalAmount ?? 0), 0);
+        let otherIncome = 0;
+        let manualExpenses = 0;
+        for (const entry of snapshot.manualEntries) {
+          if (entry.branchId !== branch.id) continue;
+          const amount = Number(entry.amount ?? 0);
+          if (entry.direction === 'INCOME') otherIncome += amount;
+          else manualExpenses += amount;
+        }
+        let cogs = 0;
+        let waste = 0;
+        for (const entry of snapshot.ledgerEntries) {
+          if (entry.branchId !== branch.id) continue;
+          const value = Number(entry.amount ?? 0);
+          if (entry.entryType === COGS_ENTRY_TYPE) cogs += value;
+          else if (WASTE_ENTRY_TYPES.includes(entry.entryType)) waste += value;
+          else if (REVERSAL_ENTRY_TYPES.includes(entry.entryType)) cogs -= value;
+        }
+        const payroll = snapshot.payrollRuns
+          .filter((r) => r.branchId === branch.id)
+          .reduce(
+            (sum, r) =>
+              sum +
+              (Number(r._sum.totalGross ?? 0) - Number(r._sum.totalTips ?? 0)),
+            0,
           );
-          return {
-            branchId: branch.id,
-            branchName: branch.name,
-            revenue: core.revenue.total,
-            materialCost: core.materialCost,
-            payroll: core.payroll,
-            expensesTotal: core.expensesTotal,
-            netProfit: core.netProfit,
-          };
-        }),
-      );
-      summary.branches = rollups;
+        const revenueTotal = billed + otherIncome;
+        const materialCost = cogs + waste;
+        const expensesTotal = payroll + manualExpenses;
+        const netProfit = revenueTotal - materialCost - expensesTotal;
+        return {
+          branchId: branch.id,
+          branchName: branch.name,
+          revenue: money(revenueTotal),
+          materialCost: money(materialCost),
+          payroll: money(payroll),
+          expensesTotal: money(expensesTotal),
+          netProfit: money(netProfit),
+        };
+      });
     }
 
     return { data: summary };
@@ -210,29 +247,82 @@ export class FinanceService {
       MAX_PAGE_SIZE,
     );
 
-    const rows = await this.collectEntryRows(scope, from, to, query);
-    rows.sort(
-      (a, b) =>
-        b.sortDate - a.sortDate || a.row.source.localeCompare(b.row.source),
+    const { pageRows, total, income, expense } = await this.prisma.$transaction(
+      async (tx) => {
+        const { tenantId, branchIds, includeTenantWidePayroll } = scope;
+        const ledgerFrom = localDayRange(ymd(from), ADDIS_OFFSET).start;
+        const ledgerTo = localDayRange(ymd(to), ADDIS_OFFSET).end;
+        const term = query.q?.trim() || '';
+        const branches = Prisma.sql`ANY(${branchIds}::uuid[])`;
+        const dates = Prisma.sql`BETWEEN ${from}::date AND ${to}::date`;
+        const types = [
+          COGS_ENTRY_TYPE,
+          ...WASTE_ENTRY_TYPES,
+          ...REVERSAL_ENTRY_TYPES,
+        ];
+        // Combine only the keys and amounts. Hydrate related records for one page.
+        const [result] = await tx.$queryRaw<
+          Array<{
+            keys: string[];
+            total: number;
+            income: string;
+            expense: string;
+          }>
+        >(Prisma.sql`
+        WITH entries AS (
+          SELECT 'sale:'||id AS key, 'SALE' AS source, business_date::timestamp AT TIME ZONE 'UTC' AS ts,
+            'INCOME' AS direction, total_amount AS amount, NULL::uuid AS category
+          FROM bills WHERE tenant_id=${tenantId}::uuid AND branch_id=${branches}
+            AND business_date ${dates} AND status NOT IN ('CANCELLED','FAILED','VOID','VOIDED')
+            AND strpos(lower(bill_number),lower(${term}))>0
+          UNION ALL
+          SELECT 'manual:'||id, CASE WHEN direction='INCOME' THEN 'OTHER_INCOME' ELSE 'MANUAL_EXPENSE' END,
+            business_date::timestamp AT TIME ZONE 'UTC', direction, amount, category_id
+          FROM manual_finance_entries WHERE tenant_id=${tenantId}::uuid AND branch_id=${branches}
+            AND business_date ${dates} AND status='POSTED'
+            AND (strpos(lower(label),lower(${term}))>0 OR strpos(lower(counterparty),lower(${term}))>0)
+          UNION ALL
+          SELECT 'payroll:'||l.id,'PAYROLL',r.period_end::timestamp AT TIME ZONE 'UTC','EXPENSE',l.gross,NULL
+          FROM payroll_lines l JOIN payroll_runs r ON r.id=l.run_id AND r.tenant_id=l.tenant_id
+          WHERE l.tenant_id=${tenantId}::uuid AND r.status IN (${Prisma.join(COUNTED_PAYROLL_STATUSES)})
+            AND r.period_end ${dates} AND (r.branch_id=${branches} OR (${includeTenantWidePayroll} AND r.branch_id IS NULL))
+            AND (strpos(lower(l.staff_name),lower(${term}))>0 OR strpos(lower(r.label),lower(${term}))>0)
+          UNION ALL
+          SELECT 'material:'||e.id,'MATERIAL_COST',e.created_at,'EXPENSE',
+            round(abs(e.quantity_delta)*coalesce(e.unit_cost_snapshot,i.unit_cost,0),2)
+              * CASE WHEN e.entry_type IN (${Prisma.join(REVERSAL_ENTRY_TYPES)}) THEN -1 ELSE 1 END,NULL
+          FROM inventory_ledger_entries e JOIN inventory_ingredients i ON i.id=e.ingredient_id AND i.tenant_id=e.tenant_id
+          WHERE e.tenant_id=${tenantId}::uuid AND e.branch_id=${branches}
+            AND e.created_at BETWEEN ${ledgerFrom} AND ${ledgerTo}
+            AND e.entry_type IN (${Prisma.join(types)}) AND strpos(lower(i.name),lower(${term}))>0
+        ), matched AS (
+          SELECT * FROM entries WHERE true
+          ${query.source ? Prisma.sql`AND source=${query.source}` : Prisma.empty}
+          ${query.direction ? Prisma.sql`AND direction=${query.direction}` : Prisma.empty}
+          ${query.categoryId ? Prisma.sql`AND category=${query.categoryId}::uuid` : Prisma.empty}
+        )
+        SELECT count(*)::int total,
+          coalesce(sum(amount) FILTER (WHERE direction='INCOME'),0)::text income,
+          coalesce(sum(amount) FILTER (WHERE direction='EXPENSE'),0)::text expense,
+          ARRAY(SELECT key FROM matched ORDER BY ts DESC,source,key LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}) keys
+        FROM matched`);
+        const rows = await this.collectEntryRows(tx, scope, result.keys);
+        const byId = new Map(rows.map(({ row }) => [row.id, row]));
+        return {
+          pageRows: result.keys.map((key) => byId.get(key)!),
+          total: result.total,
+          income: Number(result.income),
+          expense: Number(result.expense),
+        };
+      },
+      { isolationLevel: 'RepeatableRead' },
     );
-
-    let income = 0;
-    let expense = 0;
-    for (const entry of rows) {
-      if (entry.row.direction === 'IN') income += Number(entry.row.amount);
-      else expense += Number(entry.row.amount);
-    }
-
-    const start = (page - 1) * pageSize;
-    const pageRows = rows
-      .slice(start, start + pageSize)
-      .map((entry) => entry.row);
 
     return {
       data: pageRows,
       page,
       pageSize,
-      total: rows.length,
+      total,
       totals: {
         income: money(income),
         expense: money(expense),
@@ -1007,272 +1097,61 @@ export class FinanceService {
     );
   }
 
-  private async buildSummary(
+  private buildSummaryFromData(
     scope: ResolvedScope,
     from: Date,
     to: Date,
-  ): Promise<FinanceSummaryDto> {
-    const core = await this.computeCore(scope, from, to, true);
-
-    return {
-      from: ymd(from),
-      to: ymd(to),
-      branchId: scope.branchId,
-      branchName: scope.branchName,
-      scope: scope.scope,
-      currencyCode: 'ETB',
-      revenue: {
-        billed: core.billedRevenue,
-        cancelled: core.cancelledRevenue,
-        otherIncome: core.otherIncome,
-        total: core.revenue.total,
-        cash: core.revenue.cash,
-        transfer: core.revenue.transfer,
-        billCount: core.revenue.billCount,
-      },
-      cost: {
-        cogs: core.cogs,
-        waste: core.waste,
-        materialCost: core.materialCost,
-        foodCostPct: percent(core.foodCostPct),
-      },
-      payroll: {
-        amount: core.payroll,
-        runsCount: core.payrollRunsCount,
-      },
-      expenses: {
-        manual: core.manualExpenses,
-        total: core.expensesTotal,
-        byCategory: core.expenseByCategory,
-      },
-      inventory: core.inventory,
-      totals: {
-        grossProfit: core.grossProfit,
-        grossMarginPct: percent(core.grossMarginPct),
-        primeCost: core.primeCost,
-        expensesTotal: core.expensesTotal,
-        netProfit: core.netProfit,
-        netMarginPct: percent(core.netMarginPct),
-      },
-      series: core.series,
-    };
-  }
-
-  private async computeCore(
-    scope: ResolvedScope,
-    from: Date,
-    to: Date,
-    withSeries: boolean,
-  ) {
-    const {
-      tenantId,
-      branchIds,
-      includeTenantWidePayroll,
-      includeWarehouseLedger,
-    } = scope;
+    data: Awaited<ReturnType<typeof loadSummaryData>>,
+  ): FinanceSummaryDto {
     const fromYmd = ymd(from);
     const toYmd = ymd(to);
-    const ledgerFrom = localDayRange(fromYmd, ADDIS_OFFSET).start;
-    const ledgerTo = localDayRange(toYmd, ADDIS_OFFSET).end;
 
-    const payrollBranchFilter = includeTenantWidePayroll
-      ? { OR: [{ branchId: { in: branchIds } }, { branchId: null }] }
-      : { branchId: { in: branchIds } };
-
-    // Tenant scope also sees branch-less ledger rows (main-warehouse buys).
-    const ledgerBranchFilter = includeWarehouseLedger
-      ? { OR: [{ branchId: { in: branchIds } }, { branchId: null }] }
-      : { branchId: { in: branchIds } };
-
-    const [
-      bills,
-      payments,
-      payrollRuns,
-      manualEntries,
-      ledgerEntries,
-      stockBalances,
-    ] = await Promise.all([
-      this.prisma.bill.findMany({
-        where: {
-          tenantId,
-          branchId: { in: branchIds },
-          businessDate: { gte: from, lte: to },
-          status: { notIn: ['CANCELLED', 'FAILED', 'VOID', 'VOIDED'] },
-        },
-        select: {
-          id: true,
-          businessDate: true,
-          totalAmount: true,
-          cancelledAmount: true,
-        },
-      }),
-      this.prisma.payment.findMany({
-        where: {
-          tenantId,
-          branchId: { in: branchIds },
-          businessDate: { gte: from, lte: to },
-        },
-        select: {
-          method: true,
-          status: true,
-          amount: true,
-          businessDate: true,
-        },
-      }),
-      this.prisma.payrollRun.findMany({
-        where: {
-          tenantId,
-          status: { in: COUNTED_PAYROLL_STATUSES },
-          periodEnd: { gte: from, lte: to },
-          ...payrollBranchFilter,
-        },
-        select: {
-          totalGross: true,
-          totalTips: true,
-          periodEnd: true,
-        },
-      }),
-      this.prisma.manualFinanceEntry.findMany({
-        where: {
-          tenantId,
-          branchId: { in: branchIds },
-          businessDate: { gte: from, lte: to },
-          status: 'POSTED',
-        },
-        select: {
-          direction: true,
-          amount: true,
-          businessDate: true,
-          category: { select: { id: true, code: true, name: true } },
-        },
-      }),
-      this.prisma.inventoryLedgerEntry.findMany({
-        where: {
-          tenantId,
-          ...ledgerBranchFilter,
-          createdAt: { gte: ledgerFrom, lte: ledgerTo },
-          entryType: { in: INVENTORY_ENTRY_TYPES },
-        },
-        select: {
-          createdAt: true,
-          entryType: true,
-          quantityDelta: true,
-          unitCostSnapshot: true,
-          locationId: true,
-          vendorId: true,
-          branchId: true,
-          ingredient: { select: { unitCost: true } },
-          location: { select: { name: true, type: true } },
-          vendor: { select: { name: true } },
-        },
-      }),
-      this.prisma.inventoryStockBalance.findMany({
-        where: {
-          tenantId,
-          ...(includeWarehouseLedger ? {} : { branchId: { in: branchIds } }),
-        },
-        select: {
-          branchId: true,
-          locationId: true,
-          onHandQty: true,
-          location: { select: { name: true, type: true } },
-          ingredient: { select: { unitCost: true } },
-        },
-      }),
-    ]);
-
-    // ── Revenue ────────────────────────────────────────────────────────────
     const revenueByDay = new Map<string, number>();
     const costByDay = new Map<string, number>();
     const payrollByDay = new Map<string, number>();
     const expenseByDay = new Map<string, number>();
 
+    // ── Revenue ────────────────────────────────────────────────────────────
     let billedRevenue = 0;
-    const cancelledItems = await this.prisma.orderItem.findMany({
-      where: {
-        tenantId,
-        branchId: { in: branchIds },
-        businessDate: { gte: from, lte: to },
-        OR: [{ state: 'CANCELLED' }, { cancelledAt: { not: null } }],
-      },
-      select: {
-        quantity: true,
-        unitPriceSnapshot: true,
-        modifiers: { select: { priceDeltaSnapshot: true } },
-      },
-    });
-    const cancelledRevenue = cancelledItems.reduce(
-      (sum, item) =>
-        sum +
-        Number(
-          item.modifiers
-            .reduce(
-              (v, m) => v.plus(m.priceDeltaSnapshot),
-              item.unitPriceSnapshot,
-            )
-            .mul(item.quantity),
-        ),
-      0,
-    );
-    for (const bill of bills) {
-      billedRevenue += Number(bill.totalAmount);
+    let billCount = 0;
+    for (const bill of data.bills) {
+      const amount = Number(bill._sum.totalAmount ?? 0);
+      billedRevenue += amount;
+      billCount += bill._count;
       const key = ymd(bill.businessDate);
-      revenueByDay.set(
-        key,
-        (revenueByDay.get(key) ?? 0) + Number(bill.totalAmount),
-      );
+      revenueByDay.set(key, (revenueByDay.get(key) ?? 0) + amount);
     }
+    const cancelledRevenue = Number(data.cancelled?.amount ?? 0);
 
     let cash = 0;
     let transfer = 0;
-    for (const payment of payments) {
-      const amount = Number(payment.amount);
-      if (payment.method === 'CASH' && payment.status === 'SETTLED') {
-        cash += amount;
-      } else if (
-        payment.method === 'TRANSFER' &&
-        ['SETTLED', 'VERIFIED'].includes(payment.status)
-      ) {
-        transfer += amount;
-      }
+    for (const payment of data.payments) {
+      const amount = Number(payment._sum.amount ?? 0);
+      if (payment.method === 'CASH') cash += amount;
+      else if (payment.method === 'TRANSFER') transfer += amount;
     }
 
     let otherIncome = 0;
+    let manualExpenses = 0;
     const expenseCategoryTotals = new Map<
       string,
       { id: string | null; code: string | null; name: string; amount: number }
     >();
-    const incomeCategoryTotals = new Map<
-      string,
-      { id: string | null; code: string | null; name: string; amount: number }
-    >();
-    let manualExpenses = 0;
 
-    for (const entry of manualEntries) {
-      const amount = Number(entry.amount);
-      const key = ymd(entry.businessDate);
+    for (const entry of data.manualEntries) {
+      const amount = Number(entry.amount ?? 0);
+      const key = entry.day;
       if (entry.direction === 'INCOME') {
         otherIncome += amount;
         revenueByDay.set(key, (revenueByDay.get(key) ?? 0) + amount);
-        const bucket = entry.category;
-        const mapKey = bucket?.id ?? '__uncategorised__';
-        const current = incomeCategoryTotals.get(mapKey) ?? {
-          id: bucket?.id ?? null,
-          code: bucket?.code ?? null,
-          name: bucket?.name ?? 'Uncategorised',
-          amount: 0,
-        };
-        current.amount += amount;
-        incomeCategoryTotals.set(mapKey, current);
       } else {
         manualExpenses += amount;
         expenseByDay.set(key, (expenseByDay.get(key) ?? 0) + amount);
-        const bucket = entry.category;
-        const mapKey = bucket?.id ?? '__uncategorised__';
+        const mapKey = entry.categoryId ?? '__uncategorised__';
         const current = expenseCategoryTotals.get(mapKey) ?? {
-          id: bucket?.id ?? null,
-          code: bucket?.code ?? null,
-          name: bucket?.name ?? 'Uncategorised',
+          id: entry.categoryId ?? null,
+          code: entry.code ?? null,
+          name: entry.name ?? 'Uncategorised',
           amount: 0,
         };
         current.amount += amount;
@@ -1282,31 +1161,9 @@ export class FinanceService {
 
     const revenueTotal = billedRevenue + otherIncome;
 
-    // ── Material cost ──────────────────────────────────────────────────────
+    // ── Material cost & inventory movement ─────────────────────────────────
     let cogs = 0;
     let waste = 0;
-    for (const entry of ledgerEntries) {
-      const qty = Math.abs(Number(entry.quantityDelta));
-      const unitCost =
-        entry.unitCostSnapshot != null
-          ? Number(entry.unitCostSnapshot)
-          : Number(entry.ingredient?.unitCost ?? 0);
-      const value = qty * unitCost;
-      const key = calendarYmd(entry.createdAt);
-      if (entry.entryType === COGS_ENTRY_TYPE) {
-        cogs += value;
-        costByDay.set(key, (costByDay.get(key) ?? 0) + value);
-      } else if (WASTE_ENTRY_TYPES.includes(entry.entryType)) {
-        waste += value;
-        costByDay.set(key, (costByDay.get(key) ?? 0) + value);
-      } else if (REVERSAL_ENTRY_TYPES.includes(entry.entryType)) {
-        cogs -= value;
-        costByDay.set(key, (costByDay.get(key) ?? 0) - value);
-      }
-    }
-    const materialCost = cogs + waste;
-
-    // ── Inventory (ingredient stock) ───────────────────────────────────────
     const purchaseByVendor = new Map<
       string,
       { id: string | null; name: string; amount: number; count: number }
@@ -1327,126 +1184,85 @@ export class FinanceService {
     let transfersOut = 0;
     let adjustments = 0;
 
-    for (const entry of ledgerEntries) {
-      const qty = Math.abs(Number(entry.quantityDelta));
-      const unitCost =
-        entry.unitCostSnapshot != null
-          ? Number(entry.unitCostSnapshot)
-          : Number(entry.ingredient?.unitCost ?? 0);
-      const value = qty * unitCost;
+    for (const entry of data.ledgerEntries) {
+      const value = Number(entry.amount ?? 0);
+      const signedValue = Number(entry.signedAmount ?? 0);
+      const count = Number(entry.count ?? 0);
+      const key = entry.day;
+
+      if (entry.entryType === COGS_ENTRY_TYPE) {
+        cogs += value;
+        costByDay.set(key, (costByDay.get(key) ?? 0) + value);
+      } else if (WASTE_ENTRY_TYPES.includes(entry.entryType)) {
+        waste += value;
+        costByDay.set(key, (costByDay.get(key) ?? 0) + value);
+      } else if (REVERSAL_ENTRY_TYPES.includes(entry.entryType)) {
+        cogs -= value;
+        costByDay.set(key, (costByDay.get(key) ?? 0) - value);
+      }
 
       if (PURCHASE_ENTRY_TYPES.includes(entry.entryType)) {
         purchasesTotal += value;
-        purchasesCount += 1;
+        purchasesCount += count;
 
         const vendorKey = entry.vendorId ?? '__none__';
         const vendorRow = purchaseByVendor.get(vendorKey) ?? {
           id: entry.vendorId ?? null,
-          name: entry.vendor?.name ?? 'No vendor',
+          name: entry.vendorName ?? 'No vendor',
           amount: 0,
           count: 0,
         };
         vendorRow.amount += value;
-        vendorRow.count += 1;
+        vendorRow.count += count;
         purchaseByVendor.set(vendorKey, vendorRow);
 
         const locationKey = entry.locationId ?? '__none__';
         const locationRow = purchaseByLocation.get(locationKey) ?? {
           id: entry.locationId ?? null,
-          name: entry.location?.name ?? 'Unknown location',
-          locationType: entry.location?.type ?? 'UNKNOWN',
+          name: entry.locationName ?? 'Unknown location',
+          locationType: entry.locationType ?? 'UNKNOWN',
           amount: 0,
           count: 0,
         };
         locationRow.amount += value;
-        locationRow.count += 1;
+        locationRow.count += count;
         purchaseByLocation.set(locationKey, locationRow);
       } else if (TRANSFER_IN_TYPES.includes(entry.entryType)) {
         transfersIn += value;
       } else if (TRANSFER_OUT_TYPES.includes(entry.entryType)) {
         transfersOut += value;
       } else if (ADJUSTMENT_ENTRY_TYPES.includes(entry.entryType)) {
-        adjustments += Number(entry.quantityDelta) * unitCost;
+        adjustments += signedValue;
       }
     }
+    const materialCost = cogs + waste;
 
-    const stockByLocationMap = new Map<
-      string,
-      {
-        locationId: string | null;
-        locationName: string;
-        locationType: string;
-        value: number;
-      }
-    >();
     let stockOnHandValue = 0;
-    for (const balance of stockBalances) {
-      const value =
-        Number(balance.onHandQty) * Number(balance.ingredient?.unitCost ?? 0);
-      stockOnHandValue += value;
-      const key = balance.locationId ?? '__none__';
-      const row = stockByLocationMap.get(key) ?? {
-        locationId: balance.locationId ?? null,
-        locationName: balance.location?.name ?? 'Unassigned',
-        locationType: balance.location?.type ?? 'UNKNOWN',
-        value: 0,
-      };
-      row.value += value;
-      stockByLocationMap.set(key, row);
-    }
+    const stockByLocation = data.stockBalances
+      .map((row) => {
+        const value = Number(row.amount ?? 0);
+        stockOnHandValue += value;
+        return {
+          locationId: row.locationId ?? null,
+          locationName: row.locationName ?? 'Unassigned',
+          locationType: row.locationType ?? 'UNKNOWN',
+          value: money(value),
+        };
+      })
+      .sort((a, b) => Number(b.value) - Number(a.value));
 
     const netMovement =
       purchasesTotal + transfersIn - transfersOut - cogs - waste + adjustments;
     const openingStockValue = stockOnHandValue - netMovement;
 
-    const inventory = {
-      purchases: {
-        total: money(purchasesTotal),
-        count: purchasesCount,
-        byVendor: Array.from(purchaseByVendor.values())
-          .map((row) => ({
-            id: row.id,
-            name: row.name,
-            amount: money(row.amount),
-            count: row.count,
-          }))
-          .sort((a, b) => Number(b.amount) - Number(a.amount)),
-        byLocation: Array.from(purchaseByLocation.values())
-          .map((row) => ({
-            id: row.id,
-            name: row.name,
-            locationType: row.locationType,
-            amount: money(row.amount),
-            count: row.count,
-          }))
-          .sort((a, b) => Number(b.amount) - Number(a.amount)),
-      },
-      transfersIn: money(transfersIn),
-      transfersOut: money(transfersOut),
-      transfersNet: money(transfersIn - transfersOut),
-      consumption: money(cogs),
-      waste: money(waste),
-      adjustments: money(adjustments),
-      stockOnHandValue: money(stockOnHandValue),
-      stockByLocation: Array.from(stockByLocationMap.values())
-        .map((row) => ({
-          locationId: row.locationId,
-          locationName: row.locationName,
-          locationType: row.locationType,
-          value: money(row.value),
-        }))
-        .sort((a, b) => Number(b.value) - Number(a.value)),
-      netMovement: money(netMovement),
-      openingStockValue: money(openingStockValue),
-      closingStockValue: money(stockOnHandValue),
-      currencyCode: 'ETB',
-    };
-
     // ── Payroll ────────────────────────────────────────────────────────────
     let payroll = 0;
-    for (const run of payrollRuns) {
-      const amount = Number(run.totalGross) - Number(run.totalTips);
+    let payrollRunsCount = 0;
+    for (const run of data.payrollRuns) {
+      const amount =
+        Number(run._sum.totalGross ?? 0) - Number(run._sum.totalTips ?? 0);
       payroll += amount;
+      payrollRunsCount += run._count;
       const key = ymd(run.periodEnd);
       payrollByDay.set(key, (payrollByDay.get(key) ?? 0) + amount);
     }
@@ -1465,25 +1281,23 @@ export class FinanceService {
 
     // ── Series ─────────────────────────────────────────────────────────────
     const series: FinanceSummaryDto['series'] = [];
-    if (withSeries) {
-      let cursor = new Date(`${fromYmd}T00:00:00.000Z`);
-      const end = new Date(`${toYmd}T00:00:00.000Z`);
-      while (cursor.getTime() <= end.getTime()) {
-        const key = ymd(cursor);
-        const dayRevenue = revenueByDay.get(key) ?? 0;
-        const dayMaterial = costByDay.get(key) ?? 0;
-        const dayPayroll = payrollByDay.get(key) ?? 0;
-        const dayExpenses = expenseByDay.get(key) ?? 0;
-        series.push({
-          date: key,
-          revenue: money(dayRevenue),
-          materialCost: money(dayMaterial),
-          payroll: money(dayPayroll),
-          expenses: money(dayExpenses + dayPayroll),
-          netProfit: money(dayRevenue - dayMaterial - dayExpenses - dayPayroll),
-        });
-        cursor = new Date(cursor.getTime() + MS_PER_DAY);
-      }
+    let cursor = new Date(`${fromYmd}T00:00:00.000Z`);
+    const end = new Date(`${toYmd}T00:00:00.000Z`);
+    while (cursor.getTime() <= end.getTime()) {
+      const key = ymd(cursor);
+      const dayRevenue = revenueByDay.get(key) ?? 0;
+      const dayMaterial = costByDay.get(key) ?? 0;
+      const dayPayroll = payrollByDay.get(key) ?? 0;
+      const dayExpenses = expenseByDay.get(key) ?? 0;
+      series.push({
+        date: key,
+        revenue: money(dayRevenue),
+        materialCost: money(dayMaterial),
+        payroll: money(dayPayroll),
+        expenses: money(dayExpenses + dayPayroll),
+        netProfit: money(dayRevenue - dayMaterial - dayExpenses - dayPayroll),
+      });
+      cursor = new Date(cursor.getTime() + MS_PER_DAY);
     }
 
     const byCategory: FinanceCategoryBreakdownDto[] = Array.from(
@@ -1500,31 +1314,79 @@ export class FinanceService {
       .sort((a, b) => Number(b.amount) - Number(a.amount));
 
     return {
-      billedRevenue: money(billedRevenue),
-      cancelledRevenue: money(cancelledRevenue),
-      otherIncome: money(otherIncome),
+      from: fromYmd,
+      to: toYmd,
+      branchId: scope.branchId,
+      branchName: scope.branchName,
+      scope: scope.scope,
+      currencyCode: 'ETB',
       revenue: {
+        billed: money(billedRevenue),
+        cancelled: money(cancelledRevenue),
+        otherIncome: money(otherIncome),
         total: money(revenueTotal),
         cash: money(cash),
         transfer: money(transfer),
-        billCount: bills.length,
+        billCount,
       },
-      cogs: money(cogs),
-      waste: money(waste),
-      materialCost: money(materialCost),
-      foodCostPct,
-      payroll: money(payroll),
-      payrollRunsCount: payrollRuns.length,
-      manualExpenses: money(manualExpenses),
-      expensesTotal: money(expensesTotal),
-      expenseByCategory: byCategory,
-      incomeByCategory: Array.from(incomeCategoryTotals.values()),
-      inventory,
-      grossProfit: money(grossProfit),
-      grossMarginPct,
-      primeCost: money(primeCost),
-      netProfit: money(netProfit),
-      netMarginPct,
+      cost: {
+        cogs: money(cogs),
+        waste: money(waste),
+        materialCost: money(materialCost),
+        foodCostPct: percent(foodCostPct),
+      },
+      payroll: {
+        amount: money(payroll),
+        runsCount: payrollRunsCount,
+      },
+      expenses: {
+        manual: money(manualExpenses),
+        total: money(expensesTotal),
+        byCategory,
+      },
+      inventory: {
+        purchases: {
+          total: money(purchasesTotal),
+          count: purchasesCount,
+          byVendor: Array.from(purchaseByVendor.values())
+            .map((row) => ({
+              id: row.id,
+              name: row.name,
+              amount: money(row.amount),
+              count: row.count,
+            }))
+            .sort((a, b) => Number(b.amount) - Number(a.amount)),
+          byLocation: Array.from(purchaseByLocation.values())
+            .map((row) => ({
+              id: row.id,
+              name: row.name,
+              locationType: row.locationType,
+              amount: money(row.amount),
+              count: row.count,
+            }))
+            .sort((a, b) => Number(b.amount) - Number(a.amount)),
+        },
+        transfersIn: money(transfersIn),
+        transfersOut: money(transfersOut),
+        transfersNet: money(transfersIn - transfersOut),
+        consumption: money(cogs),
+        waste: money(waste),
+        adjustments: money(adjustments),
+        stockOnHandValue: money(stockOnHandValue),
+        stockByLocation,
+        netMovement: money(netMovement),
+        openingStockValue: money(openingStockValue),
+        closingStockValue: money(stockOnHandValue),
+        currencyCode: 'ETB',
+      },
+      totals: {
+        grossProfit: money(grossProfit),
+        grossMarginPct: percent(grossMarginPct),
+        primeCost: money(primeCost),
+        expensesTotal: money(expensesTotal),
+        netProfit: money(netProfit),
+        netMarginPct: percent(netMarginPct),
+      },
       series,
     };
   }
@@ -1534,50 +1396,31 @@ export class FinanceService {
   // ---------------------------------------------------------------------------
 
   private async collectEntryRows(
+    tx: Prisma.TransactionClient,
     scope: ResolvedScope,
-    from: Date,
-    to: Date,
-    query: FinanceEntriesQueryDto,
+    keys: string[],
   ): Promise<EntryRow[]> {
-    const { tenantId, branchIds, includeTenantWidePayroll } = scope;
-    const fromYmd = ymd(from);
-    const toYmd = ymd(to);
-    const ledgerFrom = localDayRange(fromYmd, ADDIS_OFFSET).start;
-    const ledgerTo = localDayRange(toYmd, ADDIS_OFFSET).end;
-    const search = query.q?.trim().toLowerCase() || null;
-
-    const branches = await this.prisma.branch.findMany({
+    const { tenantId, branchIds } = scope;
+    const ids = (kind: string) =>
+      keys
+        .filter((key) => key.startsWith(kind + ':'))
+        .map((key) => key.split(':')[1]);
+    const branches = await tx.branch.findMany({
       where: { tenantId, id: { in: branchIds } },
       select: { id: true, name: true },
     });
     const branchName = new Map(branches.map((b) => [b.id, b.name]));
 
     const rows: EntryRow[] = [];
-    const wantsSource = (source: FinanceEntrySource) =>
-      !query.source || query.source === source;
-
     // 1. Bills → SALE / IN
-    if (
-      wantsSource(FinanceEntrySource.SALE) &&
-      query.direction !== 'EXPENSE' &&
-      !query.categoryId
-    ) {
-      const bills = await this.prisma.bill.findMany({
-        where: {
-          tenantId,
-          branchId: { in: branchIds },
-          businessDate: { gte: from, lte: to },
-          status: { notIn: ['CANCELLED', 'FAILED', 'VOID', 'VOIDED'] },
-          ...(search
-            ? { billNumber: { contains: search, mode: 'insensitive' } }
-            : {}),
-        },
+    if (ids('sale').length) {
+      const bills = await tx.bill.findMany({
+        where: { tenantId, id: { in: ids('sale') } },
         select: {
           id: true,
           billNumber: true,
           businessDate: true,
           totalAmount: true,
-          cancelledAmount: true,
           branchId: true,
           currencyCode: true,
           status: true,
@@ -1611,28 +1454,9 @@ export class FinanceService {
     }
 
     // 2 & 3. Manual entries → OTHER_INCOME / MANUAL_EXPENSE
-    if (
-      !query.source ||
-      wantsSource(FinanceEntrySource.OTHER_INCOME) ||
-      wantsSource(FinanceEntrySource.MANUAL_EXPENSE)
-    ) {
-      const manual = await this.prisma.manualFinanceEntry.findMany({
-        where: {
-          tenantId,
-          branchId: { in: branchIds },
-          businessDate: { gte: from, lte: to },
-          status: 'POSTED',
-          ...(query.direction ? { direction: query.direction } : {}),
-          ...(query.categoryId ? { categoryId: query.categoryId } : {}),
-          ...(search
-            ? {
-                OR: [
-                  { label: { contains: search, mode: 'insensitive' } },
-                  { counterparty: { contains: search, mode: 'insensitive' } },
-                ],
-              }
-            : {}),
-        },
+    if (ids('manual').length) {
+      const manual = await tx.manualFinanceEntry.findMany({
+        where: { tenantId, id: { in: ids('manual') } },
         select: {
           id: true,
           direction: true,
@@ -1647,15 +1471,12 @@ export class FinanceService {
           category: { select: { code: true, name: true } },
           createdBy: { select: { employeeDisplayName: true } },
         },
-        orderBy: { businessDate: 'desc' },
-        take: 2000,
       });
       for (const entry of manual) {
         const isIncome = entry.direction === 'INCOME';
         const source = isIncome
           ? FinanceEntrySource.OTHER_INCOME
           : FinanceEntrySource.MANUAL_EXPENSE;
-        if (!wantsSource(source)) continue;
         rows.push(
           this.makeRow({
             id: `manual:${entry.id}`,
@@ -1682,28 +1503,9 @@ export class FinanceService {
     }
 
     // 4. Payroll lines → PAYROLL / OUT
-    if (
-      wantsSource(FinanceEntrySource.PAYROLL) &&
-      query.direction !== 'INCOME' &&
-      !query.categoryId
-    ) {
-      const lines = await this.prisma.payrollLine.findMany({
-        where: {
-          tenantId,
-          run: {
-            status: { in: COUNTED_PAYROLL_STATUSES },
-            periodEnd: { gte: from, lte: to },
-            ...(includeTenantWidePayroll
-              ? { OR: [{ branchId: { in: branchIds } }, { branchId: null }] }
-              : { branchId: { in: branchIds } }),
-            ...(search
-              ? { label: { contains: search, mode: 'insensitive' } }
-              : {}),
-          },
-          ...(search
-            ? { staffName: { contains: search, mode: 'insensitive' } }
-            : {}),
-        },
+    if (ids('payroll').length) {
+      const lines = await tx.payrollLine.findMany({
+        where: { tenantId, id: { in: ids('payroll') } },
         select: {
           id: true,
           staffName: true,
@@ -1717,7 +1519,6 @@ export class FinanceService {
             },
           },
         },
-        take: 3000,
       });
       for (const line of lines) {
         const runBranchId = line.run.branchId;
@@ -1750,29 +1551,9 @@ export class FinanceService {
     }
 
     // 5. Inventory ledger cost → MATERIAL_COST / OUT
-    if (
-      wantsSource(FinanceEntrySource.MATERIAL_COST) &&
-      query.direction !== 'INCOME' &&
-      !query.categoryId
-    ) {
-      const ledger = await this.prisma.inventoryLedgerEntry.findMany({
-        where: {
-          tenantId,
-          branchId: { in: branchIds },
-          createdAt: { gte: ledgerFrom, lte: ledgerTo },
-          entryType: {
-            in: [
-              COGS_ENTRY_TYPE,
-              ...WASTE_ENTRY_TYPES,
-              ...REVERSAL_ENTRY_TYPES,
-            ],
-          },
-          ...(search
-            ? {
-                ingredient: { name: { contains: search, mode: 'insensitive' } },
-              }
-            : {}),
-        },
+    if (ids('material').length) {
+      const ledger = await tx.inventoryLedgerEntry.findMany({
+        where: { tenantId, id: { in: ids('material') } },
         select: {
           id: true,
           entryType: true,
@@ -1782,8 +1563,6 @@ export class FinanceService {
           branchId: true,
           ingredient: { select: { name: true, unitCost: true } },
         },
-        orderBy: { createdAt: 'desc' },
-        take: 3000,
       });
       for (const entry of ledger) {
         const qty = Math.abs(Number(entry.quantityDelta));

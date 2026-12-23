@@ -1786,6 +1786,7 @@ model OrderItem {
   inventoryLedgerEntries InventoryLedgerEntry[]
   butcherTicket          ButcherTicket?
 
+  @@index([orderId], map: "ix_order_items__order")
   @@index([tenantId, tableSessionId, state, confirmedAt], map: "ix_order_items__table_live")
   @@index([tenantId, roomSessionId, state, confirmedAt], map: "ix_order_items__room_live")
   @@index([tenantId, branchId, assignedChefMembershipId, confirmedAt], map: "ix_order_items__chef_report")
@@ -2041,6 +2042,7 @@ model BillLine {
   bill      Bill       @relation(fields: [billId], references: [id], onDelete: Restrict)
   orderItem OrderItem? @relation(fields: [orderItemId], references: [id], onDelete: SetNull)
 
+  @@index([billId], map: "ix_bill_lines__bill")
   @@map("bill_lines")
 }
 

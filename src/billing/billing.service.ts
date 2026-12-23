@@ -5,6 +5,7 @@ import {
   lockSeat,
 } from './financial-guard';
 import {
+  BadRequestException,
   ConflictException,
   ForbiddenException,
   Injectable,
@@ -17,6 +18,7 @@ import { existsSync } from 'fs';
 import { readFile } from 'fs/promises';
 import { basename, join } from 'path';
 import { Prisma } from '@prisma/client';
+import { paymentPage, paymentBuckets, PaymentRange } from './payment-pages';
 import { CaslService } from '../casl/casl.service';
 import { DailyCloseService } from '../daily-close/daily-close.service';
 import { PrismaService } from '../database/prisma.service';
@@ -848,6 +850,8 @@ export class BillingService {
     userId: string,
     pageRaw?: number,
     limitRaw?: number,
+    search?: string,
+    filter?: string,
   ) {
     const context = await this.requireBranch(userId);
     this.casl.assertCan(
@@ -857,43 +861,120 @@ export class BillingService {
       'Live table cross-check is for cashiers and managers.',
     );
 
-    // Hard cap before in-memory page slice — open floor rarely exceeds this;
-    // unbounded include of items/images was a RAM bomb on busy nights.
-    const sessions = await this.prisma.tableSession.findMany({
-      where: {
-        branchId: context.branchId!,
-        closedAt: null,
-        status: { not: 'CLOSED' },
-      },
-      include: {
-        table: { include: { location: true } },
-        primaryWaiter: {
-          include: { user: { select: { displayName: true } } },
-        },
-        orders: {
-          include: {
-            items: {
-              include: {
-                modifiers: true,
-                menuItem: { include: { imageFile: { select: { path: true } } } },
+    const page = Number.isSafeInteger(pageRaw) && pageRaw! > 0 ? pageRaw! : 1;
+    const limit = Number.isSafeInteger(limitRaw)
+      ? Math.min(100, Math.max(1, limitRaw!))
+      : 25;
+    const term = search?.trim() || '';
+    const { stats, sessions } = await this.prisma.$transaction(
+      async (tx) => {
+        // Match lineTotal: modifiers are per unit and cancelled lines never contribute.
+        const [stats] = await tx.$queryRaw<
+          Array<{
+            ids: string[];
+            total: number;
+            open: number;
+            value: string;
+            mismatch: number;
+            unbilled: number;
+          }>
+        >(Prisma.sql`
+        WITH live AS (
+          SELECT s.id,s.opened_at,amount,
+            CASE WHEN b.id IS NULL THEN 'NO_BILL' WHEN amount=round(b.total_amount,2) THEN 'MATCHED' ELSE 'MISMATCH' END AS check_status,
+            coalesce(t.display_number,t.display_name,s.customer_name,'Table') AS label,
+            coalesce(l.name,'Main Floor') AS location,
+            coalesce(w.employee_display_name,u.display_name,'Server') AS waiter,b.bill_number
+          FROM table_sessions s
+          LEFT JOIN dining_tables t ON t.id=s.table_id
+          LEFT JOIN table_locations l ON l.id=t.location_id
+          LEFT JOIN tenant_staff_memberships w ON w.id=s.primary_waiter_membership_id
+          LEFT JOIN app_users u ON u.id=w.user_id
+          LEFT JOIN bills b ON b.table_session_id=s.id
+          CROSS JOIN LATERAL (
+            SELECT round(coalesce(sum(i.quantity*(i.unit_price_snapshot + coalesce(
+              (SELECT sum(m.price_delta_snapshot) FROM order_item_modifiers m WHERE m.order_item_id=i.id),0))),0),2) amount
+            FROM orders o JOIN order_items i ON i.order_id=o.id
+            WHERE o.table_session_id=s.id AND i.cancelled_at IS NULL AND i.state<>'CANCELLED'
+          ) sums
+          WHERE s.branch_id=${context.branchId}::uuid AND s.closed_at IS NULL AND s.status<>'CLOSED'
+        ), matched AS (
+          SELECT * FROM live WHERE true
+            ${filter && filter !== 'ALL' ? Prisma.sql`AND check_status=${filter}` : Prisma.empty}
+            ${
+              term
+                ? Prisma.sql`AND (strpos(lower(label),lower(${term}))>0 OR strpos(lower(location),lower(${term}))>0
+              OR strpos(lower(waiter),lower(${term}))>0 OR strpos(lower(bill_number),lower(${term}))>0)`
+                : Prisma.empty
+            }
+        )
+        SELECT count(*)::int AS open,coalesce(sum(amount),0)::text AS value,
+          (count(*) FILTER (WHERE check_status='MISMATCH'))::int mismatch,
+          (count(*) FILTER (WHERE check_status='NO_BILL'))::int unbilled,
+          (SELECT count(*)::int FROM matched) total,
+          ARRAY(SELECT id FROM matched ORDER BY opened_at DESC,id LIMIT ${limit} OFFSET ${(page - 1) * limit}) ids
+        FROM live`);
+        const sessions = await tx.tableSession.findMany({
+          where: { branchId: context.branchId!, id: { in: stats.ids } },
+          select: {
+            id: true,
+            tableId: true,
+            customerName: true,
+            sessionKind: true,
+            status: true,
+            openedAt: true,
+            table: {
+              select: {
+                displayName: true,
+                displayNumber: true,
+                location: { select: { name: true } },
+              },
+            },
+            primaryWaiter: {
+              select: {
+                employeeDisplayName: true,
+                user: { select: { displayName: true } },
+              },
+            },
+            orders: {
+              select: {
+                items: {
+                  select: {
+                    id: true,
+                    itemNameSnapshot: true,
+                    quantity: true,
+                    state: true,
+                    cancelledAt: true,
+                    unitPriceSnapshot: true,
+                    modifiers: { select: { priceDeltaSnapshot: true } },
+                    menuItem: {
+                      select: { imageFile: { select: { path: true } } },
+                    },
+                  },
+                  orderBy: { createdAt: 'asc' },
+                },
               },
               orderBy: { createdAt: 'asc' },
             },
-          },
-          orderBy: { createdAt: 'asc' },
-        },
-        bill: {
-          include: {
-            payments: {
-              where: { cancelledAt: null },
-              select: { amount: true, status: true, verifiedAt: true },
+            bill: {
+              select: {
+                id: true,
+                billNumber: true,
+                status: true,
+                subtotalAmount: true,
+                cancelledAmount: true,
+                totalAmount: true,
+                amountPaid: true,
+                generatedAt: true,
+              },
             },
           },
-        },
+          orderBy: [{ openedAt: 'desc' }, { id: 'asc' }],
+        });
+        return { stats, sessions };
       },
-      orderBy: { openedAt: 'desc' },
-      take: 150,
-    });
+      { isolationLevel: 'RepeatableRead' },
+    );
 
     const data = sessions.map((session) => {
       const allItems = session.orders.flatMap((o) => o.items);
@@ -983,25 +1064,15 @@ export class BillingService {
       };
     });
 
-    const summary = {
-      openTablesCount: data.length,
-      totalOrdersValue: Number(
-        data.reduce((sum, row) => sum + row.orderTotal, 0).toFixed(2),
-      ),
-      mismatchCount: data.filter((row) => row.crossCheckStatus === 'MISMATCH')
-        .length,
-      unbilledCount: data.filter((row) => row.crossCheckStatus === 'NO_BILL')
-        .length,
-    };
-
-    const page = Math.max(1, Number(pageRaw) || 1);
-    const limit = Math.min(100, Math.max(1, Number(limitRaw) || 25));
-    const total = data.length;
-    const pagedData = data.slice((page - 1) * limit, page * limit);
-
+    const total = stats.total;
     return {
-      summary,
-      data: pagedData,
+      summary: {
+        openTablesCount: stats.open,
+        totalOrdersValue: Number(stats.value),
+        mismatchCount: stats.mismatch,
+        unbilledCount: stats.unbilled,
+      },
+      data,
       meta: {
         total,
         page,
@@ -3138,27 +3209,28 @@ export class BillingService {
         dto.fileId
       ) {
         verified = null;
-      } else try {
-        verified = await this.verifyEt.verifyPayment({
-          bank,
-          hintChannel: dto.transferChannel,
-          reference,
-          accountSuffix: dto.accountSuffix,
-          phoneNumber: dto.phoneNumber,
-          idempotencyKey: `transfer:${bill.id}:${key}`,
-          image: await loadReceiptImage(file.path),
-        });
-      } catch (err: any) {
-        const isUnreachable =
-          err instanceof ServiceUnavailableException ||
-          err?.getStatus?.() === 503 ||
-          err?.response?.code === 'VERIFIER_UNREACHABLE';
-        if (isUnreachable && dto.allowUnverifiedFallback && dto.fileId) {
-          verified = null;
-        } else {
-          throw err;
+      } else
+        try {
+          verified = await this.verifyEt.verifyPayment({
+            bank,
+            hintChannel: dto.transferChannel,
+            reference,
+            accountSuffix: dto.accountSuffix,
+            phoneNumber: dto.phoneNumber,
+            idempotencyKey: `transfer:${bill.id}:${key}`,
+            image: await loadReceiptImage(file.path),
+          });
+        } catch (err: any) {
+          const isUnreachable =
+            err instanceof ServiceUnavailableException ||
+            err?.getStatus?.() === 503 ||
+            err?.response?.code === 'VERIFIER_UNREACHABLE';
+          if (isUnreachable && dto.allowUnverifiedFallback && dto.fileId) {
+            verified = null;
+          } else {
+            throw err;
+          }
         }
-      }
 
       if (verified && !verified.verified) {
         throw new UnprocessableEntityException({
@@ -3489,9 +3561,29 @@ export class BillingService {
     return result;
   }
 
+  async paymentStats(userId: string, from: string, to: string) {
+    const context = await this.requireBranch(userId);
+    this.casl.assertCan(
+      context,
+      'read',
+      'Payment',
+      'Payment statistics are for cashiers.',
+    );
+    const valid = /^\d{4}-\d{2}-\d{2}$/;
+    if (
+      !valid.test(from) ||
+      !valid.test(to) ||
+      !Number.isFinite(Date.parse(from) + Date.parse(to)) ||
+      from > to ||
+      Date.parse(to) - Date.parse(from) > 31 * 86400000
+    )
+      throw new BadRequestException('Invalid payment statistics range');
+    return this.prisma.$queryRaw(paymentBuckets(context.branchId!, from, to));
+  }
+
   async listPayments(
     userId: string,
-    range?: { from?: string; to?: string; page?: number; limit?: number },
+    range?: PaymentRange,
     options?: { scope?: 'branch' | 'mine' },
   ): Promise<{
     data: Array<
@@ -3544,87 +3636,108 @@ export class BillingService {
         'Payment log is for cashiers.',
       );
     }
-    const fromYmd = (range?.from || '').trim().slice(0, 10);
-    const toYmd = (range?.to || range?.from || '').trim().slice(0, 10);
-    const dateFilter =
-      /^\d{4}-\d{2}-\d{2}$/.test(fromYmd) && /^\d{4}-\d{2}-\d{2}$/.test(toYmd)
-        ? {
-            businessDate: {
-              gte: new Date(`${fromYmd}T00:00:00.000Z`),
-              lte: new Date(`${toYmd}T23:59:59.999Z`),
+    const limit = Math.min(
+      200,
+      Math.max(1, Math.floor(Number(range?.limit) || 25)),
+    );
+    const requested = Math.max(1, Math.floor(Number(range?.page) || 1));
+    const { stats, payments } = await this.prisma.$transaction(
+      async (tx) => {
+        const [stats] = await tx.$queryRaw<
+          Array<{
+            ids: string[];
+            total: number;
+            collected: string;
+            cash: string;
+            transfer: string;
+            gap: string;
+          }>
+        >(
+          paymentPage(
+            context.branchId!,
+            range || {},
+            limit,
+            requested,
+            scope === 'mine' ? context.staffMembershipId! : undefined,
+          ),
+        );
+        const rows = await tx.payment.findMany({
+          where: { branchId: context.branchId!, id: { in: stats.ids } },
+          select: {
+            id: true,
+            businessDate: true,
+            method: true,
+            status: true,
+            amount: true,
+            currencyCode: true,
+            transferChannel: true,
+            bankProvider: true,
+            collectorMembershipId: true,
+            collectedAt: true,
+            verifiedAt: true,
+            settledAt: true,
+            billId: true,
+            collector: { select: { employeeDisplayName: true } },
+            receipt: { select: { file: { select: { path: true } } } },
+            bill: {
+              select: {
+                billNumber: true,
+                tableSessionId: true,
+                tableSession: {
+                  select: {
+                    status: true,
+                    closedAt: true,
+                    table: {
+                      select: { displayNumber: true, displayName: true },
+                    },
+                  },
+                },
+                roomSession: {
+                  select: {
+                    status: true,
+                    closedAt: true,
+                    hotelRoom: { select: { roomNumber: true } },
+                  },
+                },
+                outsideOrder: {
+                  select: {
+                    status: true,
+                    closedAt: true,
+                    destinationName: true,
+                    customerName: true,
+                  },
+                },
+              },
             },
-          }
-        : {};
-    const where = {
-      branchId: context.branchId!,
-      status: 'SETTLED',
-      ...(scope === 'mine'
-        ? { collectorMembershipId: context.staffMembershipId! }
-        : {}),
-      ...dateFilter,
-    };
-
-    // Allow up to 200 rows so dashboards can break down channels;
-    // KPI totals still use aggregates over the full filtered set.
-    const limit = Math.min(200, Math.max(1, Number(range?.limit) || 100));
-    const [total, agg, cashAgg, transferAgg, allTransferRows] =
-      await Promise.all([
-        this.prisma.payment.count({ where }),
-        this.prisma.payment.aggregate({
-          where,
-          _sum: { amount: true },
-        }),
-        this.prisma.payment.aggregate({
-          where: { ...where, method: 'CASH' },
-          _sum: { amount: true },
-        }),
-        this.prisma.payment.aggregate({
-          where: { ...where, method: { not: 'CASH' } },
-          _sum: { amount: true },
-        }),
-        this.prisma.payment.findMany({
-          where: { ...where, method: { not: 'CASH' } },
-          select: { id: true },
-        }),
-      ]);
-
-    const totalPages = Math.max(1, Math.ceil(total / limit));
-    const page = Math.min(Math.max(1, Number(range?.page) || 1), totalPages);
-    const skip = (page - 1) * limit;
-
-    const payments = await this.prisma.payment.findMany({
-      where,
-      include: {
-        collector: true,
-        receipt: { include: { file: true } },
-        bill: {
-          include: {
-            tableSession: { include: { table: true } },
-            roomSession: { include: { hotelRoom: true } },
-            outsideOrder: true,
           },
-        },
+        });
+        const byId = new Map(rows.map((row) => [row.id, row]));
+        return { stats, payments: stats.ids.map((id) => byId.get(id)!) };
       },
-      orderBy: { settledAt: 'desc' },
-      skip,
-      take: limit,
-    });
-
-    const allTransferIds = allTransferRows.map((p) => p.id);
+      { isolationLevel: 'RepeatableRead' },
+    );
+    const total = stats.total;
+    const totalPages = Math.max(1, Math.ceil(total / limit));
+    const page = Math.min(requested, totalPages);
+    const allTransferIds = payments
+      .filter((p) => p.method !== 'CASH')
+      .map((p) => p.id);
     const gapByPaymentId = new Map<
       string,
       { bank: string | null; verifiedAmount: string | null; extraGap: string }
     >();
-    let totalExtraGapNum = 0;
+
     if (allTransferIds.length > 0) {
       const events = await this.prisma.auditEvent.findMany({
         where: {
+          tenantId: context.tenantId!,
           branchId: context.branchId!,
           entityType: 'PAYMENT',
           action: 'TRANSFER_PAYMENT_VERIFIED',
           entityId: { in: allTransferIds },
         },
         select: { entityId: true, metadataJson: true },
+        orderBy: [{ occurredAt: 'asc' }, { id: 'asc' }],
       });
       for (const ev of events) {
         if (!ev.entityId) continue;
@@ -3641,7 +3754,7 @@ export class BillingService {
               : null;
         const tipNum = Number(meta?.tipAmount ?? 0);
         const validGap = Number.isFinite(tipNum) && tipNum > 0 ? tipNum : 0;
-        totalExtraGapNum += validGap;
+
         gapByPaymentId.set(ev.entityId, {
           bank,
           verifiedAmount,
@@ -3668,15 +3781,15 @@ export class BillingService {
           tableClosed: seating.closed,
           hasTransferReceipt: Boolean(receiptPath),
           receiptImagePath: receiptPath,
-          bankProvider: gapInfo?.bank ?? null,
+          bankProvider: gapInfo?.bank ?? payment.bankProvider,
           verifiedAmount: gapInfo?.verifiedAmount ?? null,
           extraGap: gapInfo?.extraGap ?? '0.00',
         };
       }),
-      totalCollected: Number(agg._sum.amount ?? 0).toFixed(2),
-      totalCash: Number(cashAgg._sum.amount ?? 0).toFixed(2),
-      totalTransfer: Number(transferAgg._sum.amount ?? 0).toFixed(2),
-      totalExtraGap: totalExtraGapNum.toFixed(2),
+      totalCollected: Number(stats.collected).toFixed(2),
+      totalCash: Number(stats.cash).toFixed(2),
+      totalTransfer: Number(stats.transfer).toFixed(2),
+      totalExtraGap: Number(stats.gap).toFixed(2),
       pagination: {
         page,
         limit,

@@ -11,6 +11,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { Prisma } from '@prisma/client';
+import {activitySummary} from './activity-summary';
 import bcrypt from 'bcryptjs';
 import { AllConfigType } from '../config/config.type';
 import { PrismaService } from '../database/prisma.service';
@@ -4797,7 +4798,26 @@ export class SuperAdminService {
       lte: endDate,
     };
 
+    const floor: Prisma.DiningTableWhereInput = {
+      archivedAt: null,
+      ...scopeWhere,
+    };
+    const occupied: Prisma.DiningTableWhereInput = {
+      OR: [
+        { status: { in: ['OCCUPIED', 'BILL_REQUESTED'] } },
+        { sessions: { some: { closedAt: null, status: { not: 'CLOSED' } } } },
+      ],
+    };
+    const availability =
+      query.tableFilter === 'occupied'
+        ? occupied
+        : query.tableFilter === 'available'
+          ? { NOT: occupied }
+          : {};
+    const tableLimit = query.tableLimit ?? 16;
     const [
+      tableCount,
+      occupiedByBranch,
       branches,
       diningTables,
       bills,
@@ -4807,45 +4827,54 @@ export class SuperAdminService {
       shifts,
       cashDrops,
       financeEntries,
-      dailyCloses,
+      period,
       inventoryEntries,
       auditEvents,
     ] = await Promise.all([
+      this.prisma.diningTable.count({ where: floor }),
+      this.prisma.diningTable.groupBy({
+        by: ['branchId'],
+        where: { ...floor, ...occupied },
+        _count: true,
+      }),
       this.prisma.branch.findMany({
         where: {
           status: 'ACTIVE',
           ...(tenantId ? { tenantId } : {}),
         },
         include: {
-          tenant: true,
-          diningTables: { where: { archivedAt: null } },
-          tableSessions: {
-            where: { closedAt: null, status: { not: 'CLOSED' } },
+          tenant: { select: { displayName: true, legalName: true } },
+          _count: {
+            select: {
+              diningTables: { where: { archivedAt: null } },
+              tableSessions: {
+                where: { closedAt: null, status: { not: 'CLOSED' } },
+              },
+            },
           },
         },
         orderBy: { name: 'asc' },
       }),
       this.prisma.diningTable.findMany({
-        where: {
-          archivedAt: null,
-          ...scopeWhere,
-        },
+        where: { ...floor, ...availability },
+        skip: ((query.tablePage ?? 1) - 1) * tableLimit,
+        take: tableLimit,
         include: {
-          branch: true,
-          tenant: true,
-          assignedWaiter: true,
+          branch: { select: { name: true } },
+          tenant: { select: { displayName: true, legalName: true } },
+          assignedWaiter: { select: { employeeDisplayName: true } },
           sessions: {
             where: { closedAt: null, status: { not: 'CLOSED' } },
             include: {
-              primaryWaiter: true,
-              bill: true,
-              orders: true,
+              primaryWaiter: { select: { employeeDisplayName: true } },
+              bill: { select: { totalAmount: true, status: true } },
+              _count: { select: { orders: true } },
             },
             orderBy: { openedAt: 'desc' },
             take: 1,
           },
         },
-        orderBy: [{ branchId: 'asc' }, { sortOrder: 'asc' }],
+        orderBy: [{ branchId: 'asc' }, { sortOrder: 'asc' }, { id: 'asc' }],
       }),
       this.prisma.bill.findMany({
         where: {
@@ -4948,17 +4977,7 @@ export class SuperAdminService {
         orderBy: { createdAt: 'desc' },
         take: 200,
       }),
-      this.prisma.operationalDailyClose.findMany({
-        where: {
-          ...scopeWhere,
-          businessDate: businessDateRange,
-        },
-        include: {
-          branch: true,
-          tenant: true,
-        },
-        orderBy: { businessDate: 'desc' },
-      }),
+      activitySummary(this.prisma,scopeWhere,startBusinessDate,endBusinessDate),
       this.prisma.inventoryLedgerEntry.findMany({
         where: {
           ...(tenantId ? { tenantId } : {}),
@@ -5024,184 +5043,11 @@ export class SuperAdminService {
           ? Number(openSession.bill.totalAmount)
           : 0,
         billStatus: openSession?.bill?.status ?? null,
-        ordersCount: openSession?.orders?.length ?? 0,
+        ordersCount: openSession?._count.orders ?? 0,
       };
     });
 
-    // 2. Daily Breakdown (grouped by YYYY-MM-DD + branchId)
-    type DayBranchAccumulator = {
-      date: string;
-      branchId: string;
-      branchName: string;
-      tenantId: string;
-      tenantName: string;
-      totalGmv: number;
-      cashSales: number;
-      digitalSales: number;
-      billsCount: number;
-      paidBillsCount: number;
-      ordersCount: number;
-      tableSessionsCount: number;
-      shiftsCount: number;
-      cashDropsTotal: number;
-      expensesTotal: number;
-      dailyCloseStatus: string;
-      cashVariance: number;
-    };
-
-    const dayMap = new Map<string, DayBranchAccumulator>();
-    const ensureDayRow = (
-      dateStr: string,
-      bId: string,
-      bName: string,
-      tId: string,
-      tName: string,
-    ): DayBranchAccumulator => {
-      const key = `${dateStr}::${bId}`;
-      let row = dayMap.get(key);
-      if (!row) {
-        row = {
-          date: dateStr,
-          branchId: bId,
-          branchName: bName,
-          tenantId: tId,
-          tenantName: tName,
-          totalGmv: 0,
-          cashSales: 0,
-          digitalSales: 0,
-          billsCount: 0,
-          paidBillsCount: 0,
-          ordersCount: 0,
-          tableSessionsCount: 0,
-          shiftsCount: 0,
-          cashDropsTotal: 0,
-          expensesTotal: 0,
-          dailyCloseStatus: 'OPEN',
-          cashVariance: 0,
-        };
-        dayMap.set(key, row);
-      }
-      return row;
-    };
-
-    let totalGmv = 0;
-    let cashVolume = 0;
-    let digitalVolume = 0;
-    let paidBills = 0;
-    let unpaidBills = 0;
-
-    for (const b of bills) {
-      if (b.status === 'CANCELLED') continue;
-      const d = ymd(b.businessDate);
-      const tName = b.tenant.displayName || b.tenant.legalName || 'Tenant';
-      const row = ensureDayRow(d, b.branchId, b.branch.name, b.tenantId, tName);
-      const amt = Number(b.totalAmount);
-      row.totalGmv += amt;
-      row.billsCount += 1;
-      totalGmv += amt;
-      if (b.paidAt || b.status === 'SETTLED' || b.status === 'CLOSED') {
-        row.paidBillsCount += 1;
-        paidBills += 1;
-      } else {
-        unpaidBills += 1;
-      }
-    }
-
-    for (const p of payments) {
-      if (p.status === 'CANCELLED') continue;
-      const d = ymd(p.businessDate);
-      const tName = p.tenant.displayName || p.tenant.legalName || 'Tenant';
-      const row = ensureDayRow(d, p.branchId, p.branch.name, p.tenantId, tName);
-      const amt = Number(p.amount);
-      if (p.method === 'CASH') {
-        row.cashSales += amt;
-        cashVolume += amt;
-      } else {
-        row.digitalSales += amt;
-        digitalVolume += amt;
-      }
-    }
-
-    for (const o of orders) {
-      const d = ymd(o.businessDate);
-      const tName = o.tenant.displayName || o.tenant.legalName || 'Tenant';
-      const row = ensureDayRow(d, o.branchId, o.branch.name, o.tenantId, tName);
-      row.ordersCount += 1;
-    }
-
-    for (const ts of tableSessions) {
-      const d = ymd(ts.businessDate);
-      const tName = ts.tenant.displayName || ts.tenant.legalName || 'Tenant';
-      const row = ensureDayRow(
-        d,
-        ts.branchId,
-        ts.branch.name,
-        ts.tenantId,
-        tName,
-      );
-      row.tableSessionsCount += 1;
-    }
-
-    for (const s of shifts) {
-      const d = ymd(s.businessDate);
-      const tName = s.tenant.displayName || s.tenant.legalName || 'Tenant';
-      const row = ensureDayRow(d, s.branchId, s.branch.name, s.tenantId, tName);
-      row.shiftsCount += 1;
-    }
-
-    let cashDropsVolume = 0;
-    for (const cd of cashDrops) {
-      const d = ymd(cd.businessDate);
-      const tName = cd.tenant.displayName || cd.tenant.legalName || 'Tenant';
-      const row = ensureDayRow(
-        d,
-        cd.branchId,
-        cd.branch.name,
-        cd.tenantId,
-        tName,
-      );
-      const amt = Number(cd.countedAmount ?? cd.declaredAmount);
-      row.cashDropsTotal += amt;
-      cashDropsVolume += amt;
-    }
-
-    let expensesVolume = 0;
-    for (const fe of financeEntries) {
-      const d = ymd(fe.businessDate);
-      const tName = fe.tenant.displayName || fe.tenant.legalName || 'Tenant';
-      const row = ensureDayRow(
-        d,
-        fe.branchId,
-        fe.branch.name,
-        fe.tenantId,
-        tName,
-      );
-      if (fe.direction === 'EXPENSE') {
-        const amt = Number(fe.amount);
-        row.expensesTotal += amt;
-        expensesVolume += amt;
-      }
-    }
-
-    for (const dc of dailyCloses) {
-      const d = ymd(dc.businessDate);
-      const tName = dc.tenant.displayName || dc.tenant.legalName || 'Tenant';
-      const row = ensureDayRow(
-        d,
-        dc.branchId,
-        dc.branch.name,
-        dc.tenantId,
-        tName,
-      );
-      row.dailyCloseStatus = dc.status;
-      row.cashVariance = Number(dc.cashierVariance);
-    }
-
-    const dailyBreakdown = Array.from(dayMap.values()).sort((a, b) =>
-      b.date.localeCompare(a.date) || a.branchName.localeCompare(b.branchName),
-    );
-
-    const uniqueDays = new Set(dailyBreakdown.map((d) => d.date)).size || 1;
+    const {dailyBreakdown,gmvByBranch,totals}=period;
 
     // 3.Unified Chronological Movement Feed
     type MovementItem = {
@@ -5383,13 +5229,13 @@ export class SuperAdminService {
     const search = query.movementSearch?.trim().toLowerCase();
     const filteredMovements = search
       ? allMovements.filter(
-        (m) =>
-          m.title.toLowerCase().includes(search) ||
-          m.subtitle.toLowerCase().includes(search) ||
-          m.actorName.toLowerCase().includes(search) ||
-          m.branchName.toLowerCase().includes(search) ||
-          m.tenantName.toLowerCase().includes(search),
-      )
+          (m) =>
+            m.title.toLowerCase().includes(search) ||
+            m.subtitle.toLowerCase().includes(search) ||
+            m.actorName.toLowerCase().includes(search) ||
+            m.branchName.toLowerCase().includes(search) ||
+            m.tenantName.toLowerCase().includes(search),
+        )
       : allMovements;
 
     const totalMovements = filteredMovements.length;
@@ -5399,14 +5245,15 @@ export class SuperAdminService {
       : 25;
     const mTotalPages = Math.max(1, Math.ceil(totalMovements / mLimit));
     const startIdx = (mPage - 1) * mLimit;
-    const paginatedMovements = filteredMovements.slice(startIdx, startIdx + mLimit);
+    const paginatedMovements = filteredMovements.slice(
+      startIdx,
+      startIdx + mLimit,
+    );
 
     const branchesSummary = branches.map((b) => {
-      const bTables = activeTables.filter((t) => t.branchId === b.id);
-      const bOccupied = bTables.filter((t) => t.isOccupied).length;
-      const bGmv = dailyBreakdown
-        .filter((d) => d.branchId === b.id)
-        .reduce((s, d) => s + d.totalGmv, 0);
+      const bOccupied =
+        occupiedByBranch.find((row) => row.branchId === b.id)?._count ?? 0;
+      const bGmv = gmvByBranch.get(b.id)?.toNumber()??0;
       return {
         id: b.id,
         name: b.name,
@@ -5414,33 +5261,21 @@ export class SuperAdminService {
         serviceMode: b.serviceMode,
         tenantId: b.tenantId,
         tenantName: b.tenant.displayName || b.tenant.legalName || 'Tenant',
-        totalTables: b.diningTables.length,
+        totalTables: b._count.diningTables,
         activeTables: bOccupied,
-        openSessions: b.tableSessions.length,
+        openSessions: b._count.tableSessions,
         periodGmv: bGmv,
       };
     });
 
     return {
       summary: {
-        totalGmv,
-        avgDailyGmv: Math.round(totalGmv / uniqueDays),
-        cashVolume,
-        digitalVolume,
-        totalBills: paidBills + unpaidBills,
-        paidBills,
-        unpaidBills,
-        totalOrders: orders.length,
-        totalTableSessions: tableSessions.length,
-        activeTablesCount: activeTables.filter((t) => t.isOccupied).length,
-        totalTablesCount: activeTables.length,
-        openTableSessionsCount: tableSessions.filter(
-          (ts) => !ts.closedAt && ts.status !== 'CLOSED',
-        ).length,
-        activeStaffShiftsCount: shifts.filter((s) => s.state === 'OPEN').length,
-        totalStaffShiftsCount: shifts.length,
-        cashDropsVolume,
-        expensesVolume,
+        ...totals,
+        activeTablesCount: occupiedByBranch.reduce(
+          (sum, r) => sum + r._count,
+          0,
+        ),
+        totalTablesCount: tableCount,
       },
       branches: branchesSummary,
       dailyBreakdown,
@@ -5494,10 +5329,9 @@ export class SuperAdminService {
       lastSeenAt: val.lastSeenAt || undefined,
       hardwareHashPreview: hardwareHashPreview || undefined,
       deviceLabel: val.deviceLabel || undefined,
-      activatedAt:
-        bound
-          ? val.activatedAt || active?.effectiveFrom?.toISOString() || undefined
-          : undefined,
+      activatedAt: bound
+        ? val.activatedAt || active?.effectiveFrom?.toISOString() || undefined
+        : undefined,
       historyCount: rows.length,
     };
   }

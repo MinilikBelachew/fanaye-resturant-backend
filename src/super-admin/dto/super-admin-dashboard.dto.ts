@@ -1451,6 +1451,20 @@ export class ImpersonateResponseDto {
 export class GetTenantActivityQueryDto {
   @ApiPropertyOptional()
   @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  tablePage?: number;
+  @ApiPropertyOptional()
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(100)
+  tableLimit?: number;
+  @ApiPropertyOptional() @IsOptional() @IsString() tableFilter?: string;
+  @ApiPropertyOptional()
+  @IsOptional()
   @IsString()
   tenantId?: string;
 

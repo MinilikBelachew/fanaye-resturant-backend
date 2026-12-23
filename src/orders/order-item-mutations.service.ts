@@ -467,49 +467,77 @@ export class OrderItemMutationsService {
     const page = Math.max(1, opts?.page ?? 1);
     const limit = Math.min(50, Math.max(1, opts?.limit ?? 20));
 
-    const baseWhere = {
-      branchId: context.branchId!,
-      status: { not: 'PENDING' },
-      requestedAt: { gte: from, lte: to },
-    };
-
-    const [cancellations, changes] = await Promise.all([
-      typeFilter === 'CHANGE'
-        ? Promise.resolve([])
-        : this.prisma.cancellationRequest.findMany({
-            where: baseWhere,
-            include: approvalItemInclude,
-            orderBy: { requestedAt: 'desc' },
-          }),
-      typeFilter === 'CANCELLATION'
-        ? Promise.resolve([])
-        : this.prisma.orderChangeRequest.findMany({
-            where: baseWhere,
-            include: approvalItemInclude,
-            orderBy: { requestedAt: 'desc' },
-          }),
-    ]);
-
-    let data = [
-      ...cancellations.map((row) => this.mapCancellationApproval(row)),
-      ...changes.map((row) => this.mapChangeApproval(row)),
-    ].sort((a, b) => b.requestedAt.getTime() - a.requestedAt.getTime());
-
-    if (q) {
-      const needle = q.toLowerCase();
-      data = data.filter(
-        (row) =>
-          row.itemName.toLowerCase().includes(needle) ||
-          row.tableDisplayName.toLowerCase().includes(needle) ||
-          row.requestedByName.toLowerCase().includes(needle) ||
-          (row.stationName || '').toLowerCase().includes(needle) ||
-          (row.reason || '').toLowerCase().includes(needle),
-      );
-    }
-
-    const total = data.length;
+    const { slice, total } = await this.prisma.$transaction(
+      async (tx) => {
+        const scope = Prisma.sql`branch_id=${context.branchId}::uuid AND status<>'PENDING' AND requested_at BETWEEN ${from} AND ${to}`;
+        const [result] = await tx.$queryRaw<
+          Array<{ keys: string[]; total: number }>
+        >(Prisma.sql`
+        WITH requests AS (
+          SELECT 'CANCELLATION' AS kind,id,order_item_id,requested_by_membership_id,requested_at,reason
+          FROM cancellation_requests WHERE ${scope}
+          UNION ALL
+          SELECT 'CHANGE',id,order_item_id,requested_by_membership_id,requested_at,reason
+          FROM order_change_requests WHERE ${scope}
+        ), matched AS (
+          SELECT r.kind||':'||r.id AS key,r.requested_at FROM requests r
+          ${
+            q
+              ? Prisma.sql`
+            JOIN order_items i ON i.id=r.order_item_id
+            JOIN tenant_staff_memberships w ON w.id=r.requested_by_membership_id
+            LEFT JOIN table_sessions s ON s.id=i.table_session_id
+            LEFT JOIN dining_tables t ON t.id=s.table_id
+            LEFT JOIN room_sessions rs ON rs.id=i.room_session_id
+            LEFT JOIN hotel_rooms h ON h.id=rs.hotel_room_id`
+              : Prisma.empty
+          }
+          WHERE true
+          ${typeFilter !== 'ALL' ? Prisma.sql`AND r.kind=${typeFilter}` : Prisma.empty}
+          ${
+            q
+              ? Prisma.sql`AND (
+            strpos(lower(i.item_name_snapshot),lower(${q}))>0 OR
+            strpos(lower(coalesce(t.display_name,'Room '||h.room_number,'Seating')),lower(${q}))>0 OR
+            strpos(lower(w.employee_display_name),lower(${q}))>0 OR
+            strpos(lower(i.station_name_snapshot),lower(${q}))>0 OR strpos(lower(r.reason),lower(${q}))>0
+          )`
+              : Prisma.empty
+          }
+        )
+        SELECT count(*)::int total,ARRAY(SELECT key FROM matched ORDER BY requested_at DESC,key
+          LIMIT ${limit} OFFSET ${(page - 1) * limit}) keys FROM matched`);
+        const where = (kind: string) => ({
+          branchId: context.branchId!,
+          id: {
+            in: result.keys
+              .filter((k) => k.startsWith(kind + ':'))
+              .map((k) => k.split(':')[1]),
+          },
+        });
+        const cancellations = await tx.cancellationRequest.findMany({
+          where: where('CANCELLATION'),
+          include: approvalItemInclude,
+        });
+        const changes = await tx.orderChangeRequest.findMany({
+          where: where('CHANGE'),
+          include: approvalItemInclude,
+        });
+        const rows = [
+          ...cancellations.map((row) => this.mapCancellationApproval(row)),
+          ...changes.map((row) => this.mapChangeApproval(row)),
+        ];
+        const byKey = new Map(
+          rows.map((row) => [row.type + ':' + row.requestId, row]),
+        );
+        return {
+          slice: result.keys.map((key) => byKey.get(key)!),
+          total: result.total,
+        };
+      },
+      { isolationLevel: 'RepeatableRead' },
+    );
     const totalPages = Math.max(1, Math.ceil(total / limit));
-    const slice = data.slice((page - 1) * limit, page * limit);
 
     return {
       period,
