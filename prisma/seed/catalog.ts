@@ -223,6 +223,7 @@ export const ROLE_PERMISSIONS: Record<RestaurantRoleCode, string[] | '*'> = {
   RECEPTIONIST: [
     'rooms.read',
     'rooms.operate',
+    'rooms.admin',
   ],
   DISPATCHER: [
     'table.start_session',

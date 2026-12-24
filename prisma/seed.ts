@@ -78,8 +78,8 @@ async function seedRolesAndPlans() {
       });
     }
 
-    // Keep system role matrix exact: remove grants not listed for this role.
-    if (granted !== '*') {
+    // Keep explicitly managed role matrices exact; don't wipe roles defined outside ROLE_PERMISSIONS.
+    if (Array.isArray(granted)) {
       const grantedIds = codes
         .map((code) => permissionIdByCode.get(code))
         .filter((id): id is number => typeof id === 'number');
