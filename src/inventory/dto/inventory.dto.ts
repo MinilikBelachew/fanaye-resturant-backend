@@ -1377,6 +1377,10 @@ export class BranchAnalyticsQueryDto {
 export const MATERIAL_CATEGORIES = [
   'CUTLERY',
   'CROCKERY',
+  'GLASSWARE',
+  'TRAYS',
+  'WARMERS_CARRIERS',
+  'CONTAINERS',
   'TRAYS_CARRIERS',
   'PACKAGING',
   'LINEN',
