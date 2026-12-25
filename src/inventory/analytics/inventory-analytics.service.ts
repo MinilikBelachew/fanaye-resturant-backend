@@ -70,6 +70,7 @@ export class InventoryAnalyticsService {
     const where: Prisma.InventoryLedgerEntryWhereInput = {
       tenantId: ctx.tenantId!,
       ...(locationId ? { locationId } : {}),
+      ...(query.ingredientId ? { ingredientId: query.ingredientId } : {}),
       ...(entryType ? { entryType } : {}),
       ...(query.from || query.to
         ? {

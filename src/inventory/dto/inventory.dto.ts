@@ -565,6 +565,11 @@ export class InventoryListQueryDto {
   @IsUUID()
   locationId?: string;
 
+  @ApiPropertyOptional({ description: 'Filter ledger rows by ingredient id' })
+  @IsOptional()
+  @IsUUID()
+  ingredientId?: string;
+
   @ApiPropertyOptional({
     description: 'outgoing | incoming | all',
     example: 'incoming',
