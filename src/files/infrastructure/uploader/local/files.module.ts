@@ -6,18 +6,24 @@ import {
 import { FilesLocalController } from './files.controller';
 import { MulterModule } from '@nestjs/platform-express';
 import { ConfigModule, ConfigService } from '@nestjs/config';
+import { JwtModule } from '@nestjs/jwt';
 import { diskStorage } from 'multer';
 import { randomStringGenerator } from '@nestjs/common/utils/random-string-generator.util';
 
 import { FilesLocalService } from './files.service';
 import { RelationalFilePersistenceModule } from '../../persistence/relational/relational-persistence.module';
 import { AllConfigType } from '../../../../config/config.type';
+import { IdentityModule } from '../../../../identity/identity.module';
+import { ReceiptFileAccessService } from './receipt-file-access.service';
 
 const infrastructurePersistenceModule = RelationalFilePersistenceModule;
 
 @Module({
   imports: [
     infrastructurePersistenceModule,
+    ConfigModule,
+    JwtModule.register({}),
+    IdentityModule,
     MulterModule.registerAsync({
       imports: [ConfigModule],
       inject: [ConfigService],
@@ -58,7 +64,12 @@ const infrastructurePersistenceModule = RelationalFilePersistenceModule;
     }),
   ],
   controllers: [FilesLocalController],
-  providers: [ConfigModule, ConfigService, FilesLocalService],
+  providers: [
+    ConfigModule,
+    ConfigService,
+    FilesLocalService,
+    ReceiptFileAccessService,
+  ],
   exports: [FilesLocalService],
 })
 export class FilesLocalModule {}

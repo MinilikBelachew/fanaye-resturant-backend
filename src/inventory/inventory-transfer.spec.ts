@@ -3,7 +3,7 @@ import {
   ForbiddenException,
   NotFoundException,
 } from '@nestjs/common';
-import { InventoryService } from './inventory.service';
+import { createInventoryServiceForTests } from './inventory-test.helpers';
 
 jest.mock('../realtime/ops-notify.service', () => ({
   OpsNotifyService: jest.fn(),
@@ -17,11 +17,11 @@ const owner = {
 };
 
 function inventoryService(prisma: Record<string, unknown>, context = owner) {
-  return new InventoryService(
-    prisma as never,
-    { getByUserId: jest.fn().mockResolvedValue(context) } as never,
-    { can: jest.fn().mockReturnValue(true) } as never,
-    { broadcast: jest.fn() } as never,
+  return createInventoryServiceForTests(
+    prisma,
+    { getByUserId: jest.fn().mockResolvedValue(context) },
+    { can: jest.fn().mockReturnValue(true) },
+    { broadcast: jest.fn() },
   );
 }
 

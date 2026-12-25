@@ -23,6 +23,14 @@ import { OutsideOrderBillingController } from './outside-order-billing.controlle
 import { RoomSessionBillingController } from './room-session-billing.controller';
 import { TableSessionBillController } from './table-session-bill.controller';
 import { TableSessionBillingController } from './table-session-billing.controller';
+import { BillingAccessService } from './access/billing-access.service';
+import { BillingIdempotencyService } from './shared/billing-idempotency.service';
+import { BillingLinesService } from './lines/billing-lines.service';
+import { BillingRequestsService } from './requests/billing-requests.service';
+import { BillingReadsService } from './reads/billing-reads.service';
+import { BillingGenerateService } from './generate/billing-generate.service';
+import { BillingRoomsService } from './rooms/billing-rooms.service';
+import { BillingPaymentsService } from './payments/billing-payments.service';
 
 @Module({
   imports: [
@@ -47,7 +55,18 @@ import { TableSessionBillingController } from './table-session-billing.controlle
     PublicReceiptsController,
     ReceiptExtractController,
   ],
-  providers: [BillingService, ReceiptExtractService],
+  providers: [
+    BillingService,
+    ReceiptExtractService,
+    BillingAccessService,
+    BillingIdempotencyService,
+    BillingLinesService,
+    BillingRequestsService,
+    BillingReadsService,
+    BillingGenerateService,
+    BillingRoomsService,
+    BillingPaymentsService,
+  ],
   exports: [BillingService],
 })
 export class BillingModule {}

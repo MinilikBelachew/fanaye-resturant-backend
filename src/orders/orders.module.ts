@@ -11,9 +11,18 @@ import {
   OrderItemMutationsController,
 } from './order-item-mutations.controller';
 import { OrderItemMutationsService } from './order-item-mutations.service';
+import { OrderItemMutationsAccessService } from './mutations/access/order-item-mutations-access.service';
+import { OrderItemMutationsCancelService } from './mutations/cancel/order-item-mutations-cancel.service';
+import { OrderItemMutationsChangeService } from './mutations/change/order-item-mutations-change.service';
+import { OrderItemMutationsApprovalsService } from './mutations/approvals/order-item-mutations-approvals.service';
+import { OrderItemMutationsDecisionsService } from './mutations/decisions/order-item-mutations-decisions.service';
 import { OrdersController } from './orders.controller';
 import { OrderSlaMonitorService } from './order-sla-monitor.service';
+import { OrdersAccessService } from './access/orders-access.service';
+import { OrdersConfirmService } from './confirm/orders-confirm.service';
+import { OrdersItemsService } from './items/orders-items.service';
 import { OrdersService } from './orders.service';
+import { OrdersReadsService } from './reads/orders-reads.service';
 import { OrderSlaQueueModule } from './queues/order-sla-queue.module';
 import { RoomSessionOrdersController } from './room-session-orders.controller';
 import { TableSessionOrdersController } from './table-session-orders.controller';
@@ -38,7 +47,20 @@ import { WaiterMenuController } from './waiter-menu.controller';
     CancellationRequestsController,
     ChangeRequestsController,
   ],
-  providers: [OrdersService, OrderItemMutationsService, OrderSlaMonitorService],
+  providers: [
+    OrdersService,
+    OrdersAccessService,
+    OrdersReadsService,
+    OrdersConfirmService,
+    OrdersItemsService,
+    OrderItemMutationsService,
+    OrderItemMutationsAccessService,
+    OrderItemMutationsCancelService,
+    OrderItemMutationsChangeService,
+    OrderItemMutationsApprovalsService,
+    OrderItemMutationsDecisionsService,
+    OrderSlaMonitorService,
+  ],
   exports: [
     OrdersService,
     OrderItemMutationsService,

@@ -34,6 +34,7 @@ import { AuthIdentifierLoginDto } from './dto/auth-identifier-login.dto';
 import { AuthPinLoginDto } from './dto/auth-pin-login.dto';
 import { AuthMeResponseDto } from './dto/auth-me-response.dto';
 import { CaslService } from '../casl/casl.service';
+import { PinLoginLockoutService } from './pin-login-lockout.service';
 
 @Injectable()
 export class AuthService {
@@ -45,6 +46,7 @@ export class AuthService {
     private readonly configService: ConfigService<AllConfigType>,
     private readonly identityContextService: IdentityContextService,
     private readonly caslService: CaslService,
+    private readonly pinLoginLockout: PinLoginLockoutService,
   ) {}
 
   async validateLogin(
@@ -158,13 +160,20 @@ export class AuthService {
     });
   }
 
-  async validatePinLogin(dto: AuthPinLoginDto): Promise<LoginSessionResult> {
+  async validatePinLogin(
+    dto: AuthPinLoginDto,
+    clientIp = 'unknown',
+  ): Promise<LoginSessionResult> {
+    this.pinLoginLockout.assertNotLocked(clientIp);
+
     const email = await this.identityContextService.findUserByPin(
       dto.pin,
       dto.staffId,
       dto.tenantSlug,
     );
     if (!email) {
+      this.pinLoginLockout.recordFailure(clientIp);
+      this.pinLoginLockout.assertNotLocked(clientIp);
       throw new UnprocessableEntityException({
         status: HttpStatus.UNPROCESSABLE_ENTITY,
         errors: {
@@ -174,17 +183,13 @@ export class AuthService {
       });
     }
 
-    return this.validateLogin({
+    const session = await this.validateLogin({
       email,
       password: dto.pin,
       remember: dto.remember ?? true,
     });
-  }
-
-  async getTerminalStaffList(tenantId: string) {
-    const staff =
-      await this.identityContextService.getTerminalStaffList(tenantId);
-    return { staff };
+    this.pinLoginLockout.recordSuccess(clientIp);
+    return session;
   }
 
   async verifyTenant(identifier?: string) {

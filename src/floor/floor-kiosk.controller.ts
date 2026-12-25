@@ -6,12 +6,15 @@ import {
   Patch,
   Post,
   Query,
+  Req,
   Request,
   UnauthorizedException,
   UseGuards,
 } from '@nestjs/common';
 import { AuthGuard } from '@nestjs/passport';
 import { ApiBearerAuth, ApiOkResponse, ApiTags } from '@nestjs/swagger';
+import { Throttle } from '@nestjs/throttler';
+import { Request as ExpressRequest } from 'express';
 import { FloorKioskService } from './floor-kiosk.service';
 
 @ApiTags('Floor Kiosk')
@@ -22,6 +25,7 @@ import { FloorKioskService } from './floor-kiosk.service';
 export class FloorKioskController {
   constructor(private readonly service: FloorKioskService) {}
 
+  @Throttle({ default: { limit: 100, ttl: 300_000 } })
   @Post('unlock')
   @ApiOkResponse({
     description:
@@ -34,8 +38,9 @@ export class FloorKioskController {
       branchId?: string;
       pin: string;
     },
+    @Req() req: ExpressRequest,
   ) {
-    return this.service.unlockKiosk(body);
+    return this.service.unlockKiosk(body, this.clientIp(req));
   }
 
   @Get('board')
@@ -93,6 +98,19 @@ export class FloorKioskController {
     const userId = request?.user?.id;
     if (!userId) throw new UnauthorizedException();
     return this.service.updateKioskSettings(String(userId), body);
+  }
+
+  private clientIp(req: ExpressRequest): string {
+    const candidates = [
+      req.ip,
+      req.socket?.remoteAddress,
+      req.connection?.remoteAddress,
+    ];
+    for (const candidate of candidates) {
+      const value = String(candidate || '').trim();
+      if (value) return value;
+    }
+    return 'unknown';
   }
 }
 

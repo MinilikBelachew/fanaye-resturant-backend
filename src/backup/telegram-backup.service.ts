@@ -1,5 +1,6 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { createHash, timingSafeEqual } from 'crypto';
 import { PrismaService } from '../database/prisma.service';
 
 @Injectable()
@@ -7,6 +8,7 @@ export class TelegramBackupService {
   private readonly logger = new Logger(TelegramBackupService.name);
   private readonly botToken: string;
   private readonly botUsername: string;
+  private readonly webhookSecret: string;
   private lastUpdateId = 0;
   private inFlightPoll: Promise<{ linkedCount: number }> | null = null;
 
@@ -26,11 +28,44 @@ export class TelegramBackupService {
       'restorch_backup_bot'
     ).trim();
 
+    this.webhookSecret = (
+      process.env.TELEGRAM_WEBHOOK_SECRET ||
+      this.config.get<string>('TELEGRAM_WEBHOOK_SECRET') ||
+      ''
+    ).trim();
+
     if (!this.botToken) {
       this.logger.warn(
         'TELEGRAM_BOT_TOKEN is not set. Telegram backup notifications & linking are disabled.',
       );
     }
+
+    if (!this.webhookSecret) {
+      this.logger.warn(
+        'TELEGRAM_WEBHOOK_SECRET is not set. The Telegram webhook endpoint will reject all requests. Polling still works when enabled.',
+      );
+    }
+  }
+
+  /**
+   * Telegram sends this header when the webhook was registered with secret_token.
+   * The public HTTP endpoint must reject anyone who does not know it.
+   */
+  assertWebhookAuthorized(providedSecret?: string): void {
+    if (!this.webhookSecret) {
+      throw new UnauthorizedException('Telegram webhook is not configured.');
+    }
+
+    const provided = String(providedSecret || '').trim();
+    if (!provided || !this.timingSafeEquals(provided, this.webhookSecret)) {
+      throw new UnauthorizedException('Invalid Telegram webhook secret.');
+    }
+  }
+
+  private timingSafeEquals(a: string, b: string): boolean {
+    const hashA = createHash('sha256').update(a, 'utf8').digest();
+    const hashB = createHash('sha256').update(b, 'utf8').digest();
+    return timingSafeEqual(hashA, hashB);
   }
 
   isConfigured(): boolean {

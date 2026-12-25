@@ -1,4 +1,10 @@
 import { ButcheryService } from './butchery.service';
+import { ButcheryAccessService } from './access/butchery-access.service';
+import { ButcheryCashService } from './cash/butchery-cash.service';
+import { ButcheryReadsService } from './reads/butchery-reads.service';
+import { ButcherySalesService } from './sales/butchery-sales.service';
+import { ButcherySettingsService } from './settings/butchery-settings.service';
+import { ButcheryTicketsService } from './tickets/butchery-tickets.service';
 import { BadRequestException } from '@nestjs/common';
 
 jest.mock('../realtime/ops-notify.service', () => ({
@@ -52,11 +58,24 @@ function setup() {
       shiftSessionId: 's',
     }),
   };
+  const opsNotify = { broadcast: jest.fn() };
+  const access = new ButcheryAccessService(db as never, identity as never);
   const service = new ButcheryService(
     db as never,
     identity as never,
-    { broadcast: jest.fn() } as never,
+    opsNotify as never,
     {} as never,
+    new ButcheryReadsService(db as never, access),
+    new ButcherySettingsService(db as never, access),
+    new ButcherySalesService(db as never, opsNotify as never, access),
+    new ButcheryTicketsService(
+      db as never,
+      opsNotify as never,
+      {} as never,
+      access,
+    ),
+    new ButcheryCashService(db as never, opsNotify as never, access),
+    access,
   );
   return { service, createOrder, createSale };
 }

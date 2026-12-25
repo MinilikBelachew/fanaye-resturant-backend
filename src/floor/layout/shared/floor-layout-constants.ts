@@ -1,0 +1,2 @@
+export const ACTIVE_COOKING = ['QUEUED', 'ACKNOWLEDGED', 'IN_PREPARATION'];
+export const READY_STATES = ['READY'];

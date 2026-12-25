@@ -4,6 +4,7 @@ import {
   IsNotEmpty,
   IsOptional,
   IsString,
+  IsUUID,
   ValidateNested,
 } from 'class-validator';
 import { Type } from 'class-transformer';
@@ -34,7 +35,7 @@ export class ChatRequestDto {
   history?: ChatMessageDto[];
 
   @ApiPropertyOptional()
-  @IsString()
+  @IsUUID()
   @IsOptional()
   branchId?: string;
 

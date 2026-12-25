@@ -10,6 +10,10 @@ import {
   CashierCashDropsController,
   WaiterCashController,
 } from './cash-custody.controller';
+import { CashCustodyAccessService } from './access/cash-custody-access.service';
+import { CashCustodyDropsService } from './drops/cash-custody-drops.service';
+import { CashCustodyReadsService } from './reads/cash-custody-reads.service';
+import { CashCustodyIdempotencyService } from './shared/cash-custody-idempotency.service';
 
 @Module({
   imports: [IdentityModule, RealtimeModule, DailyCloseModule],
@@ -20,7 +24,13 @@ import {
     CashDropDisputesController,
   CashCustodyOverviewController,
   ],
-  providers: [CashCustodyService],
+  providers: [
+    CashCustodyService,
+    CashCustodyAccessService,
+    CashCustodyIdempotencyService,
+    CashCustodyReadsService,
+    CashCustodyDropsService,
+  ],
   exports: [CashCustodyService],
 })
 export class CashCustodyModule {}

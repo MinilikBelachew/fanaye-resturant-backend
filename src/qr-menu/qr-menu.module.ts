@@ -8,6 +8,9 @@ import {
   AdminQrMenuController,
   PublicQrMenuController,
 } from './qr-menu.controller';
+import { QrMenuAdminService } from './admin/qr-menu-admin.service';
+import { QrMenuGuestService } from './guest/qr-menu-guest.service';
+import { QrMenuReadsService } from './reads/qr-menu-reads.service';
 import { QrMenuService } from './qr-menu.service';
 
 @Module({
@@ -19,7 +22,12 @@ import { QrMenuService } from './qr-menu.service';
     SiteModule,
   ],
   controllers: [PublicQrMenuController, AdminQrMenuController],
-  providers: [QrMenuService],
+  providers: [
+    QrMenuService,
+    QrMenuReadsService,
+    QrMenuGuestService,
+    QrMenuAdminService,
+  ],
   exports: [QrMenuService],
 })
 export class QrMenuModule {}

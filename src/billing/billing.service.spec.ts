@@ -4,7 +4,7 @@ import {
   UnprocessableEntityException,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { BillingService } from './billing.service';
+import { createBillingServiceForTests } from './billing-test.helpers';
 import { checkPayment, lockSeat } from './financial-guard';
 
 jest.mock('../realtime/ops-notify.service', () => ({
@@ -21,39 +21,39 @@ const manager = {
 };
 
 function billingService(prisma: Record<string, unknown>, dailyClose?: unknown) {
-  return new BillingService(
-    prisma as never,
-    { getByUserId: jest.fn().mockResolvedValue(manager) } as never,
-    { broadcast: jest.fn() } as never,
-    (dailyClose ?? {
+  return createBillingServiceForTests(
+    prisma,
+    { getByUserId: jest.fn().mockResolvedValue(manager) },
+    { broadcast: jest.fn() },
+    dailyClose ?? {
       assertBusinessDayNotLocked: jest.fn().mockResolvedValue(undefined),
-    }) as never,
-    {} as never,
+    },
+    {},
     {
       can: jest.fn().mockReturnValue(true),
       assertCan: jest.fn(),
-    } as never,
-    {} as never,
-    {} as never,
+    },
+    {},
+    {},
   );
 }
 
 describe('billing payment rules', () => {
   it('should stop cashiers from collecting cash on a bill', async () => {
-    const billing = new BillingService(
-      {} as never,
+    const billing = createBillingServiceForTests(
+      {},
       {
         getByUserId: jest.fn().mockResolvedValue({
           ...manager,
           roleCode: 'CASHIER',
         }),
-      } as never,
-      {} as never,
-      {} as never,
-      {} as never,
-      { can: jest.fn().mockReturnValue(true), assertCan: jest.fn() } as never,
-      {} as never,
-      {} as never,
+      },
+      {},
+      {},
+      {},
+      { can: jest.fn().mockReturnValue(true), assertCan: jest.fn() },
+      {},
+      {},
     );
 
     await expect(

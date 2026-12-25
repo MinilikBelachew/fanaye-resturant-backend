@@ -1,4 +1,4 @@
-import { InventoryService } from './inventory.service';
+import { createInventoryServiceForTests } from './inventory-test.helpers';
 
 jest.mock('../realtime/ops-notify.service', () => ({
   OpsNotifyService: jest.fn(),
@@ -17,18 +17,18 @@ function setup(status: string) {
     }),
   );
   const broadcast = jest.fn();
-  const service = new InventoryService(
+  const service = createInventoryServiceForTests(
     {
       inventoryTransfer: {
         findFirst: jest.fn().mockResolvedValue(transfer),
         update,
       },
-    } as any,
+    },
     {
       getByUserId: jest.fn().mockResolvedValue({ tenantId: 'restaurant' }),
-    } as any,
-    {} as any,
-    { broadcast } as any,
+    },
+    {},
+    { broadcast },
   );
   return { service, update, broadcast };
 }

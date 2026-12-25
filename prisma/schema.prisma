@@ -473,7 +473,7 @@ model BranchSettings {
   /// Warn once when a ticket stays QUEUED this long (default 3h).
   ticketStaleWarnMinutes                   Int      @default(180) @map("ticket_stale_warn_minutes")
   shiftEndWarningMinutes                   Int      @default(15) @map("shift_end_warning_minutes")
-  floorKioskPin                            String?  @map("floor_kiosk_pin") @db.VarChar(12)
+  floorKioskPin                            String?  @map("floor_kiosk_pin") @db.VarChar(72)
   floorKioskViewMode                       String   @default("TABLE_GRID") @map("floor_kiosk_view_mode") @db.VarChar(24)
   chefAssignmentEnabled                    Boolean  @default(false) @map("chef_assignment_enabled")
   butcheryEnabled                          Boolean  @default(false) @map("butchery_enabled")

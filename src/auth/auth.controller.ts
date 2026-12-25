@@ -12,6 +12,7 @@ import {
   SerializeOptions,
   Res,
   Query,
+  Req,
 } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import { AuthService } from './auth.service';
@@ -31,7 +32,7 @@ import { AuthIdentifierLoginDto } from './dto/auth-identifier-login.dto';
 import { AuthPinLoginDto } from './dto/auth-pin-login.dto';
 import { AuthMeResponseDto } from './dto/auth-me-response.dto';
 import { AuthCookiesService, readRefreshCookie } from './auth-cookies.service';
-import { Response } from 'express';
+import { Request as ExpressRequest, Response } from 'express';
 
 @ApiTags('Auth')
 @Controller({
@@ -81,7 +82,7 @@ export class AuthController {
   @SerializeOptions({
     groups: ['me'],
   })
-  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  @Throttle({ default: { limit: 100, ttl: 300_000 } })
   @Post('pin-login')
   @ApiOkResponse({
     type: LoginResponseDto,
@@ -89,16 +90,14 @@ export class AuthController {
   @HttpCode(HttpStatus.OK)
   public async loginWithPin(
     @Body() loginDto: AuthPinLoginDto,
+    @Req() req: ExpressRequest,
     @Res({ passthrough: true }) res: Response,
   ): Promise<LoginResponseDto> {
-    const result = await this.service.validatePinLogin(loginDto);
+    const result = await this.service.validatePinLogin(
+      loginDto,
+      this.clientIp(req),
+    );
     return this.attachRefreshCookie(res, result, loginDto.remember ?? true);
-  }
-
-  @Get('terminal/staff')
-  @HttpCode(HttpStatus.OK)
-  public async getTerminalStaff(@Query('tenantId') tenantId: string) {
-    return this.service.getTerminalStaffList(tenantId);
   }
 
   @Post('verify-tenant')
@@ -239,6 +238,19 @@ export class AuthController {
   @HttpCode(HttpStatus.NO_CONTENT)
   public async delete(@Request() request): Promise<void> {
     return this.service.softDelete(request.user);
+  }
+
+  private clientIp(req: ExpressRequest): string {
+    const candidates = [
+      req.ip,
+      req.socket?.remoteAddress,
+      req.connection?.remoteAddress,
+    ];
+    for (const candidate of candidates) {
+      const value = String(candidate || '').trim();
+      if (value) return value;
+    }
+    return 'unknown';
   }
 
   private attachRefreshCookie(

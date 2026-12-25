@@ -4,6 +4,7 @@ import {
   Delete,
   ForbiddenException,
   Get,
+  Headers,
   HttpCode,
   HttpStatus,
   Param,
@@ -65,7 +66,11 @@ export class BackupGdriveCallbackController {
   @ApiOperation({
     summary: 'Optional Telegram Bot webhook endpoint for instant owner linking',
   })
-  async handleTelegramWebhook(@Body() update: unknown) {
+  async handleTelegramWebhook(
+    @Headers('x-telegram-bot-api-secret-token') secretToken: string | undefined,
+    @Body() update: unknown,
+  ) {
+    this.telegram.assertWebhookAuthorized(secretToken);
     await this.telegram.handleIncomingUpdate(update);
     return { ok: true };
   }

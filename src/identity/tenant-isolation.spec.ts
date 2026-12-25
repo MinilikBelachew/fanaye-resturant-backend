@@ -1,7 +1,12 @@
 import { NotFoundException } from '@nestjs/common';
-import { BillingService } from '../billing/billing.service';
-import { InventoryService } from '../inventory/inventory.service';
+import { createBillingServiceForTests } from '../billing/billing-test.helpers';
+import { createInventoryServiceForTests } from '../inventory/inventory-test.helpers';
 import { StaffCoverageService } from '../floor/staff-coverage.service';
+import { StaffCoverageAccessService } from '../floor/staff-coverage/access/staff-coverage-access.service';
+import { StaffCoverageReadsService } from '../floor/staff-coverage/reads/staff-coverage-reads.service';
+import { StaffCoverageShiftsService } from '../floor/staff-coverage/shifts/staff-coverage-shifts.service';
+import { StaffCoverageStaffService } from '../floor/staff-coverage/staff/staff-coverage-staff.service';
+import { StaffCoverageTablesService } from '../floor/staff-coverage/tables/staff-coverage-tables.service';
 
 jest.mock('../realtime/ops-notify.service', () => ({
   OpsNotifyService: jest.fn(),
@@ -23,15 +28,15 @@ const managerA = {
 describe('tenant and branch isolation', () => {
   it('should hide a bill that belongs to another branch', async () => {
     const findFirst = jest.fn().mockResolvedValue(null);
-    const billing = new BillingService(
-      { bill: { findFirst } } as never,
-      { getByUserId: jest.fn().mockResolvedValue(managerA) } as never,
-      {} as never,
-      {} as never,
-      {} as never,
-      { assertCan: jest.fn(), can: jest.fn() } as never,
-      {} as never,
-      {} as never,
+    const billing = createBillingServiceForTests(
+      { bill: { findFirst } },
+      { getByUserId: jest.fn().mockResolvedValue(managerA) },
+      {},
+      {},
+      {},
+      { assertCan: jest.fn(), can: jest.fn() },
+      {},
+      {},
     );
 
     await expect(billing.getBill('user-a', 'bill-from-b')).rejects.toBeInstanceOf(
@@ -46,18 +51,18 @@ describe('tenant and branch isolation', () => {
 
   it('should hide an inventory transfer that belongs to another restaurant', async () => {
     const findFirst = jest.fn().mockResolvedValue(null);
-    const inventory = new InventoryService(
-      { inventoryTransfer: { findFirst } } as never,
+    const inventory = createInventoryServiceForTests(
+      { inventoryTransfer: { findFirst } },
       {
         getByUserId: jest.fn().mockResolvedValue({
           ...managerA,
           roleCode: 'OWNER_ADMIN',
         }),
-      } as never,
+      },
       {
         can: jest.fn().mockReturnValue(true),
-      } as never,
-      { broadcast: jest.fn() } as never,
+      },
+      { broadcast: jest.fn() },
     );
 
     await expect(
@@ -71,7 +76,7 @@ describe('tenant and branch isolation', () => {
   });
 
   it('should block a branch manager from accepting another branch delivery', async () => {
-    const inventory = new InventoryService(
+    const inventory = createInventoryServiceForTests(
       {
         inventoryTransfer: {
           findFirst: jest.fn().mockResolvedValue({
@@ -81,10 +86,10 @@ describe('tenant and branch isolation', () => {
             lines: [],
           }),
         },
-      } as never,
-      { getByUserId: jest.fn().mockResolvedValue(managerA) } as never,
-      { can: jest.fn().mockReturnValue(true) } as never,
-      { broadcast: jest.fn() } as never,
+      },
+      { getByUserId: jest.fn().mockResolvedValue(managerA) },
+      { can: jest.fn().mockReturnValue(true) },
+      { broadcast: jest.fn() },
     );
 
     await expect(
@@ -94,15 +99,26 @@ describe('tenant and branch isolation', () => {
 
   it('should hide staff that belong to another restaurant', async () => {
     const findFirst = jest.fn().mockResolvedValue(null);
+    const prisma = { tenantStaffMembership: { findFirst } } as never;
+    const identity = {
+      getByUserId: jest.fn().mockResolvedValue({
+        ...managerA,
+        roleCode: 'OWNER_ADMIN',
+      }),
+    } as never;
+    const casl = { assertCan: jest.fn() } as never;
+    const access = new StaffCoverageAccessService(prisma, identity, casl);
+    const reads = new StaffCoverageReadsService(prisma, access);
+    const tables = new StaffCoverageTablesService(prisma, access);
     const staff = new StaffCoverageService(
-      { tenantStaffMembership: { findFirst } } as never,
-      {
-        getByUserId: jest.fn().mockResolvedValue({
-          ...managerA,
-          roleCode: 'OWNER_ADMIN',
-        }),
-      } as never,
-      { assertCan: jest.fn() } as never,
+      prisma,
+      identity,
+      casl,
+      access,
+      reads,
+      new StaffCoverageStaffService(prisma, access, reads, tables),
+      new StaffCoverageShiftsService(prisma, access),
+      tables,
     );
 
     await expect(

@@ -353,78 +353,6 @@ export class IdentityContextService {
     return user?.email ?? null;
   }
 
-  async getTerminalStaffList(tenantIdentifier: string): Promise<
-    {
-      id: string;
-      name: string;
-      role: string;
-      photoUrl: string | null;
-      tenantId: string;
-    }[]
-  > {
-    const trimmed = tenantIdentifier?.trim();
-    if (!trimmed) {
-      throw new BadRequestException(
-        'tenantId is required to list terminal staff.',
-      );
-    }
-
-    const isUuid =
-      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
-        trimmed,
-      );
-
-    const tenant = await this.prisma.tenant.findFirst({
-      where: {
-        status: 'ACTIVE',
-        OR: [
-          ...(isUuid ? [{ id: trimmed }] : []),
-          { displayName: { equals: trimmed, mode: 'insensitive' } },
-          { legalName: { equals: trimmed, mode: 'insensitive' } },
-          {
-            sites: { some: { slug: { equals: trimmed, mode: 'insensitive' } } },
-          },
-        ],
-      },
-      select: { id: true },
-    });
-
-    if (!tenant) {
-      throw new NotFoundException('Restaurant not found.');
-    }
-
-    const memberships = await this.prisma.tenantStaffMembership.findMany({
-      where: {
-        tenantId: tenant.id,
-        status: 'ACTIVE',
-        user: { accountStatus: 'ACTIVE' },
-      },
-      include: {
-        user: { include: { photo: true } },
-        roleAssignments: {
-          where: { status: 'ACTIVE', revokedAt: null },
-          include: { role: true },
-        },
-      },
-      take: 48,
-      orderBy: { employeeDisplayName: 'asc' },
-    });
-
-    return memberships.map((membership) => {
-      const role = membership.roleAssignments[0]?.role?.code || 'STAFF';
-      return {
-        id: membership.userId,
-        name:
-          membership.employeeDisplayName ||
-          membership.user.displayName ||
-          'Staff',
-        role,
-        photoUrl: membership.user.photo?.path || null,
-        tenantId: tenant.id,
-      };
-    });
-  }
-
   private async resolveTenantId(
     tenantIdentifier?: string,
   ): Promise<string | null> {
@@ -649,25 +577,16 @@ export class IdentityContextService {
         };
       }
 
-      throw new NotFoundException('Please provide a restaurant name or code.');
+      throw new NotFoundException('Please provide the restaurant name.');
     }
 
-    const isUuid =
-      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
-        trimmed,
-      );
-
-    // 1. Exact match attempt
-    const tenant = await this.prisma.tenant.findFirst({
+    // Pairing accepts the restaurant name only. Slug and id stay internal.
+    const matches = await this.prisma.tenant.findMany({
       where: {
         status: 'ACTIVE',
         OR: [
-          ...(isUuid ? [{ id: trimmed }] : []),
           { displayName: { equals: trimmed, mode: 'insensitive' } },
           { legalName: { equals: trimmed, mode: 'insensitive' } },
-          {
-            sites: { some: { slug: { equals: trimmed, mode: 'insensitive' } } },
-          },
         ],
       },
       select: {
@@ -681,9 +600,18 @@ export class IdentityContextService {
           take: 1,
         },
       },
+      take: 2,
     });
 
-    // 2. Remote Cloud fallback (if cloud sync URL is configured)
+    if (matches.length > 1) {
+      throw new ConflictException(
+        'More than one restaurant uses that name. Ask your administrator to make the restaurant name unique.',
+      );
+    }
+
+    const tenant = matches[0] ?? null;
+
+    // Remote Cloud fallback (if cloud sync URL is configured)
     if (!tenant) {
       const cloudUrl = (process.env.CLOUD_SYNC_URL || '').replace(/\/+$/, '');
       if (cloudUrl) {
@@ -701,7 +629,7 @@ export class IdentityContextService {
 
     if (!tenant) {
       throw new NotFoundException(
-        'Restaurant not found. Please check the exact name or code provided by your administrator.',
+        'Restaurant not found. Please check the exact restaurant name provided by your administrator.',
       );
     }
 

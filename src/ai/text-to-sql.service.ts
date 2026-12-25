@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Injectable,
   InternalServerErrorException,
   Logger,
@@ -79,7 +80,8 @@ export class TextToSqlService {
       };
     }
 
-    const branchFilter = dto.branchId ? ` AND branch_id = '${dto.branchId}'` : '';
+    const branchId = await this.resolveOwnedBranchId(tenantId, dto.branchId);
+    const branchFilter = branchId ? ` AND branch_id = '${branchId}'` : '';
 
     const sqlSystemPrompt = `
 You are a senior PostgreSQL data analytics engineer writing queries for a multi-tenant restaurant SaaS owner.
@@ -92,7 +94,7 @@ ${this.ddlSchema}
 CRITICAL RULES:
 1. Output ONLY the raw SQL query. Never wrap in markdown fences (\`\`\`) and never add explanations.
 2. Strictly generate read-only SELECT or WITH ... SELECT queries. NEVER output INSERT, UPDATE, DELETE, or DROP.
-3. EVERY table with a tenant_id column MUST include tenant_id = '${tenantId}'${branchFilter}.
+3. EVERY table with a tenant_id column MUST include its own tenant_id = '${tenantId}'${branchFilter}. Do not mention the tenant id only as a string. Do not use UNION, comments, SELECT *, or credential/session tables.
 4. Real table columns to remember:
    - For in-store stock: JOIN inventory_stock_balances isb ON isb.ingredient_id = ii.id AND isb.tenant_id = '${tenantId}'. Use isb.on_hand_qty for current stock!
    - For branches: Always start FROM branches br and LEFT JOIN bills or tables so branches with zero sales still show up with ETB 0.00.
@@ -107,7 +109,7 @@ CRITICAL RULES:
      Always group by item_name_snapshot:
      SELECT bl.item_name_snapshot, SUM(bl.quantity) AS total_sold, SUM(bl.line_total) AS total_revenue, b.status
      FROM bill_lines bl JOIN bills b ON b.id = bl.bill_id
-     WHERE b.tenant_id = '${tenantId}' AND b.status IN ('PAID', 'CLOSED', 'GENERATED', 'PAYMENT_PENDING')
+     WHERE b.tenant_id = '${tenantId}' AND bl.tenant_id = '${tenantId}' AND b.status IN ('PAID', 'CLOSED', 'GENERATED', 'PAYMENT_PENDING')
      GROUP BY bl.item_name_snapshot, b.status
      ORDER BY total_sold DESC
      LIMIT 20;
@@ -235,7 +237,10 @@ CRITICAL RULES:
       attempts++;
       try {
         // Validate against security rules
-        safeSql = this.sqlValidator.validateAndSanitize(currentSqlToTry, tenantId);
+        safeSql = this.sqlValidator.validateAndSanitize(
+          currentSqlToTry,
+          tenantId,
+        );
 
         // Execute inside read-only transaction with statement timeout
         queryResults = await this.prisma.$transaction(
@@ -346,6 +351,24 @@ STRICT INSTRUCTIONS:
       sqlQuery: safeSql,
       rowCount: queryResults.length,
     };
+  }
+
+  private async resolveOwnedBranchId(
+    tenantId: string,
+    branchId?: string,
+  ): Promise<string | null> {
+    if (!branchId) return null;
+
+    const branch = await this.prisma.branch.findFirst({
+      where: { id: branchId, tenantId },
+      select: { id: true },
+    });
+    if (!branch) {
+      throw new BadRequestException(
+        'branchId must belong to the current restaurant.',
+      );
+    }
+    return branch.id;
   }
 }
 

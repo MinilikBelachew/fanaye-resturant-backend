@@ -25,7 +25,7 @@ export class AuthPinLoginDto {
 
   @ApiPropertyOptional({
     description:
-      'Tenant id/slug/name. Required when staffId is not provided (terminal pairing).',
+      'Paired restaurant id. Required when staffId is not provided (terminal pairing).',
   })
   @IsOptional()
   @IsString()

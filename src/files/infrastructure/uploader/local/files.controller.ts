@@ -7,7 +7,6 @@ import {
   Post,
   Req,
   Response,
-  UnauthorizedException,
   UploadedFile,
   UseGuards,
   UseInterceptors,
@@ -27,6 +26,7 @@ import { Request } from 'express';
 import { FilesLocalService } from './files.service';
 import { FileResponseDto } from './dto/file-response.dto';
 import { PrismaService } from '../../../../database/prisma.service';
+import { ReceiptFileAccessService } from './receipt-file-access.service';
 
 @ApiTags('Files')
 @Controller({
@@ -37,6 +37,7 @@ export class FilesLocalController {
   constructor(
     private readonly filesService: FilesLocalService,
     private readonly prisma: PrismaService,
+    private readonly receiptFileAccess: ReceiptFileAccessService,
   ) {}
 
   @ApiCreatedResponse({
@@ -88,7 +89,10 @@ export class FilesLocalController {
         ],
       },
       include: {
-        transferReceipts: { take: 1 },
+        transferReceipts: {
+          take: 1,
+          select: { tenantId: true },
+        },
       },
     });
 
@@ -96,14 +100,13 @@ export class FilesLocalController {
       throw new NotFoundException('File not found.');
     }
 
-    // Payment receipts require authentication; menu/site/avatar assets stay public.
-    if (fileRow.transferReceipts.length > 0) {
-      const authHeader = request.headers.authorization;
-      if (!authHeader?.startsWith('Bearer ')) {
-        throw new UnauthorizedException(
-          'Authentication required to download this file.',
-        );
-      }
+    // Payment receipts require a verified staff JWT; menu/site/avatar assets stay public.
+    const receipt = fileRow.transferReceipts[0];
+    if (receipt) {
+      await this.receiptFileAccess.assertCanDownloadReceipt(
+        request.headers.authorization,
+        receipt.tenantId,
+      );
     }
 
     return response.sendFile(safeName, { root: './files' });

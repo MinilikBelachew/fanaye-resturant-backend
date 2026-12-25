@@ -11,6 +11,7 @@ import { SessionModule } from '../session/session.module';
 import { UsersModule } from '../users/users.module';
 import { IdentityModule } from '../identity/identity.module';
 import { AuthCookiesService } from './auth-cookies.service';
+import { PinLoginLockoutService } from './pin-login-lockout.service';
 
 @Module({
   imports: [
@@ -24,6 +25,7 @@ import { AuthCookiesService } from './auth-cookies.service';
   controllers: [AuthController],
   providers: [
     AuthService,
+    PinLoginLockoutService,
     AuthCookiesService,
     JwtStrategy,
     JwtRefreshStrategy,

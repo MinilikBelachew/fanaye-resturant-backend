@@ -56,6 +56,11 @@ export class PrismaService
             ON "inventory_ingredients"("tenant_id", "category_id")
       `);
 
+      await this.$executeRawUnsafe(`
+        ALTER TABLE "branch_settings"
+            ALTER COLUMN "floor_kiosk_pin" TYPE VARCHAR(72)
+      `);
+
       this.logger.log(
         'Database schema compatibility verified (inventory_categories, category_id, image_url).',
       );

@@ -1,8 +1,11 @@
 import {
   BadRequestException,
   ForbiddenException,
+  HttpException,
   Injectable,
+  Logger,
   NotFoundException,
+  OnModuleInit,
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -11,6 +14,12 @@ import { AuthService } from '../auth/auth.service';
 import { AllConfigType } from '../config/config.type';
 import { PrismaService } from '../database/prisma.service';
 import { IdentityContextService } from '../identity/identity-context.service';
+import {
+  hashFloorKioskPin,
+  isPlainFloorKioskPin,
+  verifyFloorKioskPin,
+} from './floor-kiosk-pin.util';
+import { FloorKioskUnlockLockoutService } from './floor-kiosk-unlock-lockout.service';
 
 function localTimeToMinutes(d: Date): number {
   return d.getUTCHours() * 60 + d.getUTCMinutes();
@@ -30,14 +39,45 @@ function isTimeInShiftWindow(
 }
 
 @Injectable()
-export class FloorKioskService {
+export class FloorKioskService implements OnModuleInit {
+  private readonly logger = new Logger(FloorKioskService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly jwtService: JwtService,
     private readonly configService: ConfigService<AllConfigType>,
     private readonly identity: IdentityContextService,
     private readonly authService: AuthService,
+    private readonly unlockLockout: FloorKioskUnlockLockoutService,
   ) {}
+
+  async onModuleInit() {
+    try {
+      const rows = await this.prisma.branchSettings.findMany({
+        where: { floorKioskPin: { not: null } },
+        select: { branchId: true, floorKioskPin: true },
+      });
+      let hashedCount = 0;
+      for (const row of rows) {
+        if (!row.floorKioskPin || !isPlainFloorKioskPin(row.floorKioskPin)) {
+          continue;
+        }
+        await this.prisma.branchSettings.update({
+          where: { branchId: row.branchId },
+          data: { floorKioskPin: await hashFloorKioskPin(row.floorKioskPin) },
+        });
+        hashedCount += 1;
+      }
+      if (hashedCount > 0) {
+        this.logger.log(
+          `Hashed ${hashedCount} existing floor kiosk PIN value(s).`,
+        );
+      }
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.logger.warn(`Floor kiosk PIN hash upgrade skipped: ${message}`);
+    }
+  }
 
   private async resolveKioskToken(authHeader?: string): Promise<{
     tenantId: string;
@@ -80,49 +120,51 @@ export class FloorKioskService {
     throw new UnauthorizedException('Invalid floor kiosk token.');
   }
 
-  async unlockKiosk(input: {
-    tenantIdentifier?: string;
-    branchId?: string;
-    pin: string;
-  }) {
+  async unlockKiosk(
+    input: {
+      tenantIdentifier?: string;
+      branchId?: string;
+      pin: string;
+    },
+    clientIp = 'unknown',
+  ) {
     const pin = String(input.pin || '').trim();
     if (!/^\d{4}$/.test(pin)) {
       throw new BadRequestException('Global Floor PIN must be 4 digits.');
     }
 
     const identifier = input.tenantIdentifier?.trim();
-    const tenant = identifier
-      ? await this.prisma.tenant.findFirst({
-          where: {
-            OR: [
-              ...(identifier.match(
-                /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
-              )
-                ? [{ id: identifier }]
-                : []),
-              { displayName: { equals: identifier, mode: 'insensitive' } },
-              { legalName: { equals: identifier, mode: 'insensitive' } },
-              {
-                sites: {
-                  some: { slug: { equals: identifier, mode: 'insensitive' } },
-                },
-              },
-            ],
+    if (!identifier) {
+      throw new BadRequestException(
+        'Pair this tablet to a restaurant before unlocking the shared floor.',
+      );
+    }
+
+    this.unlockLockout.assertNotLocked(clientIp, identifier);
+
+    const tenant = await this.prisma.tenant.findFirst({
+      where: {
+        OR: [
+          ...(identifier.match(
+            /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+          )
+            ? [{ id: identifier }]
+            : []),
+          { displayName: { equals: identifier, mode: 'insensitive' } },
+          { legalName: { equals: identifier, mode: 'insensitive' } },
+          {
+            sites: {
+              some: { slug: { equals: identifier, mode: 'insensitive' } },
+            },
           },
-          select: {
-            id: true,
-            displayName: true,
-            sites: { take: 1, select: { slug: true } },
-          },
-        })
-      : await this.prisma.tenant.findFirst({
-          orderBy: { createdAt: 'asc' },
-          select: {
-            id: true,
-            displayName: true,
-            sites: { take: 1, select: { slug: true } },
-          },
-        });
+        ],
+      },
+      select: {
+        id: true,
+        displayName: true,
+        sites: { take: 1, select: { slug: true } },
+      },
+    });
 
     if (!tenant) {
       throw new NotFoundException('Restaurant workspace not found.');
@@ -149,18 +191,35 @@ export class FloorKioskService {
     });
 
     if (settings?.floorKioskPin) {
-      if (settings.floorKioskPin !== pin) {
+      const pinOk = await verifyFloorKioskPin(pin, settings.floorKioskPin);
+      if (!pinOk) {
+        this.unlockLockout.recordFailure(clientIp, identifier);
+        this.unlockLockout.assertNotLocked(clientIp, identifier);
         throw new UnauthorizedException('Invalid Global Floor PIN.');
+      }
+      if (isPlainFloorKioskPin(settings.floorKioskPin)) {
+        await this.prisma.branchSettings.update({
+          where: { branchId: branch.id },
+          data: { floorKioskPin: await hashFloorKioskPin(pin) },
+        });
       }
     } else {
       let loginResult: Awaited<ReturnType<AuthService['validatePinLogin']>>;
       try {
-        loginResult = await this.authService.validatePinLogin({
-          pin,
-          tenantSlug: tenant.id,
-          remember: false,
-        });
-      } catch {
+        loginResult = await this.authService.validatePinLogin(
+          {
+            pin,
+            tenantSlug: tenant.id,
+            remember: false,
+          },
+          clientIp,
+        );
+      } catch (err: unknown) {
+        if (err instanceof HttpException && err.getStatus() === 429) {
+          throw err;
+        }
+        this.unlockLockout.recordFailure(clientIp, identifier);
+        this.unlockLockout.assertNotLocked(clientIp, identifier);
         throw new UnauthorizedException(
           'Invalid Global Floor PIN. Set a Floor Kiosk PIN in Manager/Owner settings or enter a Manager PIN.',
         );
@@ -177,6 +236,8 @@ export class FloorKioskService {
         );
       }
     }
+
+    this.unlockLockout.recordSuccess(clientIp, identifier);
 
     const secret = this.configService.getOrThrow('auth.secret', {
       infer: true,
@@ -585,7 +646,8 @@ export class FloorKioskService {
 
     return {
       branchId: targetBranchId,
-      floorKioskPin: settings?.floorKioskPin ?? null,
+      floorKioskPinSet: Boolean(settings?.floorKioskPin),
+      floorKioskPin: null,
       floorKioskViewMode:
         settings?.floorKioskViewMode === 'WAITER_LIST'
           ? ('WAITER_LIST' as const)
@@ -645,19 +707,24 @@ export class FloorKioskService {
         ? Math.min(Math.max(Number(dto.readyOverdueMinutes) || 3, 1), 60)
         : undefined;
 
+    const storedPin =
+      dto.floorKioskPin === undefined
+        ? undefined
+        : pinClean
+          ? await hashFloorKioskPin(pinClean)
+          : null;
+
     const updated = await this.prisma.branchSettings.upsert({
       where: { branchId: targetBranchId },
       create: {
         branchId: targetBranchId,
         tenantId: ctx.tenantId,
-        floorKioskPin: pinClean ?? null,
+        floorKioskPin: storedPin ?? null,
         floorKioskViewMode: viewMode ?? 'TABLE_GRID',
         readyOverdueMinutes: overdue ?? 3,
       },
       update: {
-        ...(dto.floorKioskPin !== undefined
-          ? { floorKioskPin: pinClean }
-          : {}),
+        ...(storedPin !== undefined ? { floorKioskPin: storedPin } : {}),
         ...(viewMode !== undefined ? { floorKioskViewMode: viewMode } : {}),
         ...(overdue !== undefined ? { readyOverdueMinutes: overdue } : {}),
       },
@@ -670,7 +737,8 @@ export class FloorKioskService {
 
     return {
       branchId: targetBranchId,
-      floorKioskPin: updated.floorKioskPin,
+      floorKioskPinSet: Boolean(updated.floorKioskPin),
+      floorKioskPin: null,
       floorKioskViewMode:
         updated.floorKioskViewMode === 'WAITER_LIST'
           ? ('WAITER_LIST' as const)

@@ -131,6 +131,11 @@ describe('staff PIN login', () => {
     const identity = {
       findUserByPin: jest.fn().mockResolvedValue(null),
     };
+    const lockout = {
+      assertNotLocked: jest.fn(),
+      recordFailure: jest.fn(),
+      recordSuccess: jest.fn(),
+    };
     const service = new AuthService(
       {} as never,
       {} as never,
@@ -139,6 +144,7 @@ describe('staff PIN login', () => {
       {} as never,
       identity as never,
       {} as never,
+      lockout as never,
     );
 
     await expect(
