@@ -4,11 +4,13 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
   UnauthorizedException,
 } from '@nestjs/common';
 import * as fs from 'fs';
 import * as path from 'path';
 import bcrypt from 'bcryptjs';
+import { CaslAbilityFactory } from '../casl/casl-ability.factory';
 import { PrismaService } from '../database/prisma.service';
 import {
   getLocalHardwareFingerprint,
@@ -18,7 +20,11 @@ import {
   verifyDesktopLicenseSignature,
   writeLocalDesktopLicense,
 } from '../sync/desktop-license.util';
-import { AuthContextDto, AuthWorkspaceDto } from './dto/auth-context.dto';
+import {
+  AuthAbilityRuleDto,
+  AuthContextDto,
+  AuthWorkspaceDto,
+} from './dto/auth-context.dto';
 import {
   loadRoleAccessGrants,
   permissionsFromRoleAccessGrants,
@@ -40,7 +46,10 @@ export interface PinTenantMatch {
 
 @Injectable()
 export class IdentityContextService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly caslAbilityFactory?: CaslAbilityFactory,
+  ) {}
 
   async getByUserId(
     userId: string,
@@ -120,7 +129,11 @@ export class IdentityContextService {
         : (roleAssignment?.role?.code ?? 'NONE');
 
     let hasMainWarehouse = false;
+    let featureInventory = true;
     let featureCentralWarehouseOn = true;
+    let featureTelegramBackup = true;
+    let featureAiAdvisor = true;
+    let featureOutsideOrders = true;
     if (membership?.tenantId) {
       const [mainWarehouse, profileEnt] = await Promise.all([
         this.prisma.inventoryLocation.findFirst({
@@ -143,8 +156,12 @@ export class IdentityContextService {
       hasMainWarehouse = Boolean(mainWarehouse);
       const val = profileEnt?.valueJson;
       if (val && typeof val === 'object' && !Array.isArray(val)) {
-        featureCentralWarehouseOn =
-          (val as Record<string, unknown>).featureCentralWarehouse !== false;
+        const rec = val as Record<string, unknown>;
+        featureInventory = rec.featureInventory !== false;
+        featureCentralWarehouseOn = rec.featureCentralWarehouse !== false;
+        featureTelegramBackup = rec.featureTelegramBackup !== false;
+        featureAiAdvisor = rec.featureAiAdvisor !== false;
+        featureOutsideOrders = rec.featureOutsideOrders !== false;
       }
     }
     const isCentralStoreManager =
@@ -243,6 +260,7 @@ export class IdentityContextService {
     let dispatcherCanGenerateBill = false;
     let waiterFloorMode: 'SHIFT' | 'ROSTER' = 'SHIFT';
     let businessDayCutoffHour = 0;
+    let stationInventoryEnabled = false;
     if (branchId) {
       const [roomCount, branchSettings, roleAccess] = await Promise.all([
         this.prisma.hotelRoom.count({
@@ -258,6 +276,7 @@ export class IdentityContextService {
             dispatcherCanGenerateBill: true,
             waiterFloorMode: true,
             businessDayCutoffHour: true,
+            stationInventoryEnabled: true,
           },
         }),
         membership?.tenantId &&
@@ -283,6 +302,9 @@ export class IdentityContextService {
         0,
         Math.min(23, branchSettings?.businessDayCutoffHour ?? 0),
       );
+      stationInventoryEnabled = Boolean(
+        branchSettings?.stationInventoryEnabled,
+      );
       if (roleAccess) {
         const granted = permissionsFromRoleAccessGrants(roleCode, roleAccess);
         if (granted.length) {
@@ -291,7 +313,7 @@ export class IdentityContextService {
       }
     }
 
-    return {
+    const baseContext: AuthContextDto = {
       userId: user.id,
       displayName: membership?.employeeDisplayName || user.displayName,
       email: user.email,
@@ -309,6 +331,12 @@ export class IdentityContextService {
       waiterCanGenerateBill,
       dispatcherCanGenerateBill,
       hasMainWarehouse,
+      featureInventory,
+      featureCentralWarehouse: featureCentralWarehouseOn,
+      featureTelegramBackup,
+      featureAiAdvisor,
+      featureOutsideOrders,
+      stationInventoryEnabled,
       staffMembershipId: membership?.id ?? null,
       roleCode,
       stationId: stationAssignment?.stationId ?? null,
@@ -319,6 +347,20 @@ export class IdentityContextService {
       businessDayCutoffHour,
       permissions,
       workspaces,
+    };
+
+    const abilityFactory = this.caslAbilityFactory ?? new CaslAbilityFactory();
+    const abilityRules: AuthAbilityRuleDto[] = abilityFactory
+      .createForUser(baseContext)
+      .rules.map((r) => ({
+        action: r.action,
+        ...(r.subject !== undefined ? { subject: r.subject } : {}),
+        ...(r.inverted ? { inverted: true } : {}),
+      }));
+
+    return {
+      ...baseContext,
+      abilityRules,
     };
   }
 

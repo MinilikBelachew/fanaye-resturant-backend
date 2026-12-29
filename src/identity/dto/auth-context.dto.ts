@@ -1,5 +1,19 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { Expose } from 'class-transformer';
+import { Expose, Type } from 'class-transformer';
+
+export class AuthAbilityRuleDto {
+  @ApiProperty()
+  @Expose()
+  action: string | string[];
+
+  @ApiPropertyOptional()
+  @Expose()
+  subject?: string | string[];
+
+  @ApiPropertyOptional()
+  @Expose()
+  inverted?: boolean;
+}
 
 export class AuthWorkspaceDto {
   @ApiProperty()
@@ -94,6 +108,30 @@ export class AuthContextDto {
 
   @ApiPropertyOptional()
   @Expose()
+  featureInventory?: boolean;
+
+  @ApiPropertyOptional()
+  @Expose()
+  featureCentralWarehouse?: boolean;
+
+  @ApiPropertyOptional()
+  @Expose()
+  featureTelegramBackup?: boolean;
+
+  @ApiPropertyOptional()
+  @Expose()
+  featureAiAdvisor?: boolean;
+
+  @ApiPropertyOptional()
+  @Expose()
+  featureOutsideOrders?: boolean;
+
+  @ApiPropertyOptional()
+  @Expose()
+  stationInventoryEnabled?: boolean;
+
+  @ApiPropertyOptional()
+  @Expose()
   staffMembershipId: string | null;
 
   @ApiProperty()
@@ -133,4 +171,9 @@ export class AuthContextDto {
   @ApiProperty({ type: () => [AuthWorkspaceDto] })
   @Expose()
   workspaces: AuthWorkspaceDto[];
+
+  @ApiPropertyOptional({ type: () => [AuthAbilityRuleDto] })
+  @Expose()
+  @Type(() => AuthAbilityRuleDto)
+  abilityRules?: AuthAbilityRuleDto[];
 }
