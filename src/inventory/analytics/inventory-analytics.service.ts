@@ -9,7 +9,12 @@ import { PrismaService } from '../../database/prisma.service';
 import {
   BranchAnalyticsQueryDto,
   InventoryListQueryDto,
+  StoreSheetQueryDto,
 } from '../dto/inventory.dto';
+import {
+  computeStoreSheetMatrix,
+  resolveStoreSheetWindow,
+} from './store-sheet.util';
 import { InventoryAccessService } from '../access/inventory-access.service';
 import { InventoryLocationsService } from '../locations/inventory-locations.service';
 import { InventorySupplyService } from '../supply/inventory-supply.service';
@@ -1286,6 +1291,191 @@ export class InventoryAnalyticsService {
           }
         : null,
       createdByName: r.createdBy?.employeeDisplayName ?? null,
+    };
+  }
+
+  // ─── Daily Store Sheet Matrix ───────────────────────────────────────────────
+
+  async getStoreSheet(userId: string, query: StoreSheetQueryDto) {
+    const ctx = await this.access.requireInventoryAccess(userId, {
+      requireBranch: false,
+      action: 'read',
+    });
+    const scopedId = await this.locations.resolveScopedLocationId(
+      ctx,
+      query.locationId,
+    );
+
+    let location = scopedId
+      ? await this.prisma.inventoryLocation.findFirst({
+          where: { id: scopedId, tenantId: ctx.tenantId!, status: 'ACTIVE' },
+          select: {
+            id: true,
+            name: true,
+            code: true,
+            type: true,
+            branchId: true,
+            branch: { select: { id: true, name: true, timezone: true } },
+            station: { select: { id: true, name: true } },
+          },
+        })
+      : null;
+
+    if (scopedId && !location) {
+      throw new NotFoundException('Inventory location not found.');
+    }
+
+    if (!location) {
+      if (ctx.branchId) {
+        const fallback = await this.locations.ensureDefaultLocation(
+          ctx.tenantId!,
+          ctx.branchId,
+        );
+        location = await this.prisma.inventoryLocation.findFirst({
+          where: { id: fallback.id },
+          select: {
+            id: true,
+            name: true,
+            code: true,
+            type: true,
+            branchId: true,
+            branch: { select: { id: true, name: true, timezone: true } },
+            station: { select: { id: true, name: true } },
+          },
+        });
+      } else {
+        location = await this.prisma.inventoryLocation.findFirst({
+          where: { tenantId: ctx.tenantId!, status: 'ACTIVE' },
+          orderBy: [{ isDefault: 'desc' }, { type: 'asc' }, { name: 'asc' }],
+          select: {
+            id: true,
+            name: true,
+            code: true,
+            type: true,
+            branchId: true,
+            branch: { select: { id: true, name: true, timezone: true } },
+            station: { select: { id: true, name: true } },
+          },
+        });
+      }
+    }
+
+    const timeZone = location?.branch?.timezone || 'Africa/Addis_Ababa';
+    const { range, fromYmd, toYmd, todayYmd, fromStart, toEnd, days } =
+      resolveStoreSheetWindow(query, timeZone);
+
+    const tenant = await this.prisma.tenant.findFirst({
+      where: { id: ctx.tenantId! },
+      select: { displayName: true },
+    });
+
+    if (!location) {
+      return {
+        data: {
+          range,
+          from: fromYmd,
+          to: toYmd,
+          fromIso: fromStart.toISOString(),
+          toIso: toEnd.toISOString(),
+          restaurantName: tenant?.displayName ?? '',
+          location: null,
+          days: days.map((date) => ({ date, isFuture: date > todayYmd })),
+          items: [],
+          summary: {
+            totalItems: 0,
+            activeItems: 0,
+            totalInQty: 0,
+            totalOutQty: 0,
+          },
+        },
+      };
+    }
+
+    const [ingredients, balances, entries] = await Promise.all([
+      this.prisma.inventoryIngredient.findMany({
+        where: { tenantId: ctx.tenantId!, status: 'ACTIVE' },
+        select: {
+          id: true,
+          name: true,
+          unit: true,
+          unitCost: true,
+          parLevel: true,
+          itemKind: true,
+          categoryId: true,
+          category: { select: { id: true, name: true } },
+        },
+        orderBy: { name: 'asc' },
+      }),
+      this.prisma.inventoryStockBalance.findMany({
+        where: { tenantId: ctx.tenantId!, locationId: location.id },
+        select: { ingredientId: true, onHandQty: true },
+      }),
+      this.prisma.inventoryLedgerEntry.findMany({
+        where: {
+          tenantId: ctx.tenantId!,
+          locationId: location.id,
+          createdAt: { gte: fromStart },
+        },
+        select: {
+          ingredientId: true,
+          quantityDelta: true,
+          createdAt: true,
+        },
+      }),
+    ]);
+
+    const matrix = computeStoreSheetMatrix({
+      days,
+      todayYmd,
+      timeZone,
+      ingredients: ingredients.map((ing) => ({
+        id: ing.id,
+        name: ing.name,
+        unit: ing.unit,
+        unitCost: num(ing.unitCost),
+        parLevel: num(ing.parLevel),
+        itemKind: ing.itemKind,
+        categoryId: ing.categoryId,
+        categoryName: ing.category?.name ?? null,
+      })),
+      balances: balances.map((b) => ({
+        ingredientId: b.ingredientId,
+        onHandQty: num(b.onHandQty),
+      })),
+      entriesSinceFrom: entries.map((e) => ({
+        ingredientId: e.ingredientId,
+        quantityDelta: num(e.quantityDelta),
+        createdAt: e.createdAt,
+      })),
+      filters: {
+        q: query.q,
+        categoryId: query.categoryId,
+        itemKind: query.itemKind,
+        onlyActive: query.onlyActive === 'true',
+      },
+    });
+
+    return {
+      data: {
+        range,
+        from: fromYmd,
+        to: toYmd,
+        fromIso: fromStart.toISOString(),
+        toIso: toEnd.toISOString(),
+        restaurantName: tenant?.displayName ?? '',
+        location: {
+          id: location.id,
+          name: location.name,
+          code: location.code,
+          type: location.type,
+          branchId: location.branchId,
+          branchName: location.branch?.name ?? null,
+          stationName: location.station?.name ?? null,
+        },
+        days: matrix.days,
+        items: matrix.items,
+        summary: matrix.summary,
+      },
     };
   }
 }

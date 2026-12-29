@@ -303,6 +303,9 @@ export class FbReportDataDto {
   @ApiProperty({ example: 'ETB' })
   currencyCode: string;
 
+  @ApiProperty({ example: "Mama's Kitchen", required: false })
+  restaurantName?: string;
+
   @ApiProperty({ example: 'Main Branch' })
   branchName: string;
 

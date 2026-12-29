@@ -13,6 +13,7 @@ import { InventoryIngredientsService } from './catalog/inventory-ingredients.ser
 import { InventoryMaterialsService } from './catalog/inventory-materials.service';
 import { InventoryStockService } from './stock/inventory-stock.service';
 import { InventoryAnalyticsService } from './analytics/inventory-analytics.service';
+import { InventoryStoreSheetPdfService } from './analytics/store-sheet-pdf.service';
 import { InventoryCountsService } from './counts/inventory-counts.service';
 import { InventoryReceivingService } from './stock/inventory-receiving.service';
 import { InventoryTransfersService } from './transfers/inventory-transfers.service';
@@ -36,6 +37,7 @@ import { InventoryRecipesService } from './recipes/inventory-recipes.service';
     InventoryMaterialsService,
     InventoryStockService,
     InventoryAnalyticsService,
+    InventoryStoreSheetPdfService,
     InventoryCountsService,
     InventoryReceivingService,
     InventoryTransfersService,

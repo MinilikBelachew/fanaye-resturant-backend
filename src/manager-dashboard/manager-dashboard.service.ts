@@ -1,3 +1,4 @@
+import type { Response } from 'express';
 import { Injectable } from '@nestjs/common';
 import { CaslService } from '../casl/casl.service';
 import { PrismaService } from '../database/prisma.service';
@@ -8,6 +9,11 @@ import {
 } from './dto/manager-dashboard-response.dto';
 import { ManagerDashboardReadsService } from './dashboard/reads/manager-dashboard-reads.service';
 import { ManagerDashboardRevenueService } from './dashboard/revenue/manager-dashboard-revenue.service';
+import { ManagerDashboardExportService } from './dashboard/export/manager-dashboard-export.service';
+import {
+  type DashboardPdfQueryOpts,
+  ManagerDashboardPdfService,
+} from './dashboard/export/manager-dashboard-pdf.service';
 
 export type {
   BranchRevenuePeriod,
@@ -22,6 +28,8 @@ export class ManagerDashboardService {
     private readonly casl: CaslService,
     private readonly reads: ManagerDashboardReadsService,
     private readonly revenue: ManagerDashboardRevenueService,
+    private readonly exporter: ManagerDashboardExportService,
+    private readonly pdfExporter: ManagerDashboardPdfService,
   ) {}
 
   async getDashboard(
@@ -43,5 +51,30 @@ export class ManagerDashboardService {
     periodRaw?: string,
   ): Promise<BranchRevenueResponseDto> {
     return this.revenue.getBranchRevenue(userId, periodRaw);
+  }
+
+  async exportReport(
+    userId: string,
+    opts?: {
+      businessDate?: string;
+      period?: string;
+      fromDate?: string;
+      toDate?: string;
+      scope?: string;
+      branchId?: string;
+      waiterId?: string;
+      source?: string;
+      status?: string;
+    },
+  ) {
+    return this.exporter.exportReport(userId, opts);
+  }
+
+  async streamDashboardPdf(
+    userId: string,
+    opts: DashboardPdfQueryOpts,
+    res: Response,
+  ) {
+    return this.pdfExporter.streamDashboardPdf(userId, opts, res);
   }
 }

@@ -9,8 +9,10 @@ import {
   Post,
   Query,
   Request,
+  Res,
   UseGuards,
 } from '@nestjs/common';
+import type { Response } from 'express';
 import { AuthGuard } from '@nestjs/passport';
 import { ApiBearerAuth, ApiOkResponse, ApiTags } from '@nestjs/swagger';
 import {
@@ -44,6 +46,8 @@ import {
   SendStationRequestDto,
   SendStationTransferDto,
   StartCountDto,
+  StoreSheetPdfQueryDto,
+  StoreSheetQueryDto,
   UpdateCategoryDto,
   UpdateCountLinesDto,
   UpdateCustomUnitDto,
@@ -77,6 +81,20 @@ export class InventoryController {
   @Get('analytics/central')
   getCentralAnalytics(@Request() req, @Query() query: BranchAnalyticsQueryDto) {
     return this.inventory.getCentralAnalytics(String(req.user.id), query);
+  }
+
+  @Get('analytics/store-sheet')
+  getStoreSheet(@Request() req, @Query() query: StoreSheetQueryDto) {
+    return this.inventory.getStoreSheet(String(req.user.id), query);
+  }
+
+  @Get('analytics/store-sheet/pdf')
+  getStoreSheetPdf(
+    @Request() req,
+    @Res() res: Response,
+    @Query() query: StoreSheetPdfQueryDto,
+  ) {
+    return this.inventory.streamStoreSheetPdf(String(req.user.id), query, res);
   }
 
   @Get('units')

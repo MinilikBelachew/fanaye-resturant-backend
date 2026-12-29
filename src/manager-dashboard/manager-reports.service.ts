@@ -1,3 +1,4 @@
+import type { Response } from 'express';
 import { Injectable } from '@nestjs/common';
 import { CaslService } from '../casl/casl.service';
 import { PrismaService } from '../database/prisma.service';
@@ -7,6 +8,10 @@ import { FbReportResponseDto } from './dto/fb-report.dto';
 import { ManagerReportsResponseDto } from './dto/manager-reports-response.dto';
 import { ManagerReportsAccessService } from './access/manager-reports-access.service';
 import { ManagerReportsFbService } from './fb/manager-reports-fb.service';
+import {
+  type FbReportPdfQueryOpts,
+  ManagerReportsFbPdfService,
+} from './fb/manager-reports-fb-pdf.service';
 import { ManagerReportsOverviewService } from './overview/manager-reports-overview.service';
 import { ManagerReportsPaymentsService } from './payments/manager-reports-payments.service';
 
@@ -20,6 +25,7 @@ export class ManagerReportsService {
     private readonly overview: ManagerReportsOverviewService,
     private readonly payments: ManagerReportsPaymentsService,
     private readonly fb: ManagerReportsFbService,
+    private readonly fbPdf: ManagerReportsFbPdfService,
     private readonly access: ManagerReportsAccessService,
   ) {}
 
@@ -63,5 +69,13 @@ export class ManagerReportsService {
     toDate?: string,
   ): Promise<FbReportResponseDto> {
     return this.fb.getFbReport(userId, periodRaw, fromDate, toDate);
+  }
+
+  async streamFbPdf(
+    userId: string,
+    opts: FbReportPdfQueryOpts,
+    res: Response,
+  ): Promise<void> {
+    return this.fbPdf.streamFbPdf(userId, opts, res);
   }
 }

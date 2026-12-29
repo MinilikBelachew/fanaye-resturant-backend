@@ -1,3 +1,4 @@
+import type { Response } from 'express';
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { CaslService } from '../casl/casl.service';
@@ -34,6 +35,8 @@ import {
   SendStationRequestDto,
   SendStationTransferDto,
   StartCountDto,
+  StoreSheetPdfQueryDto,
+  StoreSheetQueryDto,
   UpdateCategoryDto,
   UpdateCountLinesDto,
   UpdateCustomUnitDto,
@@ -58,6 +61,7 @@ import { InventoryVendorsService } from './partners/inventory-vendors.service';
 import { InventoryDriversService } from './partners/inventory-drivers.service';
 import { InventoryStockService } from './stock/inventory-stock.service';
 import { InventoryAnalyticsService } from './analytics/inventory-analytics.service';
+import { InventoryStoreSheetPdfService } from './analytics/store-sheet-pdf.service';
 import { InventoryCountsService } from './counts/inventory-counts.service';
 import { InventoryReceivingService } from './stock/inventory-receiving.service';
 import { InventoryTransfersService } from './transfers/inventory-transfers.service';
@@ -83,6 +87,7 @@ export class InventoryService {
     private readonly materials: InventoryMaterialsService,
     private readonly stock: InventoryStockService,
     private readonly analytics: InventoryAnalyticsService,
+    private readonly storeSheetPdf: InventoryStoreSheetPdfService,
     private readonly counts: InventoryCountsService,
     private readonly receiving: InventoryReceivingService,
     private readonly transfers: InventoryTransfersService,
@@ -330,6 +335,18 @@ export class InventoryService {
 
   async getCentralAnalytics(userId: string, query: BranchAnalyticsQueryDto) {
     return this.analytics.getCentralAnalytics(userId, query);
+  }
+
+  async getStoreSheet(userId: string, query: StoreSheetQueryDto) {
+    return this.analytics.getStoreSheet(userId, query);
+  }
+
+  async streamStoreSheetPdf(
+    userId: string,
+    query: StoreSheetPdfQueryDto,
+    res: Response,
+  ) {
+    return this.storeSheetPdf.streamStoreSheetPdf(userId, query, res);
   }
 
   async getLedgerEntry(userId: string, id: string) {

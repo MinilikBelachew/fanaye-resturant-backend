@@ -119,23 +119,17 @@ export interface UnitConversionLookupDb {
 }
 
 /**
- * Converts qty from fromUnit into baseUnit.
- * Omitted/empty fromUnit means the value is already in baseUnit.
+ * Synchronously converts qty from fromUnit into baseUnit using preloaded pairs.
+ * Returns null when units have no built-in or custom conversion path.
  */
-export async function toBaseQty(
-  db: UnitConversionLookupDb,
-  tenantId: string,
+export function convertQtyUsingPairs(
   qty: number,
   fromUnit: string | null | undefined,
   baseUnit: string,
-  contextLabel?: string,
-): Promise<number> {
+  pairs: UnitConversionPairRow[],
+): number | null {
   if (fromUnit == null || fromUnit === '') return qty;
   if (fromUnit === baseUnit) return qty;
-
-  const pairs = await db.inventoryUnitConversion.findMany({
-    where: { tenantId, status: 'ACTIVE' },
-  });
 
   // BFS across tenant custom pairs AND built-in same-family conversions
   const visited = new Set<string>([baseUnit]);
@@ -186,6 +180,31 @@ export async function toBaseQty(
       }
     }
   }
+
+  return null;
+}
+
+/**
+ * Converts qty from fromUnit into baseUnit.
+ * Omitted/empty fromUnit means the value is already in baseUnit.
+ */
+export async function toBaseQty(
+  db: UnitConversionLookupDb,
+  tenantId: string,
+  qty: number,
+  fromUnit: string | null | undefined,
+  baseUnit: string,
+  contextLabel?: string,
+): Promise<number> {
+  if (fromUnit == null || fromUnit === '') return qty;
+  if (fromUnit === baseUnit) return qty;
+
+  const pairs = await db.inventoryUnitConversion.findMany({
+    where: { tenantId, status: 'ACTIVE' },
+  });
+
+  const converted = convertQtyUsingPairs(qty, fromUnit, baseUnit, pairs);
+  if (converted != null) return converted;
 
   throw new BadRequestException(
     `Cannot convert ${fromUnit} to ${baseUnit}${

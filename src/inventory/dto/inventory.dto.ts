@@ -1375,6 +1375,55 @@ export class BranchAnalyticsQueryDto {
   limit?: number;
 }
 
+export class StoreSheetQueryDto extends BranchAnalyticsQueryDto {
+  @ApiPropertyOptional({ description: 'Search item name, unit, or category' })
+  @IsOptional()
+  @IsString()
+  q?: string;
+
+  @ApiPropertyOptional({ description: 'Category ID filter or NONE' })
+  @IsOptional()
+  @IsString()
+  categoryId?: string;
+
+  @ApiPropertyOptional({ description: 'RAW | PRODUCED | FINISHED | ALL' })
+  @IsOptional()
+  @IsString()
+  itemKind?: string;
+
+  @ApiPropertyOptional({ description: 'true to include only items with stock or movement' })
+  @IsOptional()
+  @IsString()
+  onlyActive?: string;
+}
+
+export class StoreSheetPdfQueryDto extends StoreSheetQueryDto {
+  @ApiPropertyOptional({ description: 'ETHIOPIAN | GREGORIAN' })
+  @IsOptional()
+  @IsString()
+  calendar?: string;
+
+  @ApiPropertyOptional({ description: 'filled | blank' })
+  @IsOptional()
+  @IsString()
+  fillMode?: string;
+
+  @ApiPropertyOptional({ description: 'am | en' })
+  @IsOptional()
+  @IsString()
+  headerScript?: string;
+
+  @ApiPropertyOptional({ description: 'Days per landscape page (1-6)' })
+  @IsOptional()
+  @IsString()
+  daysPerPage?: string;
+
+  @ApiPropertyOptional({ description: 'en | am' })
+  @IsOptional()
+  @IsString()
+  locale?: string;
+}
+
 // ─────────────────────────────────────────────────────────────
 // MATERIAL DTOs (returnable items issued for outside orders)
 // ─────────────────────────────────────────────────────────────

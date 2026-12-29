@@ -1,5 +1,6 @@
-import { Controller, Get, Query, Request, UseGuards } from '@nestjs/common';
+import { Controller, Get, Query, Request, Res, UseGuards } from '@nestjs/common';
 import { AuthGuard } from '@nestjs/passport';
+import type { Response } from 'express';
 import {
   ApiBearerAuth,
   ApiOkResponse,
@@ -70,6 +71,51 @@ export class ManagerReportsController {
       period,
       fromDate,
       toDate,
+    );
+  }
+
+  @Get('fb/pdf')
+  @ApiQuery({
+    name: 'period',
+    required: false,
+    enum: ['day', 'week', 'month'],
+  })
+  @ApiQuery({ name: 'from', required: false, type: String })
+  @ApiQuery({ name: 'to', required: false, type: String })
+  @ApiQuery({ name: 'category', required: false, type: String })
+  @ApiQuery({ name: 'dateFilter', required: false, type: String })
+  @ApiQuery({ name: 'sections', required: false, type: String })
+  @ApiQuery({
+    name: 'calendar',
+    required: false,
+    enum: ['ETHIOPIAN', 'GREGORIAN'],
+  })
+  @ApiQuery({ name: 'locale', required: false, enum: ['en', 'am'] })
+  getFbReportPdf(
+    @Request() request,
+    @Res() res: Response,
+    @Query('period') period?: string,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+    @Query('category') category?: string,
+    @Query('dateFilter') dateFilter?: string,
+    @Query('sections') sections?: string,
+    @Query('calendar') calendar?: string,
+    @Query('locale') locale?: string,
+  ): Promise<void> {
+    return this.reports.streamFbPdf(
+      String(request.user.id),
+      {
+        period,
+        from,
+        to,
+        category,
+        dateFilter,
+        sections,
+        calendar,
+        locale,
+      },
+      res,
     );
   }
 

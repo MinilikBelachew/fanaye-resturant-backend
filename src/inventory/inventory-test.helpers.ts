@@ -1,5 +1,6 @@
 import { InventoryAccessService } from './access/inventory-access.service';
 import { InventoryAnalyticsService } from './analytics/inventory-analytics.service';
+import { InventoryStoreSheetPdfService } from './analytics/store-sheet-pdf.service';
 import { InventoryCategoriesService } from './catalog/inventory-categories.service';
 import { InventoryIngredientsService } from './catalog/inventory-ingredients.service';
 import { InventoryMaterialsService } from './catalog/inventory-materials.service';
@@ -54,6 +55,12 @@ export function createInventoryServiceForTests(
     transfers,
     opsNotify as never,
   );
+  const analytics = new InventoryAnalyticsService(
+    prisma as never,
+    access,
+    locations,
+    supply,
+  );
   return new InventoryService(
     prisma as never,
     identity as never,
@@ -73,12 +80,8 @@ export function createInventoryServiceForTests(
       opsNotify as never,
     ),
     stock,
-    new InventoryAnalyticsService(
-      prisma as never,
-      access,
-      locations,
-      supply,
-    ),
+    analytics,
+    new InventoryStoreSheetPdfService(analytics),
     new InventoryCountsService(
       prisma as never,
       access,

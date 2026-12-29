@@ -1,5 +1,9 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service';
+import {
+  convertQtyUsingPairs,
+  type UnitConversionPairRow,
+} from '../../inventory/units';
 import { FbReportResponseDto } from '../dto/fb-report.dto';
 import { ManagerReportsAccessService } from '../access/manager-reports-access.service';
 import {
@@ -7,6 +11,29 @@ import {
   rangeFor,
   ymd,
 } from '../shared/manager-reports-shared';
+
+function computeApBaseQtyPerServing(
+  line: {
+    quantityPerServing: unknown;
+    unit?: string | null;
+    ingredient?: {
+      unit: string;
+      standardYieldPercent?: unknown;
+    } | null;
+  },
+  unitPairs: UnitConversionPairRow[],
+): number {
+  const rawQty = Number(line.quantityPerServing) || 0;
+  const ing = line.ingredient;
+  if (!ing || rawQty <= 0) return rawQty;
+  const typedUnit = line.unit ?? ing.unit;
+  const epBase =
+    convertQtyUsingPairs(rawQty, typedUnit, ing.unit, unitPairs) ?? rawQty;
+  const yieldPct =
+    ing.standardYieldPercent != null ? Number(ing.standardYieldPercent) : 100;
+  const yieldFrac = yieldPct > 0 && yieldPct <= 100 ? yieldPct / 100 : 1;
+  return epBase / yieldFrac;
+}
 
 @Injectable()
 export class ManagerReportsFbService {
@@ -28,10 +55,20 @@ export class ManagerReportsFbService {
     const toTs = new Date(to);
     toTs.setUTCHours(23, 59, 59, 999);
 
-    const branch = await this.prisma.branch.findUnique({
-      where: { id: context.branchId! },
-      select: { name: true },
-    });
+    const [branch, tenant, unitPairs] = await Promise.all([
+      this.prisma.branch.findUnique({
+        where: { id: context.branchId! },
+        select: { name: true },
+      }),
+      this.prisma.tenant.findUnique({
+        where: { id: context.tenantId! },
+        select: { displayName: true, currencyCode: true },
+      }),
+      this.prisma.inventoryUnitConversion.findMany({
+        where: { tenantId: context.tenantId!, status: 'ACTIVE' },
+        select: { fromUnit: true, toUnit: true, factor: true },
+      }),
+    ]);
 
     const orderItems = await this.prisma.orderItem.findMany({
       where: {
@@ -52,7 +89,13 @@ export class ManagerReportsFbService {
             recipeLines: {
               include: {
                 ingredient: {
-                  select: { id: true, name: true, unit: true, unitCost: true },
+                  select: {
+                    id: true,
+                    name: true,
+                    unit: true,
+                    unitCost: true,
+                    standardYieldPercent: true,
+                  },
                 },
               },
             },
@@ -347,7 +390,8 @@ export class ManagerReportsFbService {
       let plateCost = 0;
       if (item.menuItem?.recipeLines && item.menuItem.recipeLines.length > 0) {
         for (const line of item.menuItem.recipeLines) {
-          const ingQty = Number(line.quantityPerServing) * qty;
+          const apBasePerServing = computeApBaseQtyPerServing(line, unitPairs);
+          const ingQty = apBasePerServing * qty;
           const unitCost = Number(line.ingredient?.unitCost ?? 0);
           const lineCost = ingQty * unitCost;
           plateCost += lineCost;
@@ -527,7 +571,7 @@ export class ManagerReportsFbService {
             prevSoldItem.ingredientsMap.set(line.ingredient.id, {
               name: line.ingredient.name,
               unit: line.ingredient.unit,
-              qtyPerServing: Number(line.quantityPerServing),
+              qtyPerServing: computeApBaseQtyPerServing(line, unitPairs),
               unitCost: Number(line.ingredient.unitCost ?? 0),
             });
           }
@@ -731,7 +775,8 @@ export class ManagerReportsFbService {
         period,
         from: ymd(from),
         to: ymd(to),
-        currencyCode: 'ETB',
+        currencyCode: tenant?.currencyCode ?? 'ETB',
+        restaurantName: tenant?.displayName ?? branch?.name ?? 'Restaurant',
         branchName: branch?.name ?? 'Main Branch',
         totalRevenue: totalRevenue.toFixed(2),
         totalCost: totalCost.toFixed(2),
