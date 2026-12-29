@@ -87,6 +87,11 @@ export class CreateLeaveTypeDto {
   @IsBoolean()
   tracksBalance?: boolean;
 
+  @ApiPropertyOptional({ default: true })
+  @IsOptional()
+  @IsBoolean()
+  isPaid?: boolean;
+
   @ApiPropertyOptional({ default: 0 })
   @IsOptional()
   @Type(() => Number)
@@ -113,6 +118,11 @@ export class UpdateLeaveTypeDto {
   @IsOptional()
   @IsBoolean()
   tracksBalance?: boolean;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  isPaid?: boolean;
 
   @ApiPropertyOptional()
   @IsOptional()

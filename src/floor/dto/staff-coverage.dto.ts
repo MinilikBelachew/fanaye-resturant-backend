@@ -25,7 +25,7 @@ const EMPLOYMENT_TYPES = [
   'CONTRACT',
   'CASUAL',
 ] as const;
-const PAY_TYPES = ['SALARY', 'HOURLY'] as const;
+const PAY_TYPES = ['SALARY', 'HOURLY', 'DAILY'] as const;
 
 const WORKING_DAY_CODES = [
   'Mon',
@@ -460,6 +460,29 @@ export class UpdateAdminStaffDto {
   @IsNumber()
   @Min(0)
   annualLeaveBalanceDays?: number;
+
+  @ApiPropertyOptional({ example: 'Commercial Bank of Ethiopia' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  bankName?: string;
+
+  @ApiPropertyOptional({ example: '1000123456789' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(60)
+  bankAccountNumber?: string;
+
+  @ApiPropertyOptional({ example: '0012345678' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  tinNumber?: string;
+
+  @ApiPropertyOptional({ default: false })
+  @IsOptional()
+  @IsBoolean()
+  pensionExempt?: boolean;
 
   @ApiPropertyOptional({ example: '3-12345 AA' })
   @IsOptional()

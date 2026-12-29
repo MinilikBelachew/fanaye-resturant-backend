@@ -273,6 +273,7 @@ export class SiteService {
     calendarPreference?: string,
     profile?: ProfileJson,
     settings?: {
+      payrollMode?: string;
       autoApproveSupplyRequests?: boolean;
       requireDriverForDispatch?: boolean;
     } | null,
@@ -310,6 +311,7 @@ export class SiteService {
       publicPath: `/r/${site.slug}`,
       publicUrl: this.buildPublicUrl(site.slug),
       calendarPreference: calendarPreference ?? 'ETHIOPIAN',
+      payrollMode: settings?.payrollMode ?? 'SIMPLE_NET',
       autoApproveSupplyRequests: settings?.autoApproveSupplyRequests ?? false,
       requireDriverForDispatch: settings?.requireDriverForDispatch ?? false,
       featureInventory: profile?.featureInventory !== false,
@@ -475,17 +477,26 @@ export class SiteService {
       activeCalendarPref =
         dto.calendarPreference === 'GREGORIAN' ? 'GREGORIAN' : 'ETHIOPIAN';
     }
+    let activePayrollMode = existingSettings?.payrollMode ?? 'SIMPLE_NET';
+    if (dto.payrollMode) {
+      activePayrollMode =
+        dto.payrollMode === 'ETHIOPIAN_TAX' ? 'ETHIOPIAN_TAX' : 'SIMPLE_NET';
+    }
 
     const updatedSettings = await this.prisma.tenantSettings.upsert({
       where: { tenantId: context.tenantId! },
       create: {
         tenantId: context.tenantId!,
         calendarPreference: activeCalendarPref,
+        payrollMode: activePayrollMode,
         autoApproveSupplyRequests: dto.autoApproveSupplyRequests ?? false,
         requireDriverForDispatch: dto.requireDriverForDispatch ?? false,
       },
       update: {
         calendarPreference: activeCalendarPref,
+        ...(dto.payrollMode !== undefined
+          ? { payrollMode: activePayrollMode }
+          : {}),
         ...(dto.autoApproveSupplyRequests !== undefined
           ? { autoApproveSupplyRequests: dto.autoApproveSupplyRequests }
           : {}),

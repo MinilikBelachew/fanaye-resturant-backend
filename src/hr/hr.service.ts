@@ -81,6 +81,7 @@ export class HrService {
           tenantId,
           name: 'Annual',
           tracksBalance: true,
+          isPaid: true,
           defaultDays: 0,
           isDefault: true,
           isActive: true,
@@ -123,6 +124,7 @@ export class HrService {
     id: string;
     name: string;
     tracksBalance: boolean;
+    isPaid: boolean;
     defaultDays: Prisma.Decimal | number;
     isDefault: boolean;
     isActive: boolean;
@@ -132,6 +134,7 @@ export class HrService {
       id: row.id,
       name: row.name,
       tracksBalance: row.tracksBalance,
+      isPaid: row.isPaid,
       defaultDays: Number(row.defaultDays),
       isDefault: row.isDefault,
       isActive: row.isActive,
@@ -170,6 +173,7 @@ export class HrService {
           name,
           defaultDays,
           tracksBalance: dto.tracksBalance ?? defaultDays > 0,
+          isPaid: dto.isPaid ?? true,
           isDefault: false,
           isActive: true,
           sortOrder: dto.sortOrder ?? 100,
@@ -213,6 +217,7 @@ export class HrService {
           ...(dto.tracksBalance !== undefined
             ? { tracksBalance: dto.tracksBalance }
             : {}),
+          ...(dto.isPaid !== undefined ? { isPaid: dto.isPaid } : {}),
           ...(dto.isActive !== undefined ? { isActive: dto.isActive } : {}),
           ...(dto.sortOrder !== undefined ? { sortOrder: dto.sortOrder } : {}),
         },

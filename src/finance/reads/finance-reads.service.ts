@@ -126,7 +126,9 @@ export class FinanceReadsService {
           .reduce(
             (sum, r) =>
               sum +
-              (Number(r._sum.totalGross ?? 0) - Number(r._sum.totalTips ?? 0)),
+              (Number(r._sum.totalGross ?? 0) -
+                Number(r._sum.totalTips ?? 0) +
+                Number(r._sum.totalEmployerPension ?? 0)),
             0,
           );
         const revenueTotal = billed + otherIncome;
@@ -169,7 +171,7 @@ export class FinanceReadsService {
         const ledgerTo = localDayRange(ymd(to), ADDIS_OFFSET).end;
         const term = query.q?.trim() || '';
         const branches = Prisma.sql`ANY(${branchIds}::uuid[])`;
-        const dates = Prisma.sql`BETWEEN ${from}::date AND ${to}::date`;
+        const dates = Prisma.sql`BETWEEN ${ymd(from)}::date AND ${ymd(to)}::date`;
         const types = [
           COGS_ENTRY_TYPE,
           ...WASTE_ENTRY_TYPES,
@@ -197,7 +199,7 @@ export class FinanceReadsService {
             AND business_date ${dates} AND status='POSTED'
             AND (strpos(lower(label),lower(${term}))>0 OR strpos(lower(counterparty),lower(${term}))>0)
           UNION ALL
-          SELECT 'payroll:'||l.id,'PAYROLL',r.period_end::timestamp AT TIME ZONE 'UTC','EXPENSE',l.gross,NULL
+          SELECT 'payroll:'||l.id,'PAYROLL',r.period_end::timestamp AT TIME ZONE 'UTC','EXPENSE',greatest(0, l.gross - l.tip_amount + l.employer_pension),NULL
           FROM payroll_lines l JOIN payroll_runs r ON r.id=l.run_id AND r.tenant_id=l.tenant_id
           WHERE l.tenant_id=${tenantId}::uuid AND r.status IN (${Prisma.join(COUNTED_PAYROLL_STATUSES)})
             AND r.period_end ${dates} AND (r.branch_id=${branches} OR (${includeTenantWidePayroll} AND r.branch_id IS NULL))
@@ -961,7 +963,9 @@ export class FinanceReadsService {
     let payrollRunsCount = 0;
     for (const run of data.payrollRuns) {
       const amount =
-        Number(run._sum.totalGross ?? 0) - Number(run._sum.totalTips ?? 0);
+        Number(run._sum.totalGross ?? 0) -
+        Number(run._sum.totalTips ?? 0) +
+        Number(run._sum.totalEmployerPension ?? 0);
       payroll += amount;
       payrollRunsCount += run._count;
       const key = ymd(run.periodEnd);
@@ -1215,8 +1219,12 @@ export class FinanceReadsService {
           id: true,
           staffName: true,
           gross: true,
+          tipAmount: true,
+          employerPension: true,
+          paidAt: true,
           run: {
             select: {
+              status: true,
               periodEnd: true,
               label: true,
               branchId: true,
@@ -1228,6 +1236,12 @@ export class FinanceReadsService {
       for (const line of lines) {
         const runBranchId = line.run.branchId;
         const resolvedBranchId = runBranchId ?? scope.branchId ?? branchIds[0];
+        const employerAmount = Math.max(
+          0,
+          Number(line.gross) -
+            Number(line.tipAmount) +
+            Number(line.employerPension ?? 0),
+        );
         rows.push(
           this.makeRow({
             id: `payroll:${line.id}`,
@@ -1241,12 +1255,12 @@ export class FinanceReadsService {
             branchName: runBranchId
               ? (branchName.get(runBranchId) ?? 'Branch')
               : 'All branches',
-            amount: Number(line.gross),
+            amount: employerAmount,
             currencyCode: line.run.currencyCode,
             recordedBy: null,
             counterparty: line.staffName,
             reference: line.run.label,
-            status: 'PAID',
+            status: line.paidAt ? 'PAID' : line.run.status,
             receiptFileId: null,
             editable: false,
             sortTs: line.run.periodEnd.getTime(),

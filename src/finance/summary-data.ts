@@ -51,7 +51,7 @@ export async function loadSummaryData(
  const payrollRuns=await db.payrollRun.groupBy({
    by:['branchId','periodEnd'],where:{tenantId,status:{in:payrollStatuses},periodEnd:{gte:from,lte:to},
      ...(includeTenantWidePayroll?{OR:[{branchId:branches},{branchId:null}]}:{branchId:branches})},
-   _count:true,_sum:{totalGross:true,totalTips:true}
+   _count:true,_sum:{totalGross:true,totalTips:true,totalEmployerPension:true}
  });
  const manualEntries=await db.$queryRaw<ManualGroup[]>(Prisma.sql`
    SELECT e.branch_id AS "branchId",to_char(e.business_date,'YYYY-MM-DD') AS day,e.direction,

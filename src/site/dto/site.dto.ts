@@ -1,6 +1,7 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform, Type } from 'class-transformer';
 import {
+  IsIn,
   IsObject,
   IsOptional,
   IsString,
@@ -251,6 +252,14 @@ export class UpdateSiteDto {
   @IsString()
   calendarPreference?: string;
 
+  @ApiPropertyOptional({
+    example: 'SIMPLE_NET',
+    enum: ['SIMPLE_NET', 'ETHIOPIAN_TAX'],
+  })
+  @IsOptional()
+  @IsIn(['SIMPLE_NET', 'ETHIOPIAN_TAX'])
+  payrollMode?: string;
+
   @ApiPropertyOptional({ example: false })
   @IsOptional()
   autoApproveSupplyRequests?: boolean;
@@ -335,6 +344,12 @@ export class SiteResponseDto {
     enum: ['ETHIOPIAN', 'GREGORIAN'],
   })
   calendarPreference?: string;
+
+  @ApiPropertyOptional({
+    example: 'SIMPLE_NET',
+    enum: ['SIMPLE_NET', 'ETHIOPIAN_TAX'],
+  })
+  payrollMode?: string;
 
   @ApiPropertyOptional({ example: false })
   autoApproveSupplyRequests?: boolean;

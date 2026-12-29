@@ -274,6 +274,10 @@ export function hrFieldsFromMember(member: Record<string, unknown>) {
       (member.emergencyContactPhone as string | null) ?? null,
     hrNotes: (member.hrNotes as string | null) ?? null,
     annualLeaveBalanceDays: num(member.annualLeaveBalanceDays) ?? 0,
+    bankName: (member.bankName as string | null) ?? null,
+    bankAccountNumber: (member.bankAccountNumber as string | null) ?? null,
+    tinNumber: (member.tinNumber as string | null) ?? null,
+    pensionExempt: Boolean(member.pensionExempt),
   };
 }
 
@@ -313,6 +317,18 @@ export function buildHrPatch(dto: UpdateAdminStaffDto) {
   }
   if (dto.annualLeaveBalanceDays !== undefined) {
     data.annualLeaveBalanceDays = dto.annualLeaveBalanceDays;
+  }
+  if (dto.bankName !== undefined) {
+    data.bankName = dto.bankName.trim() || null;
+  }
+  if (dto.bankAccountNumber !== undefined) {
+    data.bankAccountNumber = dto.bankAccountNumber.trim() || null;
+  }
+  if (dto.tinNumber !== undefined) {
+    data.tinNumber = dto.tinNumber.trim() || null;
+  }
+  if (dto.pensionExempt !== undefined) {
+    data.pensionExempt = dto.pensionExempt;
   }
   return data;
 }

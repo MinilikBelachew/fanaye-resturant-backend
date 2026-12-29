@@ -172,6 +172,18 @@ export class AdminStaffMemberDto {
   annualLeaveBalanceDays?: number | null;
 
   @ApiPropertyOptional()
+  bankName?: string | null;
+
+  @ApiPropertyOptional()
+  bankAccountNumber?: string | null;
+
+  @ApiPropertyOptional()
+  tinNumber?: string | null;
+
+  @ApiPropertyOptional()
+  pensionExempt?: boolean;
+
+  @ApiPropertyOptional()
   photoId?: string | null;
 
   @ApiPropertyOptional()

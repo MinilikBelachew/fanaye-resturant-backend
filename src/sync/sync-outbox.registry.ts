@@ -133,6 +133,13 @@ export const SYNC_TABLE_REGISTRY: SyncTableConfig[] = [
     allowPushToCloud: true,
     allowPullToDesktop: true,
   },
+  {
+    table: 'staff_advances',
+    pkColumns: ['id'],
+    hasTenantId: true,
+    allowPushToCloud: true,
+    allowPullToDesktop: true,
+  },
 
   // 3. Kitchen stations
   {

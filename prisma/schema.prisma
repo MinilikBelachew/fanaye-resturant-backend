@@ -177,6 +177,7 @@ model Tenant {
   staffDayShifts             StaffDayShift[]
   payrollRuns                PayrollRun[]
   payrollLines               PayrollLine[]
+  staffAdvances              StaffAdvance[]
   leaveTypes                 LeaveType[]
   leaveBalances              StaffLeaveBalance[]
   leaveRequests              StaffLeaveRequest[]
@@ -301,6 +302,13 @@ model TenantSite {
 model TenantSettings {
   tenantId                         String   @id @map("tenant_id") @db.Uuid
   calendarPreference               String   @default("ETHIOPIAN") @map("calendar_preference") @db.VarChar(24)
+  /// SIMPLE_NET | ETHIOPIAN_TAX
+  payrollMode                      String   @default("SIMPLE_NET") @map("payroll_mode") @db.VarChar(24)
+  transportTaxExemptCap            Decimal  @default(600) @map("transport_tax_exempt_cap") @db.Decimal(10, 2)
+  payrollAutoDraftEnabled          Boolean  @default(false) @map("payroll_auto_draft_enabled")
+  payrollAutoDraftLeadDays         Int      @default(2) @map("payroll_auto_draft_lead_days")
+  /// PER_BRANCH | COMPANY_WIDE
+  payrollAutoDraftScope            String   @default("PER_BRANCH") @map("payroll_auto_draft_scope") @db.VarChar(24)
   defaultShiftGraceMinutes         Int      @default(15) @map("default_shift_grace_minutes")
   waiterMayClosePaidTable          Boolean  @default(true) @map("waiter_may_close_paid_table")
   cashierMayCollectCustomerPayment Boolean  @default(false) @map("cashier_may_collect_customer_payment")
@@ -441,6 +449,7 @@ model Branch {
   inventoryLedgerEntries    InventoryLedgerEntry[]
   inventoryCountSessions    InventoryCountSession[]
   payrollRuns               PayrollRun[]
+  staffAdvances             StaffAdvance[]
   customerFeedback          CustomerFeedback[]
   outsideOrders             OutsideOrder[]
   inventoryMaterialBalances InventoryMaterialBalance[]
@@ -490,6 +499,10 @@ model BranchSettings {
   waiterFloorMode                          String   @default("SHIFT") @map("waiter_floor_mode") @db.VarChar(16)
   /// Local hour (0–23) when the business day rolls. 0 = calendar midnight; 6 = Ethiopian-style late night.
   businessDayCutoffHour                    Int      @default(0) @map("business_day_cutoff_hour")
+  /// ETHIOPIAN | GREGORIAN. Null = inherit TenantSettings.calendarPreference.
+  calendarPreferenceOverride               String?  @map("calendar_preference_override") @db.VarChar(24)
+  /// SIMPLE_NET | ETHIOPIAN_TAX. Null = inherit TenantSettings.payrollMode.
+  payrollModeOverride                      String?  @map("payroll_mode_override") @db.VarChar(24)
   settingsVersion                          Int      @default(1) @map("settings_version")
   updatedByMembershipId                    String?  @map("updated_by_membership_id") @db.Uuid
   updatedAt                                DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
@@ -557,7 +570,7 @@ model TenantStaffMembership {
   jobTitle               String?   @map("job_title") @db.VarChar(120)
   /// FULL_TIME | PART_TIME | CONTRACT | CASUAL
   employmentType         String?   @map("employment_type") @db.VarChar(24)
-  /// SALARY | HOURLY
+  /// SALARY | HOURLY | DAILY
   payType                String?   @map("pay_type") @db.VarChar(16)
   basePay                Decimal?  @map("base_pay") @db.Decimal(14, 2)
   hireDate               DateTime? @map("hire_date") @db.Date
@@ -566,6 +579,10 @@ model TenantStaffMembership {
   emergencyContactPhone  String?   @map("emergency_contact_phone") @db.VarChar(32)
   hrNotes                String?   @map("hr_notes") @db.VarChar(1000)
   annualLeaveBalanceDays Decimal   @default(0) @map("annual_leave_balance_days") @db.Decimal(6, 2)
+  bankName               String?   @map("bank_name") @db.VarChar(80)
+  bankAccountNumber      String?   @map("bank_account_number") @db.VarChar(60)
+  tinNumber              String?   @map("tin_number") @db.VarChar(40)
+  pensionExempt          Boolean   @default(false) @map("pension_exempt")
   createdAt              DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt              DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
@@ -649,6 +666,8 @@ model TenantStaffMembership {
   payrollLines               PayrollLine[]
   approvedPayrollRuns        PayrollRun[]                   @relation("PayrollRunApprovedBy")
   paidPayrollRuns            PayrollRun[]                   @relation("PayrollRunPaidBy")
+  staffAdvances              StaffAdvance[]                 @relation("StaffAdvanceMember")
+  recordedStaffAdvances      StaffAdvance[]                 @relation("StaffAdvanceRecordedBy")
   resolvedCustomerFeedback   CustomerFeedback[]             @relation("CustomerFeedbackResolvedBy")
   createdOutsideOrders       OutsideOrder[]                 @relation("OutsideOrderCreatedBy")
   closedOutsideOrders        OutsideOrder[]                 @relation("OutsideOrderClosedBy")
@@ -696,9 +715,17 @@ model PayrollRun {
   periodEnd              DateTime  @map("period_end") @db.Date
   label                  String?   @db.VarChar(120)
   currencyCode           String    @default("ETB") @map("currency_code") @db.Char(3)
+  /// ETHIOPIAN | GREGORIAN snapshot at run creation
+  calendarMode           String?   @map("calendar_mode") @db.VarChar(24)
+  /// SIMPLE_NET | ETHIOPIAN_TAX snapshot at run creation
+  payrollMode            String?   @map("payroll_mode") @db.VarChar(24)
   totalGross             Decimal   @default(0) @map("total_gross") @db.Decimal(14, 2)
+  totalAllowances        Decimal   @default(0) @map("total_allowances") @db.Decimal(14, 2)
   totalOt                Decimal   @default(0) @map("total_ot") @db.Decimal(14, 2)
   totalTips              Decimal   @default(0) @map("total_tips") @db.Decimal(14, 2)
+  totalIncomeTax         Decimal   @default(0) @map("total_income_tax") @db.Decimal(14, 2)
+  totalEmployeePension   Decimal   @default(0) @map("total_employee_pension") @db.Decimal(14, 2)
+  totalEmployerPension   Decimal   @default(0) @map("total_employer_pension") @db.Decimal(14, 2)
   totalDeductions        Decimal   @default(0) @map("total_deductions") @db.Decimal(14, 2)
   totalNet               Decimal   @default(0) @map("total_net") @db.Decimal(14, 2)
   approvedAt             DateTime? @map("approved_at") @db.Timestamptz(6)
@@ -727,15 +754,40 @@ model PayrollLine {
   /// Snapshot display
   staffName         String    @map("staff_name") @db.VarChar(160)
   roleCode          String?   @map("role_code") @db.VarChar(40)
-  /// SALARY | HOURLY (snapshot)
+  /// SALARY | HOURLY | DAILY (snapshot)
   payType           String?   @map("pay_type") @db.VarChar(16)
   basePay           Decimal?  @map("base_pay") @db.Decimal(14, 2)
+  bankName          String?   @map("bank_name") @db.VarChar(80)
+  bankAccountNumber String?   @map("bank_account_number") @db.VarChar(60)
+  tinNumber         String?   @map("tin_number") @db.VarChar(40)
+  pensionExempt     Boolean   @default(false) @map("pension_exempt")
   regularHours      Decimal?  @map("regular_hours") @db.Decimal(8, 2)
+  scheduledDays     Int       @default(0) @map("scheduled_days")
+  payableDays       Int       @default(0) @map("payable_days")
+  workedDays        Int       @default(0) @map("worked_days")
+  paidLeaveDays     Decimal   @default(0) @map("paid_leave_days") @db.Decimal(6, 2)
+  unpaidLeaveDays   Decimal   @default(0) @map("unpaid_leave_days") @db.Decimal(6, 2)
+  absentDays        Int       @default(0) @map("absent_days")
+  /// PENDING | APPLIED | EXCUSED | NONE
+  absenceStatus     String    @default("NONE") @map("absence_status") @db.VarChar(16)
+  absenceDeduction  Decimal   @default(0) @map("absence_deduction") @db.Decimal(14, 2)
+  advanceDeduction  Decimal   @default(0) @map("advance_deduction") @db.Decimal(14, 2)
+  shortageDeduction Decimal   @default(0) @map("shortage_deduction") @db.Decimal(14, 2)
+  otherDeductions   Decimal   @default(0) @map("other_deductions") @db.Decimal(14, 2)
+  proratedNote       String?   @map("prorated_note") @db.VarChar(200)
+  transportAllowance Decimal   @default(0) @map("transport_allowance") @db.Decimal(14, 2)
+  mealAllowance      Decimal   @default(0) @map("meal_allowance") @db.Decimal(14, 2)
+  housingAllowance   Decimal   @default(0) @map("housing_allowance") @db.Decimal(14, 2)
+  bonusAmount        Decimal   @default(0) @map("bonus_amount") @db.Decimal(14, 2)
   otHours           Decimal   @default(0) @map("ot_hours") @db.Decimal(8, 2)
   otRate            Decimal?  @map("ot_rate") @db.Decimal(14, 2)
   otAmount          Decimal   @default(0) @map("ot_amount") @db.Decimal(14, 2)
   tipAmount         Decimal   @default(0) @map("tip_amount") @db.Decimal(14, 2)
   baseGross         Decimal   @default(0) @map("base_gross") @db.Decimal(14, 2)
+  taxableIncome     Decimal   @default(0) @map("taxable_income") @db.Decimal(14, 2)
+  incomeTax         Decimal   @default(0) @map("income_tax") @db.Decimal(14, 2)
+  employeePension   Decimal   @default(0) @map("employee_pension") @db.Decimal(14, 2)
+  employerPension   Decimal   @default(0) @map("employer_pension") @db.Decimal(14, 2)
   deductions        Decimal   @default(0) @db.Decimal(14, 2)
   gross             Decimal   @default(0) @db.Decimal(14, 2)
   net               Decimal   @default(0) @db.Decimal(14, 2)
@@ -746,13 +798,45 @@ model PayrollLine {
   createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt         DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  tenant     Tenant                @relation(fields: [tenantId], references: [id], onDelete: Restrict)
-  run        PayrollRun            @relation(fields: [runId], references: [id], onDelete: Cascade)
-  membership TenantStaffMembership @relation(fields: [staffMembershipId], references: [id], onDelete: Restrict)
+  tenant                   Tenant                  @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  run                      PayrollRun              @relation(fields: [runId], references: [id], onDelete: Cascade)
+  membership               TenantStaffMembership   @relation(fields: [staffMembershipId], references: [id], onDelete: Restrict)
+  settledAdvances          StaffAdvance[]
+  cashierShortagesSettled  CashierReconciliation[] @relation("CashierShortagePayrollLine")
+  waiterShortagesSettled   DailyCloseWaiterLine[]  @relation("WaiterShortagePayrollLine")
 
   @@unique([runId, staffMembershipId], map: "uq_payroll_lines__run_member")
   @@index([tenantId, staffMembershipId], map: "ix_payroll_lines__tenant_member")
   @@map("payroll_lines")
+}
+
+/// Mid-month cash/bank salary advances (boni) later deducted on payroll.
+model StaffAdvance {
+  id                     String    @id @default(uuid()) @db.Uuid
+  tenantId               String    @map("tenant_id") @db.Uuid
+  branchId               String?   @map("branch_id") @db.Uuid
+  staffMembershipId      String    @map("staff_membership_id") @db.Uuid
+  amount                 Decimal   @db.Decimal(14, 2)
+  /// CASH | BANK
+  payMethod              String    @default("CASH") @map("pay_method") @db.VarChar(16)
+  givenDate              DateTime  @map("given_date") @db.Date
+  notes                  String?   @db.VarChar(300)
+  /// OPEN | APPLIED | SETTLED | CANCELLED
+  status                 String    @default("OPEN") @db.VarChar(20)
+  payrollLineId          String?   @map("payroll_line_id") @db.Uuid
+  recordedByMembershipId String?   @map("recorded_by_membership_id") @db.Uuid
+  createdAt              DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt              DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant      Tenant                 @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  branch      Branch?                @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  membership  TenantStaffMembership  @relation("StaffAdvanceMember", fields: [staffMembershipId], references: [id], onDelete: Restrict)
+  recordedBy  TenantStaffMembership? @relation("StaffAdvanceRecordedBy", fields: [recordedByMembershipId], references: [id], onDelete: SetNull)
+  payrollLine PayrollLine?           @relation(fields: [payrollLineId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, staffMembershipId, status], map: "ix_staff_advances__tenant_member_status")
+  @@index([payrollLineId], map: "ix_staff_advances__payroll_line")
+  @@map("staff_advances")
 }
 
 /// Restaurant-defined leave categories (default: Annual). Managers can add more.
@@ -761,6 +845,7 @@ model LeaveType {
   tenantId      String   @map("tenant_id") @db.Uuid
   name          String   @db.VarChar(80)
   tracksBalance Boolean  @default(true) @map("tracks_balance")
+  isPaid        Boolean  @default(true) @map("is_paid")
   /// Global entitlement days for every staff member (e.g. Sick = 4).
   defaultDays   Decimal  @default(0) @map("default_days") @db.Decimal(8, 2)
   /// Seeded Annual type for the tenant
@@ -2271,13 +2356,17 @@ model CashierReconciliation {
   reviewedByMembershipId    String?   @map("reviewed_by_membership_id") @db.Uuid
   reviewedAt                DateTime? @map("reviewed_at") @db.Timestamptz(6)
   reviewComment             String?   @map("review_comment") @db.Text
+  shortagePayrollLineId     String?   @map("shortage_payroll_line_id") @db.Uuid
+  shortageSettledAt         DateTime? @map("shortage_settled_at") @db.Timestamptz(6)
   version                   Int       @default(1)
 
-  tenant         Tenant                  @relation(fields: [tenantId], references: [id], onDelete: Restrict)
-  branch         Branch                  @relation(fields: [branchId], references: [id], onDelete: Restrict)
-  cashierSession CashierFinancialSession @relation(fields: [cashierFinancialSessionId], references: [id], onDelete: Restrict)
-  reviewedBy     TenantStaffMembership?  @relation(fields: [reviewedByMembershipId], references: [id], onDelete: SetNull)
+  tenant              Tenant                  @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  branch              Branch                  @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  cashierSession      CashierFinancialSession @relation(fields: [cashierFinancialSessionId], references: [id], onDelete: Restrict)
+  reviewedBy          TenantStaffMembership?  @relation(fields: [reviewedByMembershipId], references: [id], onDelete: SetNull)
+  shortagePayrollLine PayrollLine?            @relation("CashierShortagePayrollLine", fields: [shortagePayrollLineId], references: [id], onDelete: SetNull)
 
+  @@index([shortagePayrollLineId], map: "ix_cashier_reconciliations__shortage_line")
   @@map("cashier_reconciliations")
 }
 
@@ -2401,15 +2490,19 @@ model DailyCloseWaiterLine {
   cashDropped                       Decimal @map("cash_dropped") @db.Decimal(19, 2)
   undroppedCash                     Decimal @map("undropped_cash") @db.Decimal(19, 2)
   verifiedTransferAmount            Decimal @map("verified_transfer_amount") @db.Decimal(19, 2)
-  rejectedOrSuspiciousTransferCount Int     @map("rejected_or_suspicious_transfer_count")
-  paymentExceptionCount             Int     @map("payment_exception_count")
+  rejectedOrSuspiciousTransferCount Int       @map("rejected_or_suspicious_transfer_count")
+  paymentExceptionCount             Int       @map("payment_exception_count")
+  shortagePayrollLineId             String?   @map("shortage_payroll_line_id") @db.Uuid
+  shortageSettledAt                 DateTime? @map("shortage_settled_at") @db.Timestamptz(6)
 
-  tenant Tenant                @relation(fields: [tenantId], references: [id], onDelete: Restrict)
-  close  OperationalDailyClose @relation(fields: [dailyCloseId], references: [id], onDelete: Restrict)
-  waiter TenantStaffMembership @relation(fields: [waiterMembershipId], references: [id], onDelete: Restrict)
-  shift  ShiftSession          @relation(fields: [shiftSessionId], references: [id], onDelete: Restrict)
+  tenant              Tenant                @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  close               OperationalDailyClose @relation(fields: [dailyCloseId], references: [id], onDelete: Restrict)
+  waiter              TenantStaffMembership @relation(fields: [waiterMembershipId], references: [id], onDelete: Restrict)
+  shift               ShiftSession          @relation(fields: [shiftSessionId], references: [id], onDelete: Restrict)
+  shortagePayrollLine PayrollLine?          @relation("WaiterShortagePayrollLine", fields: [shortagePayrollLineId], references: [id], onDelete: SetNull)
 
   @@unique([dailyCloseId, waiterMembershipId, shiftSessionId], map: "uq_daily_close_waiter_lines__waiter_shift")
+  @@index([shortagePayrollLineId], map: "ix_daily_close_waiter_lines__shortage_line")
   @@map("daily_close_waiter_lines")
 }
 
