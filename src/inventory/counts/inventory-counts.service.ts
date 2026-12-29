@@ -46,6 +46,7 @@ export class InventoryCountsService {
       strictAction: true,
       message: 'Viewing stock counts requires inventory count permission.',
     });
+    const central = await this.access.hasCentralInventoryScope(ctx);
     const { page, limit, skip } = pageOf(query);
     const locationId = await this.locations.resolveScopedLocationId(
       ctx,
@@ -53,7 +54,7 @@ export class InventoryCountsService {
     );
     const where: Prisma.InventoryCountSessionWhereInput = {
       tenantId: ctx.tenantId!,
-      branchId: ctx.branchId!,
+      ...(central ? {} : { branchId: ctx.branchId! }),
       ...(locationId ? { locationId } : {}),
       ...(query.status ? { status: query.status } : {}),
     };
@@ -95,11 +96,18 @@ export class InventoryCountsService {
         locationId: location.id,
         status: 'DRAFT',
       },
+      include: { _count: { select: { lines: true } } },
     });
     if (open) {
-      throw new ConflictException(
-        'A draft count already exists for this store. Finish or use that session.',
-      );
+      if (open._count.lines === 0) {
+        await this.prisma.inventoryCountSession.delete({
+          where: { id: open.id },
+        });
+      } else {
+        throw new ConflictException(
+          'A draft count already exists for this store. Finish or delete that draft first.',
+        );
+      }
     }
 
     const defaultScope =
@@ -174,11 +182,12 @@ export class InventoryCountsService {
       strictAction: true,
       message: 'Viewing stock counts requires inventory count permission.',
     });
+    const central = await this.access.hasCentralInventoryScope(ctx);
     const session = await this.prisma.inventoryCountSession.findFirst({
       where: {
         id: sessionId,
         tenantId: ctx.tenantId!,
-        branchId: ctx.branchId!,
+        ...(central ? {} : { branchId: ctx.branchId! }),
       },
       include: {
         lines: {
@@ -223,11 +232,12 @@ export class InventoryCountsService {
       strictAction: true,
       message: 'Updating stock counts requires inventory count permission.',
     });
+    const central = await this.access.hasCentralInventoryScope(ctx);
     const session = await this.prisma.inventoryCountSession.findFirst({
       where: {
         id: sessionId,
         tenantId: ctx.tenantId!,
-        branchId: ctx.branchId!,
+        ...(central ? {} : { branchId: ctx.branchId! }),
       },
     });
     if (!session) throw new NotFoundException('Count session not found.');
@@ -278,11 +288,12 @@ export class InventoryCountsService {
       strictAction: true,
       message: 'Posting stock counts requires inventory count permission.',
     });
+    const central = await this.access.hasCentralInventoryScope(ctx);
     const session = await this.prisma.inventoryCountSession.findFirst({
       where: {
         id: sessionId,
         tenantId: ctx.tenantId!,
-        branchId: ctx.branchId!,
+        ...(central ? {} : { branchId: ctx.branchId! }),
       },
       include: { lines: true },
     });
@@ -328,5 +339,29 @@ export class InventoryCountsService {
     });
 
     return this.getCount(userId, sessionId);
+  }
+
+  async deleteCount(userId: string, sessionId: string) {
+    const ctx = await this.access.requireInventoryAccess(userId, {
+      action: 'count',
+      strictAction: true,
+      message: 'Deleting stock counts requires inventory count permission.',
+    });
+    const central = await this.access.hasCentralInventoryScope(ctx);
+    const session = await this.prisma.inventoryCountSession.findFirst({
+      where: {
+        id: sessionId,
+        tenantId: ctx.tenantId!,
+        ...(central ? {} : { branchId: ctx.branchId! }),
+      },
+    });
+    if (!session) throw new NotFoundException('Count session not found.');
+    if (session.status !== 'DRAFT') {
+      throw new BadRequestException('Only draft counts can be deleted.');
+    }
+    await this.prisma.inventoryCountSession.delete({
+      where: { id: sessionId },
+    });
+    return { data: { id: sessionId, deleted: true } };
   }
 }

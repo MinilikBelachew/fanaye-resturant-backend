@@ -360,6 +360,10 @@ export class InventoryService {
     return this.counts.postCount(userId, sessionId);
   }
 
+  async deleteCount(userId: string, sessionId: string) {
+    return this.counts.deleteCount(userId, sessionId);
+  }
+
   async depleteForOrderItem(
     tx: Prisma.TransactionClient,
     orderItem: {

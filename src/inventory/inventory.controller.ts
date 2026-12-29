@@ -468,6 +468,12 @@ export class InventoryController {
     return this.inventory.postCount(String(req.user.id), id);
   }
 
+  @Delete('counts/:id')
+  @ApiOkResponse()
+  deleteCount(@Request() req, @Param('id', ParseUUIDPipe) id: string) {
+    return this.inventory.deleteCount(String(req.user.id), id);
+  }
+
   // ─── Drivers ──────────────────────────────────────────────────────────────
 
   @Get('drivers')
