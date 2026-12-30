@@ -46,81 +46,193 @@ export class SuperAdminTenantResetService {
           },
           data: { preferredBranchId: null },
         });
+        await tx.talentProfile.updateMany({
+          where: { hiredByTenantId: tenantId },
+          data: { hiredByTenantId: null },
+        });
 
         const byTenant = { tenantId };
 
+        // Tier 1: Leaf tenant records (including children of orders, rooms, inventory, menu, HR)
+        await tx.butcherTicket.deleteMany({ where: byTenant });
+        await tx.butcheryCashHandover.deleteMany({ where: byTenant });
+        await tx.butcherySale.deleteMany({ where: byTenant });
+        await tx.orderMaterialIssueLine.deleteMany({ where: byTenant });
+        await tx.orderMaterialIssue.deleteMany({ where: byTenant });
         await tx.orderItemModifier.deleteMany({ where: byTenant });
         await tx.productionException.deleteMany({ where: byTenant });
         await tx.orderChangeRequest.deleteMany({ where: byTenant });
         await tx.cancellationRequest.deleteMany({ where: byTenant });
-        await tx.orderItem.deleteMany({ where: byTenant });
-        await tx.order.deleteMany({ where: byTenant });
-        await tx.billLine.deleteMany({ where: byTenant });
-        await tx.billReopenRequest.deleteMany({ where: byTenant });
-        await tx.payment.deleteMany({ where: byTenant });
-        await tx.transferReceipt.deleteMany({ where: byTenant });
-        await tx.bill.deleteMany({ where: byTenant });
-        await tx.billRequest.deleteMany({ where: byTenant });
-        await tx.cashDropDispute.deleteMany({ where: byTenant });
-        await tx.cashLedgerEntry.deleteMany({ where: byTenant });
-        await tx.cashDrop.deleteMany({ where: byTenant });
-        await tx.cashierReconciliation.deleteMany({ where: byTenant });
-        await tx.cashierFinancialSession.deleteMany({ where: byTenant });
-        await tx.tableAssignment.deleteMany({ where: byTenant });
-        await tx.tableSession.deleteMany({ where: byTenant });
-        await tx.diningTableShiftCoverage.deleteMany({ where: byTenant });
-        await tx.diningTable.deleteMany({ where: byTenant });
-        await tx.tableLocation.deleteMany({ where: byTenant });
-        await tx.notification.deleteMany({ where: byTenant });
-        await tx.auditEvent.deleteMany({ where: byTenant });
-        await tx.dailyCloseWaiterLine.deleteMany({ where: byTenant });
-        await tx.dailyCloseStationLine.deleteMany({ where: byTenant });
-        await tx.operationalDailyClose.deleteMany({ where: byTenant });
-        await tx.stationStaffAssignment.deleteMany({ where: byTenant });
-        await tx.stationFallbackConfiguration.deleteMany({ where: byTenant });
-        await tx.preparationStation.deleteMany({ where: byTenant });
+        await tx.customerFeedback.deleteMany({ where: byTenant });
+        await tx.marketingCampaign.deleteMany({ where: byTenant });
+        await tx.talentHireRequest.deleteMany({ where: byTenant });
+        await tx.inventoryLedgerEntry.deleteMany({ where: byTenant });
+        await tx.inventoryCountLine.deleteMany({ where: byTenant });
+        await tx.inventoryTransferLine.deleteMany({
+          where: { transfer: byTenant },
+        });
+        await tx.inventorySupplyRequestLine.deleteMany({
+          where: { supplyRequest: byTenant },
+        });
+        await tx.inventoryPurchaseHandoverLine.deleteMany({
+          where: { handover: byTenant },
+        });
+        await tx.inventoryProductionInput.deleteMany({
+          where: { batch: byTenant },
+        });
+        await tx.inventoryStockBalance.deleteMany({ where: byTenant });
+        await tx.inventoryMaterialBalance.deleteMany({ where: byTenant });
+        await tx.inventoryYieldTest.deleteMany({ where: byTenant });
+        await tx.menuItemRecipeLine.deleteMany({ where: byTenant });
         await tx.itemAvailabilityOverride.deleteMany({ where: byTenant });
         await tx.menuItemModifierAssignment.deleteMany({ where: byTenant });
-        await tx.menuItem.deleteMany({ where: byTenant });
-        await tx.menuCategory.deleteMany({ where: byTenant });
-        await tx.menuPeriod.deleteMany({ where: byTenant });
-        await tx.menu.deleteMany({ where: byTenant });
+        await tx.menuItemPeriodAssignment.deleteMany({
+          where: { item: byTenant },
+        });
+        await tx.menuPriceRuleTarget.deleteMany({ where: byTenant });
         await tx.modifierOption.deleteMany({ where: byTenant });
-        await tx.modifierGroup.deleteMany({ where: byTenant });
-        await tx.shiftSession.deleteMany({ where: byTenant });
-        await tx.shiftAssignment.deleteMany({ where: byTenant });
-        await tx.shiftDefinition.deleteMany({ where: byTenant });
+        await tx.roomFolioCharge.deleteMany({ where: byTenant });
+        await tx.roomCashHandover.deleteMany({ where: byTenant });
+        await tx.roomFloorCoverage.deleteMany({ where: byTenant });
+        await tx.roomStayPayment.deleteMany({ where: byTenant });
+        await tx.stayMealEntitlement.deleteMany({ where: byTenant });
+        await tx.billLine.deleteMany({ where: byTenant });
+        await tx.billReopenRequest.deleteMany({ where: byTenant });
+        await tx.transferReceipt.deleteMany({ where: byTenant });
+        await tx.cashDropDispute.deleteMany({ where: byTenant });
+        await tx.cashLedgerEntry.deleteMany({ where: byTenant });
+        await tx.cashierReconciliation.deleteMany({ where: byTenant });
+        await tx.dailyCloseWaiterLine.deleteMany({ where: byTenant });
+        await tx.dailyCloseStationLine.deleteMany({ where: byTenant });
+        await tx.tableAssignment.deleteMany({ where: byTenant });
+        await tx.diningTableShiftCoverage.deleteMany({ where: byTenant });
+        await tx.manualFinanceEntry.deleteMany({ where: byTenant });
+        await tx.staffAdvance.deleteMany({ where: byTenant });
+        await tx.staffDayShift.deleteMany({ where: byTenant });
+        await tx.staffLeaveBalance.deleteMany({ where: byTenant });
+        await tx.staffLeaveRequest.deleteMany({ where: byTenant });
+        await tx.stationStaffAssignment.deleteMany({ where: byTenant });
+        await tx.stationFallbackConfiguration.deleteMany({ where: byTenant });
         await tx.branchStaffAssignment.deleteMany({ where: byTenant });
         await tx.staffRoleAssignment.deleteMany({ where: byTenant });
-        await tx.branchSettings.deleteMany({ where: byTenant });
-        await tx.branch.deleteMany({ where: byTenant });
-        await tx.tenantStaffMembership.deleteMany({ where: byTenant });
-        await tx.tenantSite.deleteMany({ where: byTenant });
-        await tx.tenantSettings.deleteMany({ where: byTenant });
-        await tx.tenantSubscription.deleteMany({ where: byTenant });
-        await tx.tenantEntitlement.deleteMany({ where: byTenant });
+        await tx.customerVisitLog.deleteMany({ where: byTenant });
+        await tx.staffBiometricProfile.deleteMany({ where: byTenant });
+        await tx.notification.deleteMany({ where: byTenant });
+        await tx.auditEvent.deleteMany({ where: byTenant });
+        await tx.syncOutbox.deleteMany({ where: byTenant });
         await tx.platformSupportSession.deleteMany({ where: byTenant });
         await tx.idempotencyCommand.deleteMany({ where: byTenant });
+        await tx.tenantSite.deleteMany({ where: byTenant });
+        await tx.tenantSettings.deleteMany({ where: byTenant });
+        await tx.branchSettings.deleteMany({ where: byTenant });
+        await tx.tenantSubscription.deleteMany({ where: byTenant });
+        await tx.tenantEntitlement.deleteMany({ where: byTenant });
+        await tx.inventoryUnitConversion.deleteMany({ where: byTenant });
+        await tx.inventoryUnit.deleteMany({ where: byTenant });
+
+        // Tier 2
+        await tx.cashDrop.deleteMany({ where: byTenant });
+        await tx.payment.deleteMany({ where: byTenant });
+        await tx.orderItem.deleteMany({ where: byTenant });
+        await tx.operationalDailyClose.deleteMany({ where: byTenant });
+        await tx.inventoryCountSession.deleteMany({ where: byTenant });
+        await tx.inventoryMaterial.deleteMany({ where: byTenant });
+        await tx.inventoryProductionBatch.deleteMany({ where: byTenant });
+        await tx.inventoryPurchaseHandover.deleteMany({ where: byTenant });
+        await tx.inventoryTransfer.deleteMany({ where: byTenant });
+        await tx.financeCategory.deleteMany({ where: byTenant });
+        await tx.payrollLine.deleteMany({ where: byTenant });
+        await tx.leaveType.deleteMany({ where: byTenant });
+        await tx.menuPeriod.deleteMany({ where: byTenant });
+        await tx.modifierGroup.deleteMany({ where: byTenant });
+        await tx.customerBiometricProfile.deleteMany({ where: byTenant });
+
+        // Tier 3
+        await tx.bill.deleteMany({ where: byTenant });
+        await tx.billRequest.deleteMany({ where: byTenant });
+        await tx.order.deleteMany({ where: byTenant });
+        await tx.cashierFinancialSession.deleteMany({ where: byTenant });
+        await tx.driver.deleteMany({ where: byTenant });
+        await tx.inventoryIngredient.deleteMany({ where: byTenant });
+        await tx.inventoryPushDrop.deleteMany({ where: byTenant });
+        await tx.inventorySupplyRequest.deleteMany({ where: byTenant });
+        await tx.vendor.deleteMany({ where: byTenant });
+        await tx.menuItem.deleteMany({ where: byTenant });
+        await tx.menuPriceRule.deleteMany({ where: byTenant });
+        await tx.payrollRun.deleteMany({ where: byTenant });
+
+        // Tier 4
+        await tx.inventoryCategory.deleteMany({ where: byTenant });
+        await tx.inventoryLocation.deleteMany({ where: byTenant });
+        await tx.menuCategory.deleteMany({ where: byTenant });
+        await tx.outsideOrder.deleteMany({ where: byTenant });
+        await tx.roomSession.deleteMany({ where: byTenant });
+        await tx.tableSession.deleteMany({ where: byTenant });
+
+        // Tier 5
+        await tx.diningTable.deleteMany({ where: byTenant });
+        await tx.menu.deleteMany({ where: byTenant });
+        await tx.preparationStation.deleteMany({ where: byTenant });
+        await tx.roomStay.deleteMany({ where: byTenant });
+        await tx.shiftSession.deleteMany({ where: byTenant });
+
+        // Tier 6
+        await tx.hotelRoom.deleteMany({ where: byTenant });
+        await tx.shiftAssignment.deleteMany({ where: byTenant });
+        await tx.tableLocation.deleteMany({ where: byTenant });
+
+        // Tier 7
+        await tx.shiftDefinition.deleteMany({ where: byTenant });
+        await tx.tenantStaffMembership.deleteMany({ where: byTenant });
+
+        // Tier 8
+        await tx.branch.deleteMany({ where: byTenant });
 
         if (staffUserIds.length > 0) {
-          const remaining = await tx.tenantStaffMembership.findMany({
-            where: { userId: { in: staffUserIds } },
-            select: { userId: true },
-          });
-          const stillMember = new Set(remaining.map((r) => r.userId));
+          const [
+            remaining,
+            platformAdmins,
+            supportUsers,
+            campaignUsers,
+            talentRequestUsers,
+            idempotencyUsers,
+          ] = await Promise.all([
+            tx.tenantStaffMembership.findMany({
+              where: { userId: { in: staffUserIds } },
+              select: { userId: true },
+            }),
+            tx.platformUserRole.findMany({
+              where: { userId: { in: staffUserIds }, status: 'ACTIVE' },
+              select: { userId: true },
+            }),
+            tx.platformSupportSession.findMany({
+              where: { platformUserId: { in: staffUserIds } },
+              select: { platformUserId: true },
+            }),
+            tx.marketingCampaign.findMany({
+              where: { requestedById: { in: staffUserIds } },
+              select: { requestedById: true },
+            }),
+            tx.talentHireRequest.findMany({
+              where: { requestedById: { in: staffUserIds } },
+              select: { requestedById: true },
+            }),
+            tx.idempotencyCommand.findMany({
+              where: { actorUserId: { in: staffUserIds } },
+              select: { actorUserId: true },
+            }),
+          ]);
 
-          const platformAdmins = await tx.platformUserRole.findMany({
-            where: {
-              userId: { in: staffUserIds },
-              status: 'ACTIVE',
-            },
-            select: { userId: true },
-          });
-          const isPlatformAdmin = new Set(platformAdmins.map((r) => r.userId));
+          const blocked = new Set([
+            ...remaining.map((r) => r.userId),
+            ...platformAdmins.map((r) => r.userId),
+            ...supportUsers.map((r) => r.platformUserId),
+            ...campaignUsers.map((r) => r.requestedById),
+            ...talentRequestUsers.map((r) => r.requestedById),
+            ...idempotencyUsers.map((r) => r.actorUserId),
+          ]);
 
-          const orphanUserIds = staffUserIds.filter(
-            (id) => !stillMember.has(id) && !isPlatformAdmin.has(id),
-          );
+          const orphanUserIds = staffUserIds.filter((id) => !blocked.has(id));
 
           if (orphanUserIds.length > 0) {
             await tx.appUser.deleteMany({

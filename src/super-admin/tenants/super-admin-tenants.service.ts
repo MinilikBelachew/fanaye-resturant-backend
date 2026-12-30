@@ -34,6 +34,10 @@ import {
   upsertUserPassword,
   upsertUserPasswordHash,
 } from '../shared/super-admin-credentials';
+import {
+  assertUniqueActiveTenantNames,
+  resolveSyncedLegalName,
+} from '../../identity/tenant-name.util';
 import bcrypt from 'bcryptjs';
 import { provisionDefaultMaterials } from '../../outside-orders/materials-catalog.constant';
 
@@ -428,6 +432,12 @@ export class SuperAdminTenantsService {
     if (!displayName) {
       throw new BadRequestException('Restaurant brand name is required.');
     }
+
+    const legalName = (dto.legalName || displayName).trim();
+    await assertUniqueActiveTenantNames(this.prisma, {
+      displayName,
+      legalName,
+    });
 
     const planCode = (dto.planCode || '').trim().toUpperCase();
     if (!planCode) {
@@ -911,15 +921,39 @@ export class SuperAdminTenantsService {
       throw new BadRequestException('Restaurant brand name is required.');
     }
 
+    const nextLegalName = resolveSyncedLegalName({
+      oldDisplayName: existing.displayName,
+      oldLegalName: existing.legalName,
+      newDisplayName: displayName,
+      requestedLegalName: dto.legalName,
+    });
+
+    const isChangingName =
+      (displayName !== undefined &&
+        displayName.toLowerCase() !==
+          existing.displayName.trim().toLowerCase()) ||
+      (nextLegalName !== undefined &&
+        (nextLegalName ?? '').toLowerCase() !==
+          (existing.legalName?.trim() || '').toLowerCase());
+
+    if (isChangingName) {
+      await assertUniqueActiveTenantNames(this.prisma, {
+        displayName: displayName ?? existing.displayName,
+        legalName:
+          nextLegalName !== undefined ? nextLegalName : existing.legalName,
+        excludeTenantId: tenantId,
+      });
+    }
+
     try {
       await this.prisma.$transaction(async (tx) => {
-        if (displayName || dto.legalName !== undefined) {
+        if (displayName || nextLegalName !== undefined) {
           await tx.tenant.update({
             where: { id: tenantId },
             data: {
               ...(displayName ? { displayName } : {}),
-              ...(dto.legalName !== undefined
-                ? { legalName: dto.legalName?.trim() || null }
+              ...(nextLegalName !== undefined
+                ? { legalName: nextLegalName }
                 : {}),
             },
           });

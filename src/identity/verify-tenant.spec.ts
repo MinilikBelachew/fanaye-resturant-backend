@@ -62,4 +62,25 @@ describe('restaurant pairing by name', () => {
       ConflictException,
     );
   });
+
+  it('should pair uniquely when another renamed restaurant only kept a stale legalName', async () => {
+    const findMany = jest.fn().mockResolvedValue([
+      {
+        id: '22222222-2222-4222-8222-222222222222',
+        displayName: 'Renamed Old Branch',
+        legalName: "Mama's Kitchen",
+        sites: [{ slug: 'renamed-old' }],
+      },
+      TENANT,
+    ]);
+    const identity = identityWithPrisma({ tenant: { findMany } });
+
+    await expect(identity.verifyTenant("Mama's Kitchen")).resolves.toEqual({
+      tenant: {
+        id: TENANT.id,
+        name: TENANT.displayName,
+        slug: 'mamas-kitchen',
+      },
+    });
+  });
 });

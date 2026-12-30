@@ -3,6 +3,10 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import {
+  assertUniqueActiveTenantNames,
+  resolveSyncedLegalName,
+} from '../identity/tenant-name.util';
 import { ConfigService } from '@nestjs/config';
 import { Prisma } from '@prisma/client';
 import { AllConfigType } from '../config/config.type';
@@ -461,9 +465,22 @@ export class SiteService {
 
     const nextTenantName = dto.tenantName?.trim();
     if (nextTenantName && nextTenantName !== site.tenant.displayName) {
+      const nextLegalName = resolveSyncedLegalName({
+        oldDisplayName: site.tenant.displayName,
+        oldLegalName: site.tenant.legalName,
+        newDisplayName: nextTenantName,
+      });
+      await assertUniqueActiveTenantNames(this.prisma, {
+        displayName: nextTenantName,
+        legalName: nextLegalName,
+        excludeTenantId: context.tenantId!,
+      });
       await this.prisma.tenant.update({
         where: { id: context.tenantId! },
-        data: { displayName: nextTenantName },
+        data: {
+          displayName: nextTenantName,
+          ...(nextLegalName !== undefined ? { legalName: nextLegalName } : {}),
+        },
       });
     }
 

@@ -748,7 +748,7 @@ export class UpdateTenantDto {
   name?: string;
 
   @ApiPropertyOptional({ example: 'Abyssinia Hospitality PLC' })
-  @Transform(emptyToUndefined)
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
   @IsOptional()
   @IsString()
   @MaxLength(180)

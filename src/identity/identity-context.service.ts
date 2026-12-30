@@ -642,13 +642,22 @@ export class IdentityContextService {
           take: 1,
         },
       },
-      take: 2,
+      take: 10,
     });
 
     if (matches.length > 1) {
-      throw new ConflictException(
-        'More than one restaurant uses that name. Ask your administrator to make the restaurant name unique.',
+      // If a renamed restaurant kept a stale legalName while exactly one
+      // active restaurant has displayName equal to the requested name, use it.
+      const exactDisplayMatches = matches.filter(
+        (m) => m.displayName?.trim().toLowerCase() === trimmed.toLowerCase(),
       );
+      if (exactDisplayMatches.length === 1) {
+        matches.splice(0, matches.length, exactDisplayMatches[0]);
+      } else {
+        throw new ConflictException(
+          'More than one restaurant uses that name. Ask your administrator to make the restaurant name unique.',
+        );
+      }
     }
 
     const tenant = matches[0] ?? null;
