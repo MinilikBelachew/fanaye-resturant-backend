@@ -74,6 +74,7 @@ export class StationsController {
       branchId?: string;
       chefAssignmentEnabled?: boolean;
       stationInventoryEnabled?: boolean;
+      blockOrdersOnZeroStock?: boolean;
       kitchenOrderSoundEnabled?: boolean;
       kitchenOrderSoundPreset?: string;
       kitchenOrderVoiceAnnounceEnabled?: boolean;

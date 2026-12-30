@@ -7,6 +7,7 @@ import {
   PendingActionItemDetailDto,
   StaffOfflineItemDetailDto,
   LowStockItemDetailDto,
+  PendingStationTransferDetailDto,
   UnpaidBillItemDetailDto,
   StationBacklogItemDetailDto,
   HourlySalesPointDto,
@@ -158,6 +159,7 @@ export class ManagerDashboardReadsService {
       dueShiftAssignments,
       openShiftSessions,
       prepStations,
+      pendingStationTransfers,
     ] = await Promise.all([
       this.prisma.diningTable.findMany({
         // Floor tables use AVAILABLE / OCCUPIED / etc. — not ACTIVE.
@@ -380,15 +382,23 @@ export class ManagerDashboardReadsService {
         },
       }),
       this.prisma.inventoryIngredient.findMany({
-        where: { branchId: bid, status: 'ACTIVE' },
+        where: { tenantId: context.tenantId!, status: 'ACTIVE' },
         select: {
           id: true,
           name: true,
           unit: true,
           parLevel: true,
           balances: {
-            where: { branchId: bid },
-            select: { onHandQty: true },
+            where: {
+              OR: [
+                { branchId: bid, locationId: null },
+                { location: { branchId: bid, status: 'ACTIVE' } },
+              ],
+            },
+            select: {
+              onHandQty: true,
+              location: { select: { id: true, name: true } },
+            },
           },
         },
       }),
@@ -435,6 +445,23 @@ export class ManagerDashboardReadsService {
         where: { branchId: bid, status: 'ACTIVE' },
         select: { id: true, name: true, sortOrder: true },
         orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
+      }),
+      this.prisma.inventoryTransfer.findMany({
+        where: {
+          tenantId: context.tenantId!,
+          status: { in: ['SENT', 'IN_TRANSIT', 'ARRIVED'] },
+          toLocation: {
+            branchId: bid,
+            type: 'STATION_STORE',
+            status: 'ACTIVE',
+          },
+        },
+        include: {
+          toLocation: { select: { name: true } },
+          _count: { select: { lines: true } },
+        },
+        orderBy: { createdAt: 'desc' },
+        take: 15,
       }),
     ]);
 
@@ -897,31 +924,76 @@ export class ManagerDashboardReadsService {
     const staffOfflineCount = staffOfflineItems.length;
 
     const lowStockItems: LowStockItemDetailDto[] = inventoryIngredients
-      .filter((ing) => {
-        const onHand = (ing.balances ?? []).reduce(
+      .flatMap((ing): LowStockItemDetailDto[] => {
+        const balances = ing.balances ?? [];
+        const negativeShelves = balances
+          .filter((row) => Number(row.onHandQty ?? 0) < 0)
+          .sort((a, b) => Number(a.onHandQty ?? 0) - Number(b.onHandQty ?? 0));
+        const totalOnHand = balances.reduce(
           (sum, row) => sum + Number(row.onHandQty ?? 0),
           0,
         );
         const par = Number(ing.parLevel ?? 0);
-        return par > 0 && onHand <= par;
+        if (negativeShelves.length > 0) {
+          const worst = negativeShelves[0];
+          return [
+            {
+              ingredientId: ing.id,
+              ingredientName: ing.name,
+              onHandQty: Number(worst.onHandQty ?? 0),
+              parLevel: par,
+              unit: ing.unit || 'units',
+              isNegative: true,
+              locationName: worst.location?.name ?? null,
+            },
+          ];
+        }
+        if (par > 0 && totalOnHand <= par) {
+          return [
+            {
+              ingredientId: ing.id,
+              ingredientName: ing.name,
+              onHandQty: totalOnHand,
+              parLevel: par,
+              unit: ing.unit || 'units',
+              isNegative: false,
+              locationName: null,
+            },
+          ];
+        }
+        return [];
       })
-      .map((ing) => ({
-        ingredientId: ing.id,
-        ingredientName: ing.name,
-        onHandQty: (ing.balances ?? []).reduce(
-          (sum, row) => sum + Number(row.onHandQty ?? 0),
-          0,
-        ),
-        parLevel: Number(ing.parLevel ?? 0),
-        unit: ing.unit || 'units',
-      }))
-      .sort(
-        (a, b) =>
+      .sort((a, b) => {
+        if (Boolean(a.isNegative) !== Boolean(b.isNegative)) {
+          return a.isNegative ? -1 : 1;
+        }
+        return (
           a.onHandQty / Math.max(0.1, a.parLevel) -
-          b.onHandQty / Math.max(0.1, b.parLevel),
-      );
+          b.onHandQty / Math.max(0.1, b.parLevel)
+        );
+      });
 
     const lowStockCount = lowStockItems.length;
+    const negativeStockCount = lowStockItems.filter((i) => i.isNegative).length;
+    const parLowCount = lowStockCount - negativeStockCount;
+    const lowStockHint =
+      negativeStockCount > 0 && parLowCount > 0
+        ? `${negativeStockCount} negative · ${parLowCount} at/below par`
+        : negativeStockCount > 0
+          ? `${negativeStockCount} negative balance${negativeStockCount === 1 ? '' : 's'}`
+          : lowStockCount > 0
+            ? `${lowStockCount} at/below par`
+            : 'stock levels ok';
+
+    const pendingStationTransferItems: PendingStationTransferDetailDto[] =
+      pendingStationTransfers.map((tr) => ({
+        transferId: tr.id,
+        toLocationName: tr.toLocation?.name ?? 'Station',
+        status: tr.status,
+        itemCount: tr._count?.lines ?? 0,
+        sentAt: (tr.sentAt ?? tr.createdAt).toISOString(),
+      }));
+    const pendingStationTransfersCount = pendingStationTransferItems.length;
 
     let unpaidGapValue = 0;
     let unpaidBillsCount = 0;
@@ -974,9 +1046,15 @@ export class ManagerDashboardReadsService {
           : 'scheduled staff clocked in',
       staffOfflineItems,
       lowStockCount,
-      lowStockHint:
-        lowStockCount > 0 ? `${lowStockCount} at/below par` : 'stock levels ok',
+      lowStockHint,
       lowStockItems,
+      negativeStockCount,
+      pendingStationTransfersCount,
+      pendingStationTransfersHint:
+        pendingStationTransfersCount > 0
+          ? `${pendingStationTransfersCount} station transfer${pendingStationTransfersCount === 1 ? '' : 's'} awaiting receipt`
+          : 'no pending station transfers',
+      pendingStationTransferItems,
       unpaidBillsCount,
       unpaidGapValue,
       unpaidGapFormatted: formatK(unpaidGapValue),

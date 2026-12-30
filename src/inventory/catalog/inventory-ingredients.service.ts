@@ -450,6 +450,8 @@ export class InventoryIngredientsService {
     });
     const { page, limit, skip } = pageOf(query);
     const lowStock = query.lowStock === 'true' || query.lowStock === '1';
+    const negativeOnly =
+      query.negativeOnly === 'true' || query.negativeOnly === '1';
     const locationId = await this.locations.resolveScopedLocationId(
       ctx,
       query.locationId,
@@ -468,12 +470,15 @@ export class InventoryIngredientsService {
             ids: string[];
             total: number;
             low: number;
+            negtotal: number;
             value: string;
             lowvalue: string;
           }>
         >(Prisma.sql`
         WITH stock AS (
-          SELECT i.id, i.name, coalesce(b.qty,0) <= coalesce(i.par_level,0) AS low,
+          SELECT i.id, i.name,
+            coalesce(b.qty,0) <= coalesce(i.par_level,0) AS low,
+            coalesce(b.qty,0) < 0 AS negative,
             round(coalesce(b.qty,0) * coalesce(i.unit_cost,0),2) AS value
           FROM inventory_ingredients i
           LEFT JOIN LATERAL (
@@ -486,8 +491,13 @@ export class InventoryIngredientsService {
             ${query.categoryId ? Prisma.sql`AND i.category_id=${query.categoryId}::uuid` : Prisma.empty}
             ${query.q?.trim() ? Prisma.sql`AND strpos(lower(i.name),lower(${query.q.trim()}))>0` : Prisma.empty}
             ${scopedIds ? Prisma.sql`AND i.id=ANY(${scopedIds}::uuid[])` : Prisma.empty}
-        ), matched AS (SELECT * FROM stock WHERE NOT ${lowStock} OR low)
+        ), matched AS (
+          SELECT * FROM stock
+          WHERE (NOT ${lowStock} OR low)
+            AND (NOT ${negativeOnly} OR negative)
+        )
         SELECT count(*)::int total, (count(*) FILTER (WHERE low))::int low,
+          (SELECT count(*)::int FROM stock WHERE negative) negtotal,
           coalesce(sum(value),0)::text value,
           coalesce(sum(value) FILTER (WHERE low),0)::text lowvalue,
           ARRAY(SELECT id FROM matched ORDER BY name,id LIMIT ${limit} OFFSET ${skip}) ids
@@ -544,6 +554,7 @@ export class InventoryIngredientsService {
         parLevel: par,
         onHandQty: onHand,
         isLowStock: onHand <= par,
+        isNegativeStock: onHand < 0,
         status: ing.status,
         imageUrl: ing.imageUrl ?? null,
         categoryId: ing.categoryId ?? null,
@@ -556,6 +567,7 @@ export class InventoryIngredientsService {
     const totalStockValue = Number(stats.value);
     const lowStockValue = Number(stats.lowvalue);
     const lowStockCount = stats.low;
+    const negativeCount = stats.negtotal ?? 0;
     return {
       data,
       meta: { page, limit, total, totalPages: Math.ceil(total / limit) || 1 },
@@ -563,6 +575,7 @@ export class InventoryIngredientsService {
         currencyCode: 'ETB',
         skuCount: total,
         lowStockCount,
+        negativeCount,
         totalStockValue,
         lowStockValue,
       },
@@ -785,6 +798,7 @@ export class InventoryIngredientsService {
       onHandQty: onHand,
       ...(openingQty !== undefined ? { openingQty } : {}),
       isLowStock: onHand <= par,
+      isNegativeStock: onHand < 0,
       status: row.status,
       imageUrl: row.imageUrl ?? null,
       categoryId: row.categoryId ?? null,

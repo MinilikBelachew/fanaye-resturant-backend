@@ -18,11 +18,19 @@ export const OPEN_KITCHEN_STATES = [
 ] as const;
 export const DAY_CLOSE_ABANDON_REASON = 'Day closed – abandoned kitchen ticket';
 
-/** Kitchen tickets are auto-cancelled on lock; they must not block readiness. */
+const NON_BLOCKING_CLOSE_WARNING_CODES = new Set([
+  'OPEN_KITCHEN_TICKET',
+  'NEGATIVE_INVENTORY_BALANCE',
+  'PENDING_STATION_TRANSFER',
+]);
+
+/** Kitchen tickets auto-cancel on lock; inventory/transfer issues stay non-blocking warnings. */
 export function hardBlockers(
   blockers: DailyCloseBlockerDto[],
 ): DailyCloseBlockerDto[] {
-  return blockers.filter((blocker) => blocker.code !== 'OPEN_KITCHEN_TICKET');
+  return blockers.filter(
+    (blocker) => !NON_BLOCKING_CLOSE_WARNING_CODES.has(blocker.code),
+  );
 }
 
 export type Snapshot = {

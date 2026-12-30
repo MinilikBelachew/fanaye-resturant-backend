@@ -995,6 +995,90 @@ export class ListPlatformAuditQueryDto {
   endDate?: string;
 }
 
+export class LiveOpsOrderItemDto {
+  @ApiProperty()
+  id: string;
+
+  @ApiProperty()
+  itemName: string;
+
+  @ApiProperty()
+  quantity: number;
+
+  @ApiProperty()
+  unitPrice: number;
+
+  @ApiProperty()
+  stationName: string;
+
+  @ApiProperty()
+  state: string;
+
+  @ApiProperty()
+  elapsedMinutes: number;
+
+  @ApiProperty()
+  isDelayed: boolean;
+
+  @ApiProperty({ type: [String] })
+  modifiers: string[];
+
+  @ApiPropertyOptional({ nullable: true })
+  specialInstruction?: string | null;
+}
+
+export class LiveOpsOrderDto {
+  @ApiProperty()
+  orderId: string;
+
+  @ApiProperty()
+  confirmedAt: string;
+
+  @ApiProperty()
+  elapsedMinutes: number;
+
+  @ApiProperty()
+  delayed: boolean;
+
+  @ApiProperty()
+  sourceType: 'DINE_IN' | 'CALL_PICKUP' | 'ROOM' | 'OUTSIDE';
+
+  @ApiProperty()
+  sourceLabel: string;
+
+  @ApiProperty()
+  waiterName: string;
+
+  @ApiPropertyOptional({ nullable: true })
+  billNumber?: string | null;
+
+  @ApiProperty()
+  billStatus: string;
+
+  @ApiProperty()
+  billTotal: number;
+
+  @ApiProperty()
+  amountPaid: number;
+
+  @ApiProperty({ type: () => [LiveOpsOrderItemDto] })
+  items: LiveOpsOrderItemDto[];
+}
+
+export class LiveOpsBranchKdsDto {
+  @ApiProperty({ example: 2 })
+  queued: number;
+
+  @ApiProperty({ example: 5 })
+  preparing: number;
+
+  @ApiProperty({ example: 3 })
+  ready: number;
+
+  @ApiProperty({ example: 1 })
+  delayed: number;
+}
+
 export class LiveOpsBranchDto {
   @ApiProperty()
   branchId: string;
@@ -1012,6 +1096,9 @@ export class LiveOpsBranchDto {
   tenantName: string;
 
   @ApiProperty()
+  currencyCode: string;
+
+  @ApiProperty()
   status: string;
 
   @ApiProperty({ example: 4 })
@@ -1023,8 +1110,20 @@ export class LiveOpsBranchDto {
   @ApiProperty({ example: 1 })
   unpaidBills: number;
 
+  @ApiProperty({ example: 1850 })
+  unpaidAmount: number;
+
   @ApiProperty({ example: 16 })
   tableCount: number;
+
+  @ApiProperty({ example: 4 })
+  clockedInStaff: number;
+
+  @ApiProperty({ type: () => LiveOpsBranchKdsDto })
+  kds: LiveOpsBranchKdsDto;
+
+  @ApiProperty({ type: () => [LiveOpsOrderDto] })
+  activeOrders: LiveOpsOrderDto[];
 }
 
 export class LiveOpsSummaryDto {
@@ -1037,11 +1136,29 @@ export class LiveOpsSummaryDto {
   @ApiProperty({ example: 3 })
   unpaidBills: number;
 
+  @ApiProperty({ example: 6420 })
+  unpaidBillsAmount: number;
+
   @ApiProperty({ example: 5 })
   activeBranches: number;
 
   @ApiProperty({ example: 4 })
   liveTenants: number;
+
+  @ApiProperty({ example: 9 })
+  activeStaffClockedIn: number;
+
+  @ApiProperty({ example: 7 })
+  preparingItems: number;
+
+  @ApiProperty({ example: 4 })
+  readyItems: number;
+
+  @ApiProperty({ example: 1 })
+  delayedItems: number;
+
+  @ApiProperty({ example: 'ETB' })
+  currencyCode: string;
 }
 
 export class LiveOpsResponseDto {
@@ -1449,6 +1566,46 @@ export class ImpersonateResponseDto {
 }
 
 export class GetTenantActivityQueryDto {
+  @ApiPropertyOptional({ default: 1 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  dailyPage?: number;
+
+  @ApiPropertyOptional({ default: 10 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(100)
+  dailyLimit?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  dailySearch?: string;
+
+  @ApiPropertyOptional({
+    enum: [
+      'date',
+      'branch',
+      'gmv',
+      'cashDigital',
+      'billsOrders',
+      'dropsExpenses',
+      'dailyClose',
+    ],
+  })
+  @IsOptional()
+  @IsString()
+  dailySortBy?: string;
+
+  @ApiPropertyOptional({ enum: ['asc', 'desc'] })
+  @IsOptional()
+  @IsString()
+  dailySortDir?: string;
+
   @ApiPropertyOptional()
   @IsOptional()
   @Type(() => Number)
@@ -1463,6 +1620,7 @@ export class GetTenantActivityQueryDto {
   @Max(100)
   tableLimit?: number;
   @ApiPropertyOptional() @IsOptional() @IsString() tableFilter?: string;
+  @ApiPropertyOptional() @IsOptional() @IsString() tableSearch?: string;
   @ApiPropertyOptional()
   @IsOptional()
   @IsString()
@@ -1521,8 +1679,24 @@ export class TenantActivityResponseDto {
   @ApiProperty()
   dailyBreakdown: any[];
 
+  @ApiPropertyOptional()
+  dailyPagination?: {
+    page: number;
+    limit: number;
+    total: number;
+    totalPages: number;
+  };
+
   @ApiProperty()
   activeTables: any[];
+
+  @ApiPropertyOptional()
+  tablePagination?: {
+    page: number;
+    limit: number;
+    total: number;
+    totalPages: number;
+  };
 
   @ApiProperty()
   movements: any[];
@@ -1886,6 +2060,16 @@ export class GetLiveOpsQueryDto {
   @Min(1)
   @Max(100)
   limit?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  search?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  onlyLive?: string;
 }
 
 

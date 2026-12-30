@@ -542,6 +542,11 @@ export class InventoryListQueryDto {
   @IsString()
   lowStock?: string;
 
+  @ApiPropertyOptional({ description: 'true = onHand < 0' })
+  @IsOptional()
+  @IsString()
+  negativeOnly?: string;
+
   @ApiPropertyOptional({
     description:
       'Ledger entry type, or group: PRODUCTION / INTERNAL_PRODUCE, TRANSFERS, PURCHASES',

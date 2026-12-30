@@ -55,6 +55,6 @@ import { SuperAdminImpersonationService } from './impersonation/super-admin-impe
     SuperAdminTenantResetService,
     SuperAdminImpersonationService,
   ],
-  exports: [SuperAdminService, SystemMonitoringService],
+  exports: [SuperAdminService, SystemMonitoringService, SuperAdminAccessService],
 })
 export class SuperAdminModule {}

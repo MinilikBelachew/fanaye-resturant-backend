@@ -225,16 +225,20 @@ export class InventoryStationService {
         stationInventoryEnabled: true,
         station,
         location: this.locations.toLocationDto(stationStore),
-        items: ingredients.map((ing) => ({
-          ingredientId: ing.id,
-          name: ing.name,
-          unit: ing.unit,
-          itemKind: ing.itemKind,
-          imageUrl: ing.imageUrl,
-          categoryName: ing.category?.name ?? null,
-          onHandQty: balByIng.get(ing.id) ?? 0,
-          usedAtStation: recipeIngredientIds.has(ing.id),
-        })),
+        items: ingredients.map((ing) => {
+          const onHandQty = balByIng.get(ing.id) ?? 0;
+          return {
+            ingredientId: ing.id,
+            name: ing.name,
+            unit: ing.unit,
+            itemKind: ing.itemKind,
+            imageUrl: ing.imageUrl,
+            categoryName: ing.category?.name ?? null,
+            onHandQty,
+            isNegativeStock: onHandQty < 0,
+            usedAtStation: recipeIngredientIds.has(ing.id),
+          };
+        }),
         pendingRequests: pendingRequests.map((r) => this.supply.toSupplyDto(r)),
         rejectedRequests: rejectedRequests.map((r) => this.supply.toSupplyDto(r)),
         incomingTransfers: incomingTransfers.map((t) => this.transfers.toTransferDto(t)),

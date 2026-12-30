@@ -416,6 +416,29 @@ export class LowStockItemDetailDto {
 
   @ApiProperty({ example: 'kg' })
   unit: string;
+
+  @ApiPropertyOptional({ example: false })
+  isNegative?: boolean;
+
+  @ApiPropertyOptional({ example: 'Kitchen store' })
+  locationName?: string | null;
+}
+
+export class PendingStationTransferDetailDto {
+  @ApiProperty({ example: 'tr-123' })
+  transferId: string;
+
+  @ApiProperty({ example: 'Kitchen store' })
+  toLocationName: string;
+
+  @ApiProperty({ example: 'SENT' })
+  status: string;
+
+  @ApiProperty({ example: 3 })
+  itemCount: number;
+
+  @ApiProperty({ example: '2026-10-13T20:10:00.000Z' })
+  sentAt: string;
 }
 
 export class UnpaidBillItemDetailDto {
@@ -514,6 +537,18 @@ export class ActNowInsightDto {
 
   @ApiPropertyOptional({ type: () => [LowStockItemDetailDto] })
   lowStockItems?: LowStockItemDetailDto[];
+
+  @ApiPropertyOptional({ example: 1 })
+  negativeStockCount?: number;
+
+  @ApiPropertyOptional({ example: 1 })
+  pendingStationTransfersCount?: number;
+
+  @ApiPropertyOptional({ example: '1 station transfer awaiting receipt' })
+  pendingStationTransfersHint?: string;
+
+  @ApiPropertyOptional({ type: () => [PendingStationTransferDetailDto] })
+  pendingStationTransferItems?: PendingStationTransferDetailDto[];
 
   @ApiProperty({ example: 2 })
   unpaidBillsCount: number;

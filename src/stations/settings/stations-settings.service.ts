@@ -81,6 +81,7 @@ export class StationsSettingsService {
         select: {
           chefAssignmentEnabled: true,
           stationInventoryEnabled: true,
+          blockOrdersOnZeroStock: true,
           waiterCanGenerateBill: true,
           dispatcherCanGenerateBill: true,
           waiterFloorMode: true,
@@ -96,6 +97,7 @@ export class StationsSettingsService {
       branchId: targetBranchId,
       chefAssignmentEnabled: settings?.chefAssignmentEnabled ?? false,
       stationInventoryEnabled: settings?.stationInventoryEnabled ?? false,
+      blockOrdersOnZeroStock: settings?.blockOrdersOnZeroStock ?? false,
       waiterCanGenerateBill: settings?.waiterCanGenerateBill ?? false,
       dispatcherCanGenerateBill: settings?.dispatcherCanGenerateBill ?? false,
       waiterFloorMode:
@@ -117,6 +119,7 @@ export class StationsSettingsService {
       branchId?: string;
       chefAssignmentEnabled?: boolean;
       stationInventoryEnabled?: boolean;
+      blockOrdersOnZeroStock?: boolean;
       kitchenOrderSoundEnabled?: boolean;
       kitchenOrderSoundPreset?: string;
       kitchenOrderVoiceAnnounceEnabled?: boolean;
@@ -146,6 +149,7 @@ export class StationsSettingsService {
       select: {
         chefAssignmentEnabled: true,
         stationInventoryEnabled: true,
+        blockOrdersOnZeroStock: true,
         waiterCanGenerateBill: true,
         dispatcherCanGenerateBill: true,
         waiterFloorMode: true,
@@ -156,6 +160,8 @@ export class StationsSettingsService {
       existingSettings?.chefAssignmentEnabled ?? false;
     let stationInventoryEnabled =
       existingSettings?.stationInventoryEnabled ?? false;
+    let blockOrdersOnZeroStock =
+      existingSettings?.blockOrdersOnZeroStock ?? false;
     let waiterCanGenerateBill =
       existingSettings?.waiterCanGenerateBill ?? false;
     let dispatcherCanGenerateBill =
@@ -179,6 +185,7 @@ export class StationsSettingsService {
     if (
       dto.chefAssignmentEnabled !== undefined ||
       dto.stationInventoryEnabled !== undefined ||
+      dto.blockOrdersOnZeroStock !== undefined ||
       dto.waiterCanGenerateBill !== undefined ||
       dto.dispatcherCanGenerateBill !== undefined ||
       nextFloorMode !== undefined ||
@@ -197,6 +204,10 @@ export class StationsSettingsService {
             dto.stationInventoryEnabled !== undefined
               ? Boolean(dto.stationInventoryEnabled)
               : stationInventoryEnabled,
+          blockOrdersOnZeroStock:
+            dto.blockOrdersOnZeroStock !== undefined
+              ? Boolean(dto.blockOrdersOnZeroStock)
+              : blockOrdersOnZeroStock,
           waiterCanGenerateBill:
             dto.waiterCanGenerateBill !== undefined
               ? Boolean(dto.waiterCanGenerateBill)
@@ -215,6 +226,11 @@ export class StationsSettingsService {
           ...(dto.stationInventoryEnabled !== undefined
             ? {
                 stationInventoryEnabled: Boolean(dto.stationInventoryEnabled),
+              }
+            : {}),
+          ...(dto.blockOrdersOnZeroStock !== undefined
+            ? {
+                blockOrdersOnZeroStock: Boolean(dto.blockOrdersOnZeroStock),
               }
             : {}),
           ...(dto.waiterCanGenerateBill !== undefined
@@ -239,6 +255,7 @@ export class StationsSettingsService {
         select: {
           chefAssignmentEnabled: true,
           stationInventoryEnabled: true,
+          blockOrdersOnZeroStock: true,
           waiterCanGenerateBill: true,
           dispatcherCanGenerateBill: true,
           waiterFloorMode: true,
@@ -247,6 +264,7 @@ export class StationsSettingsService {
       });
       chefAssignmentEnabled = updated.chefAssignmentEnabled;
       stationInventoryEnabled = updated.stationInventoryEnabled;
+      blockOrdersOnZeroStock = updated.blockOrdersOnZeroStock;
       waiterCanGenerateBill = updated.waiterCanGenerateBill;
       dispatcherCanGenerateBill = updated.dispatcherCanGenerateBill;
       waiterFloorMode =
@@ -434,6 +452,7 @@ export class StationsSettingsService {
       branchId: targetBranchId,
       chefAssignmentEnabled,
       stationInventoryEnabled,
+      blockOrdersOnZeroStock,
       waiterCanGenerateBill,
       dispatcherCanGenerateBill,
       waiterFloorMode,

@@ -489,6 +489,8 @@ model BranchSettings {
   /// When true, waiter table meat orders get a short butcher ticket number on send.
   butcherTicketsEnabled                    Boolean  @default(false) @map("butcher_tickets_enabled")
   stationInventoryEnabled                  Boolean  @default(false) @map("station_inventory_enabled")
+  /// When true, block new POS / counter / QR orders if any recipe ingredient lacks sufficient stock at its depletion store.
+  blockOrdersOnZeroStock                   Boolean  @default(false) @map("block_orders_on_zero_stock")
   readyOverdueMinutes                      Int      @default(3) @map("ready_overdue_minutes")
   waiterCanGenerateBill                    Boolean  @default(false) @map("waiter_can_generate_bill")
   dispatcherCanGenerateBill                Boolean  @default(false) @map("dispatcher_can_generate_bill")
@@ -3838,4 +3840,25 @@ model SystemErrorEvent {
   @@index([source, lastSeenAt(sort: Desc)], map: "ix_system_error_events__source_last")
   @@index([tenantId, lastSeenAt(sort: Desc)], map: "ix_system_error_events__tenant_last")
   @@map("system_error_events")
+}
+
+model HelpTutorialVideo {
+  id             String   @id @default(uuid()) @db.Uuid
+  youtubeUrl     String   @map("youtube_url") @db.Text
+  youtubeVideoId String   @map("youtube_video_id") @db.VarChar(32)
+  title          String   @db.VarChar(180)
+  titleAm        String?  @map("title_am") @db.VarChar(180)
+  description    String?  @db.Text
+  descriptionAm  String?  @map("description_am") @db.Text
+  category       String   @default("OVERVIEW") @db.VarChar(60)
+  durationLabel  String?  @map("duration_label") @db.VarChar(20)
+  targetRoles    String[] @default([]) @map("target_roles")
+  isActive       Boolean  @default(true) @map("is_active")
+  sortOrder      Int      @default(0) @map("sort_order")
+  createdById    String?  @map("created_by_id") @db.Uuid
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@index([isActive, sortOrder], map: "ix_help_tutorial_videos__active_sort")
+  @@map("help_tutorial_videos")
 }

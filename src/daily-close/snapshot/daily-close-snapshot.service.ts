@@ -38,6 +38,8 @@ export class DailyCloseSnapshotService {
       waiterShifts,
       orderItems,
       stations,
+      negativeBalances,
+      pendingStationTransfers,
     ] = await Promise.all([
       db.bill.findMany({
         where: {
@@ -163,6 +165,42 @@ export class DailyCloseSnapshotService {
       db.preparationStation.findMany({
         where: { branchId },
       }),
+      typeof db.inventoryStockBalance?.findMany === 'function'
+        ? db.inventoryStockBalance.findMany({
+            where: {
+              onHandQty: { lt: 0 },
+              ingredient: { status: 'ACTIVE' },
+              OR: [
+                { branchId, locationId: null },
+                { location: { branchId, status: 'ACTIVE' } },
+              ],
+            },
+            include: {
+              ingredient: { select: { name: true, unit: true } },
+              location: { select: { name: true } },
+            },
+            orderBy: { onHandQty: 'asc' },
+            take: 50,
+          })
+        : Promise.resolve([]),
+      typeof db.inventoryTransfer?.findMany === 'function'
+        ? db.inventoryTransfer.findMany({
+            where: {
+              status: { in: ['SENT', 'IN_TRANSIT', 'ARRIVED'] },
+              toLocation: {
+                branchId,
+                type: 'STATION_STORE',
+                status: 'ACTIVE',
+              },
+            },
+            include: {
+              toLocation: { select: { name: true } },
+              _count: { select: { lines: true } },
+            },
+            orderBy: { createdAt: 'desc' },
+            take: 25,
+          })
+        : Promise.resolve([]),
     ]);
 
     const shifts = waiterShifts;
@@ -448,6 +486,24 @@ export class DailyCloseSnapshotService {
           entityId: waiter.shiftSessionId,
         });
       }
+    }
+
+    for (const bal of negativeBalances) {
+      const qtyStr = String(Number(Number(bal.onHandQty).toFixed(4)));
+      blockers.push({
+        code: 'NEGATIVE_INVENTORY_BALANCE',
+        message: `"${bal.ingredient.name}" at ${bal.location?.name ?? 'Store'} is negative (${qtyStr} ${bal.ingredient.unit}).`,
+        entityId: bal.id,
+      });
+    }
+
+    for (const transfer of pendingStationTransfers) {
+      const lineCount = transfer._count?.lines ?? 0;
+      blockers.push({
+        code: 'PENDING_STATION_TRANSFER',
+        message: `Unaccepted transfer to ${transfer.toLocation?.name ?? 'Station'} (${lineCount} item(s), ${transfer.status}).`,
+        entityId: transfer.id,
+      });
     }
 
     const raw = {

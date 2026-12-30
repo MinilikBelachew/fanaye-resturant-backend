@@ -270,9 +270,16 @@ export class ManagerReportsOverviewService {
   ) {
     const [ingredients, wasteEntries, receiveEntries] = await Promise.all([
       this.prisma.inventoryIngredient.findMany({
-        where: { tenantId, branchId, status: 'ACTIVE' },
+        where: { tenantId, status: 'ACTIVE' },
         include: {
-          balances: { where: { branchId } },
+          balances: {
+            where: {
+              OR: [
+                { branchId, locationId: null },
+                { location: { branchId, status: 'ACTIVE' } },
+              ],
+            },
+          },
         },
       }),
       this.prisma.inventoryLedgerEntry.findMany({
@@ -300,13 +307,20 @@ export class ManagerReportsOverviewService {
     let totalStockValue = 0;
     let lowStockCount = 0;
     for (const ing of ingredients) {
-      const onHand = (ing.balances ?? []).reduce(
+      const balances = ing.balances ?? [];
+      const onHand = balances.reduce(
         (sum, row) => sum + Number(row.onHandQty ?? 0),
         0,
       );
+      const hasNegativeBalance = balances.some(
+        (row) => Number(row.onHandQty ?? 0) < 0,
+      );
+      const par = Number(ing.parLevel ?? 0);
       const unitCost = Number(ing.unitCost ?? 0);
       totalStockValue += onHand * unitCost;
-      if (onHand <= Number(ing.parLevel ?? 0)) lowStockCount += 1;
+      if (hasNegativeBalance || (par > 0 ? onHand <= par : onHand < 0)) {
+        lowStockCount += 1;
+      }
     }
 
     let wasteQty = 0;
