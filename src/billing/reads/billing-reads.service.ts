@@ -26,6 +26,7 @@ import {
   toBillDto,
   toPaymentDto,
 } from '../shared/billing-format';
+import { formatTableSessionDisplayName } from '../../floor/shared/floor-session-label.util';
 
 @Injectable()
 export class BillingReadsService {
@@ -129,7 +130,10 @@ export class BillingReadsService {
         roomSessionId: request.roomSessionId,
         outsideOrderId: request.outsideOrderId,
         tableDisplayName: table
-          ? (table.displayNumber ?? table.displayName.replace(/^Table\s+/i, ''))
+          ? formatTableSessionDisplayName(
+              table,
+              request.tableSession?.customerName,
+            )
           : room
             ? `Room ${room.roomNumber}`
             : outside
@@ -137,6 +141,10 @@ export class BillingReadsService {
                 ? `Counter · ${outside.destinationName}`
                 : `Outside · ${outside.destinationName}`
               : 'Seating',
+        customerName:
+          request.tableSession?.customerName?.trim() ||
+          outside?.customerName?.trim() ||
+          null,
         waiter: {
           membershipId: request.requestedByMembershipId,
           displayName: request.requestedBy.employeeDisplayName,
@@ -235,7 +243,10 @@ export class BillingReadsService {
           'Server';
 
         const tableDisplayName = table
-          ? (table.displayNumber ?? table.displayName.replace(/^Table\s+/i, ''))
+          ? formatTableSessionDisplayName(
+              table,
+              bill.tableSession?.customerName,
+            )
           : room
             ? ('Room ' + room.roomNumber)
             : outside
@@ -247,6 +258,10 @@ export class BillingReadsService {
         return {
           ...toBillDto(bill),
           tableDisplayName,
+          customerName:
+            bill.tableSession?.customerName?.trim() ||
+            outside?.customerName?.trim() ||
+            null,
           waiterName: waiter,
           tableSessionVersion:
             bill.tableSession?.version ??
@@ -321,7 +336,7 @@ export class BillingReadsService {
             ${filter && filter !== 'ALL' ? Prisma.sql`AND check_status=${filter}` : Prisma.empty}
             ${
               term
-                ? Prisma.sql`AND (strpos(lower(label),lower(${term}))>0 OR strpos(lower(location),lower(${term}))>0
+                ? Prisma.sql`AND (strpos(lower(label),lower(${term}))>0 OR strpos(lower(coalesce(s.customer_name,'')),lower(${term}))>0 OR strpos(lower(location),lower(${term}))>0
               OR strpos(lower(waiter),lower(${term}))>0 OR strpos(lower(bill_number),lower(${term}))>0)`
                 : Prisma.empty
             }
@@ -459,11 +474,10 @@ export class BillingReadsService {
       return {
         tableSessionId: session.id,
         tableId: session.tableId,
-        tableDisplayName:
-          session.table?.displayNumber ??
-          session.table?.displayName ??
-          session.customerName ??
-          'Table',
+        tableDisplayName: session.table
+          ? formatTableSessionDisplayName(session.table, session.customerName)
+          : (session.customerName ?? 'Table'),
+        customerName: session.customerName?.trim() || null,
         locationName: session.table?.location?.name ?? 'Main Floor',
         sessionKind: session.sessionKind,
         status: session.status,
@@ -717,8 +731,15 @@ export class BillingReadsService {
         ((bill.tenant as any).entitlements?.[0]?.valueJson as any)
           ?.contactPhone ?? null,
       branchName: bill.branch.name,
-      tableName:
-        seating?.displayName ?? (room ? `Room ${room.roomNumber}` : null),
+      tableName: seating
+        ? formatTableSessionDisplayName(
+            seating,
+            bill.tableSession?.customerName,
+            true,
+          )
+        : room
+          ? `Room ${room.roomNumber}`
+          : null,
       isVip: Boolean(seating?.isVip || seating?.location?.isVip),
       subtotal: money(bill.subtotalAmount),
       total: money(bill.totalAmount),
@@ -784,13 +805,17 @@ export class BillingReadsService {
       );
     }
 
-    const seatingLabel =
-      bill.tableSession?.table.displayName ??
-      (bill.roomSession
+    const seatingLabel = bill.tableSession?.table
+      ? formatTableSessionDisplayName(
+          bill.tableSession.table,
+          bill.tableSession.customerName,
+          true,
+        )
+      : bill.roomSession
         ? `Room ${bill.roomSession.hotelRoom.roomNumber}`
         : bill.outsideOrder
           ? `Outside · ${bill.outsideOrder.destinationName}`
-          : 'Seating');
+          : 'Seating';
     const created = await this.prisma.notification.create({
       data: {
         tenantId: context.tenantId!,

@@ -31,6 +31,9 @@ export class TableLiveVisitDto {
   sessionStatus: string;
 
   @ApiPropertyOptional()
+  customerName?: string | null;
+
+  @ApiPropertyOptional()
   guestCount?: number | null;
 
   @ApiProperty()
@@ -103,6 +106,9 @@ export class TableDetailResponseDto {
 
   @ApiPropertyOptional({ type: () => TableLiveVisitDto })
   live?: TableLiveVisitDto | null;
+
+  @ApiPropertyOptional({ type: () => [TableLiveVisitDto] })
+  liveSessions?: TableLiveVisitDto[];
 
   @ApiProperty({ type: () => TableKpiPeriodDto })
   kpisToday: TableKpiPeriodDto;

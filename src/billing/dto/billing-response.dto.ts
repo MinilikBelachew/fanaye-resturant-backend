@@ -163,6 +163,10 @@ export class CashierBillRequestDto {
   @Expose()
   tableDisplayName: string;
 
+  @ApiPropertyOptional({ nullable: true })
+  @Expose()
+  customerName?: string | null;
+
   @ApiProperty()
   @Expose()
   waiter: { membershipId: string; displayName: string };
@@ -211,6 +215,10 @@ export class CashierActiveBillDto extends BillDto {
   @ApiProperty()
   @Expose()
   tableDisplayName: string;
+
+  @ApiPropertyOptional({ nullable: true })
+  @Expose()
+  customerName?: string | null;
 
   @ApiProperty()
   @Expose()

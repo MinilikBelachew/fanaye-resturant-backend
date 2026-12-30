@@ -43,6 +43,7 @@ import {
   loadReceiptImage,
   resolveVerifyBank,
 } from '../shared/billing-receipt';
+import { formatTableSessionDisplayName } from '../../floor/shared/floor-session-label.util';
 
 @Injectable()
 export class BillingPaymentsService {
@@ -751,6 +752,7 @@ export class BillingPaymentsService {
                   select: {
                     status: true,
                     closedAt: true,
+                    customerName: true,
                     table: {
                       select: { displayNumber: true, displayName: true },
                     },
@@ -1045,6 +1047,7 @@ export class BillingPaymentsService {
     tableSession?: {
       status: string;
       closedAt: Date | null;
+      customerName?: string | null;
       table?: {
         displayNumber: string | null;
         displayName: string;
@@ -1071,9 +1074,10 @@ export class BillingPaymentsService {
     if (table && bill.tableSession) {
       return {
         kind: 'table',
-        displayName:
-          table.displayNumber ??
-          table.displayName.replace(/^Table\s+/i, ''),
+        displayName: formatTableSessionDisplayName(
+          table,
+          bill.tableSession.customerName,
+        ),
         sessionStatus: bill.tableSession.status,
         closed:
           bill.tableSession.status === 'CLOSED' ||

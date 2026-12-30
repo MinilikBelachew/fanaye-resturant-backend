@@ -130,6 +130,8 @@ export class StationsService {
       branchId?: string;
       chefAssignmentEnabled?: boolean;
       stationInventoryEnabled?: boolean;
+      blockOrdersOnZeroStock?: boolean;
+      allowMultipleSessionsPerTable?: boolean;
       kitchenOrderSoundEnabled?: boolean;
       kitchenOrderSoundPreset?: string;
       kitchenOrderVoiceAnnounceEnabled?: boolean;

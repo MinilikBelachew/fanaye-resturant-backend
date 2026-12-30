@@ -492,6 +492,8 @@ model BranchSettings {
   stationInventoryEnabled                  Boolean  @default(false) @map("station_inventory_enabled")
   /// When true, block new POS / counter / QR orders if any recipe ingredient lacks sufficient stock at its depletion store.
   blockOrdersOnZeroStock                   Boolean  @default(false) @map("block_orders_on_zero_stock")
+  /// When true, multiple customer sessions (tabs & separate bills) can be open on one dining table simultaneously.
+  allowMultipleSessionsPerTable            Boolean  @default(false) @map("allow_multiple_sessions_per_table")
   readyOverdueMinutes                      Int      @default(3) @map("ready_overdue_minutes")
   waiterCanGenerateBill                    Boolean  @default(false) @map("waiter_can_generate_bill")
   dispatcherCanGenerateBill                Boolean  @default(false) @map("dispatcher_can_generate_bill")

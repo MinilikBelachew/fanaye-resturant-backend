@@ -62,6 +62,10 @@ export class FloorTableDto {
 
   @ApiPropertyOptional()
   @Expose()
+  customerName?: string | null;
+
+  @ApiPropertyOptional()
+  @Expose()
   visitStartedAt: Date | null;
 
   @ApiPropertyOptional()
@@ -111,9 +115,75 @@ export class FloorTableDto {
   @ApiProperty()
   @Expose()
   version: number;
+
+  @ApiPropertyOptional({ description: 'Total open customer tabs on this table' })
+  @Expose()
+  openSessionCount?: number;
+
+  @ApiPropertyOptional({ type: () => [FloorTableSessionSummaryDto] })
+  @Expose()
+  sessions?: FloorTableSessionSummaryDto[];
+}
+
+export class FloorTableSessionSummaryDto {
+  @ApiProperty()
+  @Expose()
+  tableSessionId: string;
+
+  @ApiProperty()
+  @Expose()
+  sessionStatus: string;
+
+  @ApiPropertyOptional()
+  @Expose()
+  customerName: string | null;
+
+  @ApiPropertyOptional()
+  @Expose()
+  guestCount: number | null;
+
+  @ApiProperty()
+  @Expose()
+  openedAt: Date;
+
+  @ApiProperty()
+  @Expose()
+  primaryWaiterMembershipId: string;
+
+  @ApiProperty()
+  @Expose()
+  waiterName: string;
+
+  @ApiProperty()
+  @Expose()
+  mine: boolean;
+
+  @ApiProperty()
+  @Expose()
+  readyItemCount: number;
+
+  @ApiProperty()
+  @Expose()
+  cookingItemCount: number;
+
+  @ApiProperty()
+  @Expose()
+  delayedItemCount: number;
+
+  @ApiProperty()
+  @Expose()
+  itemCount: number;
+
+  @ApiProperty()
+  @Expose()
+  version: number;
 }
 
 export class FloorTablesResponseDto {
+  @ApiPropertyOptional()
+  @Expose()
+  allowMultipleSessionsPerTable?: boolean;
+
   @ApiProperty({ type: () => [FloorLocationDto] })
   @Expose()
   locations: FloorLocationDto[];

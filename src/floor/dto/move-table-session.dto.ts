@@ -23,11 +23,27 @@ export class MoveTableSessionDto {
 
   @ApiPropertyOptional({
     description:
-      'Required when the target table already has an open session (merge).',
+      'Required when the target table already has an open session and multi-session new-tab move is not chosen (merge).',
   })
   @IsOptional()
   @IsBoolean()
   confirmMerge?: boolean;
+
+  @ApiPropertyOptional({
+    description:
+      'When true and multi-session tables are enabled, move onto an occupied table as a separate customer tab.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  asNewTab?: boolean;
+
+  @ApiPropertyOptional({
+    description:
+      'Target open session ID when merging onto a table that has multiple open sessions.',
+  })
+  @IsOptional()
+  @IsUUID()
+  targetTableSessionId?: string;
 
   @ApiPropertyOptional({
     example: '3101',

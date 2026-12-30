@@ -82,6 +82,7 @@ export class StationsSettingsService {
           chefAssignmentEnabled: true,
           stationInventoryEnabled: true,
           blockOrdersOnZeroStock: true,
+          allowMultipleSessionsPerTable: true,
           waiterCanGenerateBill: true,
           dispatcherCanGenerateBill: true,
           waiterFloorMode: true,
@@ -98,6 +99,8 @@ export class StationsSettingsService {
       chefAssignmentEnabled: settings?.chefAssignmentEnabled ?? false,
       stationInventoryEnabled: settings?.stationInventoryEnabled ?? false,
       blockOrdersOnZeroStock: settings?.blockOrdersOnZeroStock ?? false,
+      allowMultipleSessionsPerTable:
+        settings?.allowMultipleSessionsPerTable ?? false,
       waiterCanGenerateBill: settings?.waiterCanGenerateBill ?? false,
       dispatcherCanGenerateBill: settings?.dispatcherCanGenerateBill ?? false,
       waiterFloorMode:
@@ -120,6 +123,7 @@ export class StationsSettingsService {
       chefAssignmentEnabled?: boolean;
       stationInventoryEnabled?: boolean;
       blockOrdersOnZeroStock?: boolean;
+      allowMultipleSessionsPerTable?: boolean;
       kitchenOrderSoundEnabled?: boolean;
       kitchenOrderSoundPreset?: string;
       kitchenOrderVoiceAnnounceEnabled?: boolean;
@@ -150,6 +154,7 @@ export class StationsSettingsService {
         chefAssignmentEnabled: true,
         stationInventoryEnabled: true,
         blockOrdersOnZeroStock: true,
+        allowMultipleSessionsPerTable: true,
         waiterCanGenerateBill: true,
         dispatcherCanGenerateBill: true,
         waiterFloorMode: true,
@@ -162,6 +167,8 @@ export class StationsSettingsService {
       existingSettings?.stationInventoryEnabled ?? false;
     let blockOrdersOnZeroStock =
       existingSettings?.blockOrdersOnZeroStock ?? false;
+    let allowMultipleSessionsPerTable =
+      existingSettings?.allowMultipleSessionsPerTable ?? false;
     let waiterCanGenerateBill =
       existingSettings?.waiterCanGenerateBill ?? false;
     let dispatcherCanGenerateBill =
@@ -186,6 +193,7 @@ export class StationsSettingsService {
       dto.chefAssignmentEnabled !== undefined ||
       dto.stationInventoryEnabled !== undefined ||
       dto.blockOrdersOnZeroStock !== undefined ||
+      dto.allowMultipleSessionsPerTable !== undefined ||
       dto.waiterCanGenerateBill !== undefined ||
       dto.dispatcherCanGenerateBill !== undefined ||
       nextFloorMode !== undefined ||
@@ -208,6 +216,10 @@ export class StationsSettingsService {
             dto.blockOrdersOnZeroStock !== undefined
               ? Boolean(dto.blockOrdersOnZeroStock)
               : blockOrdersOnZeroStock,
+          allowMultipleSessionsPerTable:
+            dto.allowMultipleSessionsPerTable !== undefined
+              ? Boolean(dto.allowMultipleSessionsPerTable)
+              : allowMultipleSessionsPerTable,
           waiterCanGenerateBill:
             dto.waiterCanGenerateBill !== undefined
               ? Boolean(dto.waiterCanGenerateBill)
@@ -233,6 +245,13 @@ export class StationsSettingsService {
                 blockOrdersOnZeroStock: Boolean(dto.blockOrdersOnZeroStock),
               }
             : {}),
+          ...(dto.allowMultipleSessionsPerTable !== undefined
+            ? {
+                allowMultipleSessionsPerTable: Boolean(
+                  dto.allowMultipleSessionsPerTable,
+                ),
+              }
+            : {}),
           ...(dto.waiterCanGenerateBill !== undefined
             ? {
                 waiterCanGenerateBill: Boolean(dto.waiterCanGenerateBill),
@@ -256,6 +275,7 @@ export class StationsSettingsService {
           chefAssignmentEnabled: true,
           stationInventoryEnabled: true,
           blockOrdersOnZeroStock: true,
+          allowMultipleSessionsPerTable: true,
           waiterCanGenerateBill: true,
           dispatcherCanGenerateBill: true,
           waiterFloorMode: true,
@@ -265,6 +285,7 @@ export class StationsSettingsService {
       chefAssignmentEnabled = updated.chefAssignmentEnabled;
       stationInventoryEnabled = updated.stationInventoryEnabled;
       blockOrdersOnZeroStock = updated.blockOrdersOnZeroStock;
+      allowMultipleSessionsPerTable = updated.allowMultipleSessionsPerTable;
       waiterCanGenerateBill = updated.waiterCanGenerateBill;
       dispatcherCanGenerateBill = updated.dispatcherCanGenerateBill;
       waiterFloorMode =
@@ -453,6 +474,7 @@ export class StationsSettingsService {
       chefAssignmentEnabled,
       stationInventoryEnabled,
       blockOrdersOnZeroStock,
+      allowMultipleSessionsPerTable,
       waiterCanGenerateBill,
       dispatcherCanGenerateBill,
       waiterFloorMode,

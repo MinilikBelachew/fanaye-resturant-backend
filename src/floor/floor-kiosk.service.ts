@@ -341,7 +341,11 @@ export class FloorKioskService implements OnModuleInit {
       }),
       this.prisma.branchSettings.findUnique({
         where: { branchId },
-        select: { readyOverdueMinutes: true, floorKioskViewMode: true },
+        select: {
+          readyOverdueMinutes: true,
+          floorKioskViewMode: true,
+          allowMultipleSessionsPerTable: true,
+        },
       }),
       this.getCurrentShiftCoverageMap(branchId),
       this.prisma.diningTable.findMany({
@@ -359,14 +363,13 @@ export class FloorKioskService implements OnModuleInit {
           },
           sessions: {
             where: { closedAt: null, status: { not: 'CLOSED' } },
-            orderBy: { openedAt: 'desc' },
-            take: 1,
+            orderBy: { openedAt: 'asc' },
             include: {
               primaryWaiter: {
                 select: { id: true, employeeDisplayName: true },
               },
               orderItems: {
-                where: { state: 'READY' },
+                where: { state: 'READY', cancelledAt: null },
                 orderBy: { readyAt: 'asc' },
                 select: {
                   id: true,
@@ -392,7 +395,11 @@ export class FloorKioskService implements OnModuleInit {
           : ('TABLE_GRID' as const),
       serverTime: new Date().toISOString(),
       tables: tables.map((table) => {
-        const activeSession = table.sessions[0] ?? null;
+        const openSessions = table.sessions ?? [];
+        const activeSession =
+          openSessions.find((s) => s.orderItems.length > 0) ??
+          openSessions[0] ??
+          null;
         const shiftCoverage = coverageMap.get(table.id) ?? null;
 
         const assignedWaiterId =
@@ -406,13 +413,15 @@ export class FloorKioskService implements OnModuleInit {
           table.assignedWaiter?.employeeDisplayName ??
           null;
 
-        const readyItems = (activeSession?.orderItems ?? []).map((oi) => ({
-          id: oi.id,
-          name: oi.itemNameSnapshot,
-          quantity: oi.quantity,
-          stationName: oi.stationNameSnapshot,
-          readyAt: oi.readyAt?.toISOString() ?? null,
-        }));
+        const readyItems = openSessions
+          .flatMap((s) => s.orderItems ?? [])
+          .map((oi) => ({
+            id: oi.id,
+            name: oi.itemNameSnapshot,
+            quantity: oi.quantity,
+            stationName: oi.stationNameSnapshot,
+            readyAt: oi.readyAt?.toISOString() ?? null,
+          }));
 
         const oldestReadyAt =
           readyItems.find((ri) => ri.readyAt)?.readyAt ?? null;
@@ -476,34 +485,39 @@ export class FloorKioskService implements OnModuleInit {
       );
     }
 
-    const table = await this.prisma.diningTable.findFirst({
-      where: {
-        id: dto.tableId,
-        tenantId,
-        branchId,
-        archivedAt: null,
-        location: { NOT: { code: 'CALL_PICKUP' } },
-      },
-      include: {
-        assignedWaiter: {
-          select: { id: true, employeeDisplayName: true },
+    const [branchSettings, table] = await Promise.all([
+      this.prisma.branchSettings.findUnique({
+        where: { branchId },
+        select: { allowMultipleSessionsPerTable: true },
+      }),
+      this.prisma.diningTable.findFirst({
+        where: {
+          id: dto.tableId,
+          tenantId,
+          branchId,
+          archivedAt: null,
+          location: { NOT: { code: 'CALL_PICKUP' } },
         },
-        sessions: {
-          where: { closedAt: null, status: { not: 'CLOSED' } },
-          orderBy: { openedAt: 'desc' },
-          take: 1,
-          include: {
-            primaryWaiter: {
-              select: { id: true, employeeDisplayName: true },
-            },
-            assignments: {
-              where: { releasedAt: null },
-              select: { waiterMembershipId: true },
+        include: {
+          assignedWaiter: {
+            select: { id: true, employeeDisplayName: true },
+          },
+          sessions: {
+            where: { closedAt: null, status: { not: 'CLOSED' } },
+            orderBy: { openedAt: 'asc' },
+            include: {
+              primaryWaiter: {
+                select: { id: true, employeeDisplayName: true },
+              },
+              assignments: {
+                where: { releasedAt: null },
+                select: { waiterMembershipId: true },
+              },
             },
           },
         },
-      },
-    });
+      }),
+    ]);
 
     if (!table) {
       throw new NotFoundException('Table not found.');
@@ -514,9 +528,19 @@ export class FloorKioskService implements OnModuleInit {
       staffCtx.roleCode === 'MANAGER' ||
       staffCtx.roleCode === 'FNB_MANAGER';
 
-    const activeSession = table.sessions[0] ?? null;
+    const allowMulti = Boolean(branchSettings?.allowMultipleSessionsPerTable);
+    const activeSession =
+      table.sessions.find(
+        (s) =>
+          s.primaryWaiterMembershipId === staffCtx.staffMembershipId ||
+          s.assignments.some(
+            (a) => a.waiterMembershipId === staffCtx.staffMembershipId,
+          ),
+      ) ??
+      table.sessions[0] ??
+      null;
 
-    if (!isManagerOrOwner) {
+    if (!isManagerOrOwner && !allowMulti) {
       if (activeSession) {
         const ownsSession =
           activeSession.primaryWaiterMembershipId ===

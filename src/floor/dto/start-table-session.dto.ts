@@ -3,6 +3,7 @@ import { Type } from 'class-transformer';
 import {
   IsIn,
   IsInt,
+  IsNotEmpty,
   IsOptional,
   IsString,
   IsUUID,
@@ -38,4 +39,19 @@ export class StartTableSessionDto {
   @IsString()
   @MaxLength(40)
   customerPhone?: string;
+}
+
+export class UpdateTableSessionCustomerDto {
+  @ApiProperty({ example: 'Abebe' })
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(120)
+  customerName: string;
+
+  @ApiPropertyOptional({ example: 1 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  expectedVersion?: number;
 }

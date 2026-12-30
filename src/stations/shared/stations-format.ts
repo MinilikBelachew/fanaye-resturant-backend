@@ -9,6 +9,7 @@ import {
   type StationWorkflowMode,
 } from '../dto/create-station.dto';
 import { StationQueueItemDto } from '../dto/station-queue-response.dto';
+import { formatTableSessionDisplayName } from '../../floor/shared/floor-session-label.util';
 import {
   ACTIVE_COOKING,
   DEFAULT_STATES,
@@ -236,10 +237,7 @@ export function callPickupLabel(
     return name ? `Call · ${name}` : 'Call pickup';
   }
   if (!session.table) return 'Seating';
-  return (
-    session.table.displayNumber ??
-    session.table.displayName.replace(/^Table\s+/i, '')
-  );
+  return formatTableSessionDisplayName(session.table, session.customerName);
 }
 
 export function toTicketDto(item: TicketRecord): StationQueueItemDto {

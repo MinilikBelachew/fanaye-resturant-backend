@@ -9,7 +9,14 @@ import { Prisma } from '@prisma/client';
 import { CaslService } from '../../casl/casl.service';
 import { PrismaService } from '../../database/prisma.service';
 import { AuthContextDto } from '../../identity/dto/auth-context.dto';
-import { StartTableSessionDto } from '../dto/start-table-session.dto';
+import {
+  StartTableSessionDto,
+  UpdateTableSessionCustomerDto,
+} from '../dto/start-table-session.dto';
+import {
+  resolveNextAutoCustomerName,
+  syncDiningTableOccupancyTx,
+} from '../shared/floor-session-label.util';
 import {
   CloseTableSessionDto,
   ForceCloseSessionDto,
@@ -85,23 +92,57 @@ export class FloorSessionsService {
       });
     }
 
-    const open = await this.prisma.tableSession.findFirst({
-      where: { tableId: table.id, ...OPEN_SESSION },
-    });
-    if (open || table.status === 'OCCUPIED') {
-      throw new ConflictException({
-        status: 409,
-        code: 'TABLE_NOT_AVAILABLE',
-        errors: { table: 'TABLE_NOT_AVAILABLE' },
-      });
-    }
-
     const now = new Date();
     const day = await this.access.resolveBranchBusinessDay(context.branchId, now);
     const businessDate = day.businessDate;
 
     try {
       const created = await this.prisma.$transaction(async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${table.id}, 3))`;
+
+        const branchSettings = await tx.branchSettings.findUnique({
+          where: { branchId: context.branchId! },
+          select: { allowMultipleSessionsPerTable: true },
+        });
+        const allowMulti = Boolean(
+          branchSettings?.allowMultipleSessionsPerTable,
+        );
+
+        const openSessions = await tx.tableSession.findMany({
+          where: { tableId: table.id, ...OPEN_SESSION },
+          orderBy: { openedAt: 'asc' },
+          select: { id: true, openedAt: true, customerName: true },
+        });
+
+        if (
+          !allowMulti &&
+          (openSessions.length > 0 || table.status === 'OCCUPIED')
+        ) {
+          throw new ConflictException({
+            status: 409,
+            code: 'TABLE_NOT_AVAILABLE',
+            errors: { table: 'TABLE_NOT_AVAILABLE' },
+          });
+        }
+
+        let resolvedCustomerName = dto.customerName?.trim() || null;
+        if (!resolvedCustomerName && allowMulti) {
+          if (openSessions.length === 0) {
+            resolvedCustomerName = 'Customer 1';
+          } else {
+            const sittingSessions = await tx.tableSession.findMany({
+              where: {
+                tableId: table.id,
+                openedAt: { gte: openSessions[0].openedAt },
+              },
+              select: { customerName: true },
+            });
+            resolvedCustomerName = resolveNextAutoCustomerName(
+              sittingSessions.map((s) => s.customerName),
+            );
+          }
+        }
+
         const session = await tx.tableSession.create({
           data: {
             tenantId: context.tenantId!,
@@ -111,6 +152,8 @@ export class FloorSessionsService {
             primaryWaiterMembershipId: context.staffMembershipId!,
             primaryWaiterShiftSessionId: context.shiftSessionId!,
             sessionKind: 'DINE_IN',
+            customerName: resolvedCustomerName,
+            customerPhone: dto.customerPhone?.trim() || null,
             guestCount: dto.guestCount ?? null,
             status: 'OPEN',
             openedAt: now,
@@ -256,10 +299,7 @@ export class FloorSessionsService {
           primaryWaiter: true,
         },
       });
-      await tx.diningTable.update({
-        where: { id: session.tableId },
-        data: { status: 'AVAILABLE', version: { increment: 1 } },
-      });
+      await syncDiningTableOccupancyTx(tx, session.tableId);
       await tx.tableAssignment.updateMany({
         where: { tableSessionId: session.id, releasedAt: null },
         data: { releasedAt: new Date() },
@@ -350,10 +390,7 @@ export class FloorSessionsService {
             primaryWaiter: true,
           },
         });
-        await tx.diningTable.update({
-          where: { id: session.tableId },
-          data: { status: 'AVAILABLE', version: { increment: 1 } },
-        });
+        await syncDiningTableOccupancyTx(tx, session.tableId);
         await tx.tableAssignment.updateMany({
           where: { tableSessionId: session.id, releasedAt: null },
           data: { releasedAt: new Date() },
@@ -431,10 +468,7 @@ export class FloorSessionsService {
           primaryWaiter: true,
         },
       });
-      await tx.diningTable.update({
-        where: { id: session.tableId },
-        data: { status: 'AVAILABLE', version: { increment: 1 } },
-      });
+      await syncDiningTableOccupancyTx(tx, session.tableId);
       await tx.tableAssignment.updateMany({
         where: { tableSessionId: session.id, releasedAt: null },
         data: { releasedAt: new Date() },
@@ -517,6 +551,72 @@ export class FloorSessionsService {
     return this.reads.toSessionDto(updated, context.staffMembershipId);
   }
 
+  async updateCustomerName(
+    userId: string,
+    tableSessionId: string,
+    dto: UpdateTableSessionCustomerDto,
+  ): Promise<TableSessionResponseDto> {
+    const context = await this.access.requireSessionActor(userId);
+    const trimmed = dto.customerName?.trim();
+    if (!trimmed) {
+      throw new UnprocessableEntityException({
+        status: 422,
+        errors: { customerName: 'Customer name cannot be empty.' },
+      });
+    }
+
+    const session = await this.prisma.tableSession.findFirst({
+      where: { id: tableSessionId, branchId: context.branchId! },
+      include: {
+        table: { include: { location: true } },
+        primaryWaiter: true,
+        assignments: {
+          where: { releasedAt: null },
+          select: { waiterMembershipId: true },
+        },
+      },
+    });
+    if (!session) {
+      throw new NotFoundException('Table session not found.');
+    }
+
+    const isAssigned = session.assignments.some(
+      (a) => a.waiterMembershipId === context.staffMembershipId,
+    );
+    if (!isAssigned) {
+      await this.access.assertCanManageSession(context, session);
+    }
+
+    if (session.status === 'CLOSED' || session.closedAt) {
+      throw new UnprocessableEntityException({
+        status: 422,
+        errors: { session: 'alreadyClosed' },
+      });
+    }
+
+    if (dto.expectedVersion != null && session.version !== dto.expectedVersion) {
+      throw new ConflictException({
+        status: 409,
+        errors: { version: 'stale' },
+        expectedVersion: session.version,
+      });
+    }
+
+    const updated = await this.prisma.tableSession.update({
+      where: { id: session.id },
+      data: {
+        customerName: trimmed.slice(0, 120),
+        version: { increment: 1 },
+      },
+      include: {
+        table: { include: { location: true } },
+        primaryWaiter: true,
+      },
+    });
+
+    return this.reads.toSessionDto(updated, context.staffMembershipId);
+  }
+
   async moveSession(
     userId: string,
     tableSessionId: string,
@@ -541,25 +641,31 @@ export class FloorSessionsService {
       return this.reads.toSessionDto(session, context.staffMembershipId);
     }
 
-    const targetTable = await this.prisma.diningTable.findFirst({
-      where: {
-        id: dto.targetTableId,
-        branchId: context.branchId!,
-        archivedAt: null,
-      },
-      include: {
-        location: true,
-        sessions: {
-          where: OPEN_SESSION,
-          include: {
-            bill: true,
-            primaryWaiter: true,
-            table: { include: { location: true } },
-          },
-          take: 1,
+    const [targetTable, branchSettings] = await Promise.all([
+      this.prisma.diningTable.findFirst({
+        where: {
+          id: dto.targetTableId,
+          branchId: context.branchId!,
+          archivedAt: null,
         },
-      },
-    });
+        include: {
+          location: true,
+          sessions: {
+            where: OPEN_SESSION,
+            orderBy: { openedAt: 'asc' },
+            include: {
+              bill: true,
+              primaryWaiter: true,
+              table: { include: { location: true } },
+            },
+          },
+        },
+      }),
+      this.prisma.branchSettings.findUnique({
+        where: { branchId: context.branchId! },
+        select: { allowMultipleSessionsPerTable: true },
+      }),
+    ]);
     if (!targetTable) {
       throw new NotFoundException('Target table not found.');
     }
@@ -569,8 +675,14 @@ export class FloorSessionsService {
       );
     }
 
-    const targetSession = targetTable.sessions[0] ?? null;
-    if (targetSession) {
+    const allowMulti = Boolean(branchSettings?.allowMultipleSessionsPerTable);
+    const targetSessions = targetTable.sessions;
+    const shouldMoveAsNewTab = Boolean(dto.asNewTab && allowMulti);
+    const targetSession =
+      (dto.targetTableSessionId
+        ? targetSessions.find((s) => s.id === dto.targetTableSessionId)
+        : targetSessions[0]) ?? null;
+    if (targetSessions.length > 0 && !shouldMoveAsNewTab) {
       if (!dto.confirmMerge) {
         throw new ConflictException({
           status: 409,
@@ -578,10 +690,24 @@ export class FloorSessionsService {
           errors: {
             targetTableId: 'Target table is occupied. Confirm merge to continue.',
           },
-          targetTableSessionId: targetSession.id,
-          targetWaiterMembershipId: targetSession.primaryWaiterMembershipId,
-          targetWaiterName: targetSession.primaryWaiter.employeeDisplayName,
+          allowNewTabMove: allowMulti,
+          targetTableSessionId: targetSession?.id ?? targetSessions[0].id,
+          targetWaiterMembershipId:
+            targetSession?.primaryWaiterMembershipId ??
+            targetSessions[0].primaryWaiterMembershipId,
+          targetWaiterName:
+            targetSession?.primaryWaiter.employeeDisplayName ??
+            targetSessions[0].primaryWaiter.employeeDisplayName,
+          targetSessions: targetSessions.map((s) => ({
+            tableSessionId: s.id,
+            customerName: s.customerName,
+            waiterMembershipId: s.primaryWaiterMembershipId,
+            waiterName: s.primaryWaiter.employeeDisplayName,
+          })),
         });
+      }
+      if (!targetSession) {
+        throw new NotFoundException('Target table session not found.');
       }
       this.access.assertSessionTransferable(targetSession.status);
       if (
@@ -616,19 +742,31 @@ export class FloorSessionsService {
       );
     }
 
+    const nextCustomerName = (() => {
+      if (!shouldMoveAsNewTab) return session.customerName;
+      const cur = session.customerName?.trim();
+      const targetNames = targetSessions.map((s) => s.customerName);
+      if (!cur) return resolveNextAutoCustomerName(targetNames);
+      const collides = targetNames.some(
+        (n) => n?.trim().toLowerCase() === cur.toLowerCase(),
+      );
+      if (collides && /^customer\s+\d+$/i.test(cur)) {
+        return resolveNextAutoCustomerName(targetNames);
+      }
+      return cur;
+    })();
+
     const now = new Date();
     const updated = await this.prisma.$transaction(async (tx) => {
       await tx.tableSession.update({
         where: { id: session.id },
         data: {
           tableId: targetTable.id,
+          ...(shouldMoveAsNewTab ? { customerName: nextCustomerName } : {}),
           version: { increment: 1 },
         },
       });
-      await tx.diningTable.update({
-        where: { id: session.tableId },
-        data: { status: 'AVAILABLE', version: { increment: 1 } },
-      });
+      await syncDiningTableOccupancyTx(tx, session.tableId);
       await tx.diningTable.update({
         where: { id: targetTable.id },
         data: { status: 'OCCUPIED', version: { increment: 1 } },
@@ -765,10 +903,7 @@ export class FloorSessionsService {
           version: { increment: 1 },
         },
       });
-      await tx.diningTable.update({
-        where: { id: source.tableId },
-        data: { status: 'AVAILABLE', version: { increment: 1 } },
-      });
+      await syncDiningTableOccupancyTx(tx, source.tableId);
 
       return tx.tableSession.findFirstOrThrow({
         where: { id: target.id },

@@ -7,6 +7,7 @@ import {
   HttpStatus,
   Param,
   ParseUUIDPipe,
+  Patch,
   Post,
   Request,
   UseGuards,
@@ -19,7 +20,10 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 import { FloorService } from './floor.service';
-import { StartTableSessionDto } from './dto/start-table-session.dto';
+import {
+  StartTableSessionDto,
+  UpdateTableSessionCustomerDto,
+} from './dto/start-table-session.dto';
 import {
   CloseTableSessionDto,
   ForceCloseSessionDto,
@@ -90,6 +94,20 @@ export class TableSessionsController {
     @Body() dto: ForceCloseSessionDto,
   ): Promise<TableSessionResponseDto> {
     return this.floorService.forceCloseSession(
+      String(request.user.id),
+      id,
+      dto,
+    );
+  }
+
+  @Patch(':id/customer-name')
+  @ApiOkResponse({ type: TableSessionResponseDto })
+  updateCustomerName(
+    @Request() request,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: UpdateTableSessionCustomerDto,
+  ): Promise<TableSessionResponseDto> {
+    return this.floorService.updateSessionCustomerName(
       String(request.user.id),
       id,
       dto,

@@ -26,6 +26,7 @@ import {
   READY_STATE,
   BranchBusinessDay,
 } from '../shared/floor-constants';
+import { syncDiningTableOccupancyTx } from '../shared/floor-session-label.util';
 
 @Injectable()
 export class FloorReadsService {
@@ -366,10 +367,9 @@ export class FloorReadsService {
           version: { increment: 1 },
         },
       });
-      await tx.diningTable.updateMany({
-        where: { id: { in: tableIds } },
-        data: { status: 'AVAILABLE', version: { increment: 1 } },
-      });
+      for (const tableId of tableIds) {
+        await syncDiningTableOccupancyTx(tx, tableId);
+      }
       await tx.tableAssignment.updateMany({
         where: { tableSessionId: { in: sessionIds }, releasedAt: null },
         data: { releasedAt: now },
@@ -402,58 +402,70 @@ export class FloorReadsService {
       await this.autoClosePastDayTables(context.branchId, day);
     }
 
-    const locations = await this.prisma.tableLocation.findMany({
-      where: {
-        branchId: context.branchId!,
-        status: 'ACTIVE',
-        archivedAt: null,
-        NOT: { code: CALL_PICKUP_LOCATION },
-      },
-      select: {
-        id: true,
-        code: true,
-        name: true,
-        sortOrder: true,
-        isVip: true,
-      },
-      orderBy: { sortOrder: 'asc' },
-    });
-
-    // Slim select: UI only needs location scalars + open session waiter name + item states.
-    const tables = await this.prisma.diningTable.findMany({
-      where: {
-        branchId: context.branchId!,
-        archivedAt: null,
-        location: { NOT: { code: CALL_PICKUP_LOCATION } },
-      },
-      select: {
-        id: true,
-        displayName: true,
-        displayNumber: true,
-        locationId: true,
-        status: true,
-        isVip: true,
-        version: true,
-        location: {
-          select: { name: true, code: true, isVip: true, sortOrder: true },
+    const [branchSettings, locations, tables] = await Promise.all([
+      this.prisma.branchSettings.findUnique({
+        where: { branchId: context.branchId! },
+        select: { allowMultipleSessionsPerTable: true },
+      }),
+      this.prisma.tableLocation.findMany({
+        where: {
+          branchId: context.branchId!,
+          status: 'ACTIVE',
+          archivedAt: null,
+          NOT: { code: CALL_PICKUP_LOCATION },
         },
-        sessions: {
-          where: OPEN_SESSION,
-          take: 1,
-          select: {
-            id: true,
-            status: true,
-            openedAt: true,
-            guestCount: true,
-            primaryWaiterMembershipId: true,
-            version: true,
-            primaryWaiter: { select: { employeeDisplayName: true } },
-            orderItems: { select: { state: true } },
+        select: {
+          id: true,
+          code: true,
+          name: true,
+          sortOrder: true,
+          isVip: true,
+        },
+        orderBy: { sortOrder: 'asc' },
+      }),
+      // Slim select: UI only needs location scalars + open sessions + item states.
+      this.prisma.diningTable.findMany({
+        where: {
+          branchId: context.branchId!,
+          archivedAt: null,
+          location: { NOT: { code: CALL_PICKUP_LOCATION } },
+        },
+        select: {
+          id: true,
+          displayName: true,
+          displayNumber: true,
+          locationId: true,
+          status: true,
+          isVip: true,
+          version: true,
+          location: {
+            select: { name: true, code: true, isVip: true, sortOrder: true },
+          },
+          sessions: {
+            where: OPEN_SESSION,
+            orderBy: { openedAt: 'asc' },
+            select: {
+              id: true,
+              status: true,
+              customerName: true,
+              openedAt: true,
+              guestCount: true,
+              primaryWaiterMembershipId: true,
+              version: true,
+              primaryWaiter: { select: { employeeDisplayName: true } },
+              orderItems: {
+                where: { cancelledAt: null },
+                select: { state: true },
+              },
+            },
           },
         },
-      },
-      orderBy: [{ location: { sortOrder: 'asc' } }, { sortOrder: 'asc' }],
-    });
+        orderBy: [{ location: { sortOrder: 'asc' } }, { sortOrder: 'asc' }],
+      }),
+    ]);
+    const allowMultipleSessionsPerTable = Boolean(
+      branchSettings?.allowMultipleSessionsPerTable,
+    );
 
     const shiftDefinitionId = await this.access.resolveActiveShiftDefinitionId(
       context,
@@ -482,12 +494,23 @@ export class FloorReadsService {
     }
 
     const data: FloorTableDto[] = tables.map((table) => {
-      const session = table.sessions[0] ?? null;
-      const items = session?.orderItems ?? [];
+      const openSessions = table.sessions ?? [];
+      const mineSessions = openSessions.filter(
+        (s) => s.primaryWaiterMembershipId === context.staffMembershipId,
+      );
+      const session = mineSessions[0] ?? openSessions[0] ?? null;
+      const itemsToAggregate =
+        mineSessions.length > 0
+          ? mineSessions.flatMap((s) => s.orderItems ?? [])
+          : openSessions.flatMap((s) => s.orderItems ?? []);
       const effectiveVip = Boolean(table.isVip || table.location.isVip);
       const covered = coverageByTable.get(table.id);
       const assignedWaiterMembershipId = covered?.id ?? null;
       const assignedWaiterName = covered?.name ?? null;
+      const guestSum = openSessions.reduce(
+        (sum, s) => sum + (s.guestCount ?? 0),
+        0,
+      );
       return {
         tableId: table.id,
         displayName: table.displayName,
@@ -495,29 +518,62 @@ export class FloorReadsService {
         locationId: table.locationId,
         locationName: table.location.name,
         locationCode: table.location.code ?? '',
-        tableStatus: table.status,
+        tableStatus: openSessions.length > 0 ? 'OCCUPIED' : table.status,
         tableSessionId: session?.id ?? null,
         sessionStatus: session?.status ?? null,
+        customerName: session?.customerName ?? null,
         visitStartedAt: session?.openedAt ?? null,
-        guestCount: session?.guestCount ?? null,
+        guestCount:
+          openSessions.length > 1
+            ? guestSum > 0
+              ? guestSum
+              : null
+            : (session?.guestCount ?? null),
         primaryWaiterMembershipId: session?.primaryWaiterMembershipId ?? null,
         waiterName: session?.primaryWaiter?.employeeDisplayName ?? null,
         assignedWaiterMembershipId,
         assignedWaiterName,
-        mine: session?.primaryWaiterMembershipId === context.staffMembershipId,
-        readyItemCount: items.filter((item) => item.state === READY_STATE)
-          .length,
-        cookingItemCount: items.filter((item) =>
+        mine: mineSessions.length > 0,
+        readyItemCount: itemsToAggregate.filter(
+          (item) => item.state === READY_STATE,
+        ).length,
+        cookingItemCount: itemsToAggregate.filter((item) =>
           COOKING_STATES.includes(item.state),
         ).length,
         delayedItemCount: 0,
         isVip: table.isVip,
         effectiveVip,
         version: session?.version ?? table.version,
+        openSessionCount: openSessions.length,
+        sessions: openSessions.map((s) => {
+          const sItems = s.orderItems ?? [];
+          const chargeableCount = sItems.filter(
+            (i) => !['CANCELLED', 'VOIDED', 'CANNOT_PREPARE'].includes(i.state),
+          ).length;
+          return {
+            tableSessionId: s.id,
+            sessionStatus: s.status,
+            customerName: s.customerName ?? null,
+            guestCount: s.guestCount ?? null,
+            openedAt: s.openedAt,
+            primaryWaiterMembershipId: s.primaryWaiterMembershipId,
+            waiterName: s.primaryWaiter?.employeeDisplayName ?? 'Server',
+            mine: s.primaryWaiterMembershipId === context.staffMembershipId,
+            readyItemCount: sItems.filter((item) => item.state === READY_STATE)
+              .length,
+            cookingItemCount: sItems.filter((item) =>
+              COOKING_STATES.includes(item.state),
+            ).length,
+            delayedItemCount: 0,
+            itemCount: chargeableCount,
+            version: s.version,
+          };
+        }),
       };
     });
 
     return {
+      allowMultipleSessionsPerTable,
       locations: locations.map((location) => ({
         id: location.id,
         code: location.code,

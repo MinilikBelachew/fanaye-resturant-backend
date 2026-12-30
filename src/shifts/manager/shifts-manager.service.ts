@@ -9,6 +9,7 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
 import { IdentityContextService } from '../../identity/identity-context.service';
 import { CaslService } from '../../casl/casl.service';
+import { syncDiningTableOccupancyTx } from '../../floor/shared/floor-session-label.util';
 import {
   CashHandlingOption,
   ManagerForceClockOutDto,
@@ -170,13 +171,7 @@ export class ShiftsManagerService {
             },
           });
 
-          await tx.diningTable.update({
-            where: { id: tableSession.tableId },
-            data: {
-              status: 'AVAILABLE',
-              version: { increment: 1 },
-            },
-          });
+          await syncDiningTableOccupancyTx(tx, tableSession.tableId);
           tablesClosedCount++;
         }
       }

@@ -75,6 +75,7 @@ export class StationsController {
       chefAssignmentEnabled?: boolean;
       stationInventoryEnabled?: boolean;
       blockOrdersOnZeroStock?: boolean;
+      allowMultipleSessionsPerTable?: boolean;
       kitchenOrderSoundEnabled?: boolean;
       kitchenOrderSoundPreset?: string;
       kitchenOrderVoiceAnnounceEnabled?: boolean;

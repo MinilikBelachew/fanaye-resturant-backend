@@ -159,7 +159,7 @@ export class FloorLayoutReadsService {
     const site = await this.sites.ensureSiteForTenant(context.tenantId!);
     const slug = site.slug;
 
-    const openSession = await this.prisma.tableSession.findFirst({
+    const openSessions = await this.prisma.tableSession.findMany({
       where: {
         tableId: table.id,
         closedAt: null,
@@ -177,56 +177,63 @@ export class FloorLayoutReadsService {
           },
         },
       },
-      orderBy: { openedAt: 'desc' },
+      orderBy: { openedAt: 'asc' },
     });
 
-    let live: TableDetailResponseDto['live'] = null;
-    if (openSession) {
+    const liveSessions: NonNullable<TableDetailResponseDto['live']>[] = [];
+    if (openSessions.length > 0) {
       const items = await this.prisma.orderItem.findMany({
         where: {
-          tableSessionId: openSession.id,
+          tableSessionId: { in: openSessions.map((s) => s.id) },
           cancelledAt: null,
         },
         select: {
+          tableSessionId: true,
           state: true,
           queuedAt: true,
           expectedPrepMinutesSnapshot: true,
         },
       });
       const now = Date.now();
-      let cookingItemCount = 0;
-      let readyItemCount = 0;
-      let delayedItemCount = 0;
-      for (const item of items) {
-        if (READY_STATES.includes(item.state)) readyItemCount += 1;
-        if (ACTIVE_COOKING.includes(item.state)) {
-          cookingItemCount += 1;
-          const started = item.queuedAt?.getTime() ?? now;
-          const thresholdMin = item.expectedPrepMinutesSnapshot ?? 15;
-          if (now - started > thresholdMin * 60_000) delayedItemCount += 1;
+      for (const sess of openSessions) {
+        let cookingItemCount = 0;
+        let readyItemCount = 0;
+        let delayedItemCount = 0;
+        let sessionItemCount = 0;
+        for (const item of items) {
+          if (item.tableSessionId !== sess.id) continue;
+          sessionItemCount += 1;
+          if (READY_STATES.includes(item.state)) readyItemCount += 1;
+          if (ACTIVE_COOKING.includes(item.state)) {
+            cookingItemCount += 1;
+            const started = item.queuedAt?.getTime() ?? now;
+            const thresholdMin = item.expectedPrepMinutesSnapshot ?? 15;
+            if (now - started > thresholdMin * 60_000) delayedItemCount += 1;
+          }
         }
+        liveSessions.push({
+          tableSessionId: sess.id,
+          sessionStatus: sess.status,
+          customerName: sess.customerName ?? null,
+          guestCount: sess.guestCount,
+          openedAt: sess.openedAt.toISOString(),
+          waiterName: sess.primaryWaiter.employeeDisplayName,
+          waiterMembershipId: sess.primaryWaiterMembershipId,
+          cookingItemCount,
+          readyItemCount,
+          delayedItemCount,
+          openItemCount: sessionItemCount,
+          billTotal:
+            sess.bill != null ? Number(sess.bill.totalAmount) : null,
+          amountPaid:
+            sess.bill != null ? Number(sess.bill.amountPaid) : null,
+          billStatus: sess.bill?.status ?? null,
+          billNumber: sess.bill?.billNumber ?? null,
+        });
       }
-      live = {
-        tableSessionId: openSession.id,
-        sessionStatus: openSession.status,
-        guestCount: openSession.guestCount,
-        openedAt: openSession.openedAt.toISOString(),
-        waiterName: openSession.primaryWaiter.employeeDisplayName,
-        waiterMembershipId: openSession.primaryWaiterMembershipId,
-        cookingItemCount,
-        readyItemCount,
-        delayedItemCount,
-        openItemCount: items.length,
-        billTotal:
-          openSession.bill != null
-            ? Number(openSession.bill.totalAmount)
-            : null,
-        amountPaid:
-          openSession.bill != null ? Number(openSession.bill.amountPaid) : null,
-        billStatus: openSession.bill?.status ?? null,
-        billNumber: openSession.bill?.billNumber ?? null,
-      };
     }
+    const openSession = openSessions[0] ?? null;
+    const live = liveSessions[0] ?? null;
 
     const [kpisToday, kpisWeek] = await Promise.all([
       this.computeTableKpis(context.branchId!, table.id, 'today'),
@@ -246,6 +253,7 @@ export class FloorLayoutReadsService {
       qrRelativeUrl: `/r/${slug}/t/${table.id}`,
       qrSlug: slug,
       live,
+      liveSessions,
       kpisToday,
       kpisWeek,
       version: table.version,

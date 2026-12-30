@@ -2,7 +2,10 @@ import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../database/prisma.service';
 import { IdentityContextService } from '../identity/identity-context.service';
 import { CaslService } from '../casl/casl.service';
-import { StartTableSessionDto } from './dto/start-table-session.dto';
+import {
+  StartTableSessionDto,
+  UpdateTableSessionCustomerDto,
+} from './dto/start-table-session.dto';
 import {
   CloseTableSessionDto,
   ForceCloseSessionDto,
@@ -91,6 +94,14 @@ export class FloorService {
     dto: ChangeTableWaiterDto,
   ): Promise<TableSessionResponseDto> {
     return this.sessions.changeSessionWaiter(userId, sessionId, dto);
+  }
+
+  async updateSessionCustomerName(
+    userId: string,
+    sessionId: string,
+    dto: UpdateTableSessionCustomerDto,
+  ): Promise<TableSessionResponseDto> {
+    return this.sessions.updateCustomerName(userId, sessionId, dto);
   }
 
   async moveSession(
