@@ -68,6 +68,7 @@ import { MarketPricesModule } from './market-prices/market-prices.module';
 import { ButcheryModule } from './butchery/butchery.module';
 import { HelpVideosModule } from './help-videos/help-videos.module';
 import { PaymentBanksModule } from './payment-banks/payment-banks.module';
+import { SuppliersModule } from './suppliers/suppliers.module';
 import { isRedisQueueEnabled } from './orders/queues/order-sla.constants';
 
 const redisQueueImports = isRedisQueueEnabled()
@@ -193,6 +194,7 @@ const redisQueueImports = isRedisQueueEnabled()
     ButcheryModule,
     PaymentBanksModule,
     HelpVideosModule,
+    SuppliersModule,
   ],
   providers: [
     {

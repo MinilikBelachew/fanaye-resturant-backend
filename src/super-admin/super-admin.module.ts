@@ -9,6 +9,9 @@ import {
   ClientMonitoringController,
   SystemMonitoringController,
 } from './system-monitoring.controller';
+import { SuperAdminAiController } from './ai/super-admin-ai.controller';
+import { SuperAdminAiExecutors } from './ai/super-admin-ai-executors';
+import { SuperAdminAiService } from './ai/super-admin-ai.service';
 import { SystemMonitoringService } from './system-monitoring.service';
 import { SuperAdminAccessService } from './access/super-admin-access.service';
 import { SuperAdminPlansService } from './plans/super-admin-plans.service';
@@ -36,11 +39,14 @@ import { SuperAdminImpersonationService } from './impersonation/super-admin-impe
     SuperAdminController,
     SystemMonitoringController,
     ClientMonitoringController,
+    SuperAdminAiController,
   ],
   providers: [
     SuperAdminService,
     SystemMonitoringService,
     SuperAdminAccessService,
+    SuperAdminAiService,
+    SuperAdminAiExecutors,
     SuperAdminPlansService,
     SuperAdminRolesService,
     SuperAdminAuditService,

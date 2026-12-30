@@ -1,6 +1,7 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
+import { computeOfferPricing } from '../../suppliers/suppliers.util';
 import { ListMarketItemsQueryDto } from '../dto/market-prices.dto';
 import { isUuid } from '../shared/market-prices.helpers';
 
@@ -249,17 +250,89 @@ export class MarketPricesReadsService {
       throw new NotFoundException('Market item not found.');
     }
 
-    const historyRows = await this.prisma.marketPriceHistory.findMany({
-      where: { itemId: row.id },
-      include: {
-        marketplace: { select: { id: true, name: true, slug: true } },
-      },
-      orderBy: { recordedAt: 'desc' },
-      take: 60,
-    });
+    const [historyRows, supplierOfferRows] = await Promise.all([
+      this.prisma.marketPriceHistory.findMany({
+        where: { itemId: row.id },
+        include: {
+          marketplace: { select: { id: true, name: true, slug: true } },
+        },
+        orderBy: { recordedAt: 'desc' },
+        take: 60,
+      }),
+      typeof this.prisma.supplierProduct?.findMany === 'function'
+        ? this.prisma.supplierProduct.findMany({
+            where: {
+              marketItemId: row.id,
+              isActive: true,
+              supplier: { isActive: true },
+            },
+            include: {
+              supplier: {
+                select: {
+                  id: true,
+                  name: true,
+                  slug: true,
+                  logoUrl: true,
+                  phone: true,
+                  whatsapp: true,
+                  city: true,
+                  area: true,
+                  deliveryIncluded: true,
+                  deliveryNote: true,
+                  averageRating: true,
+                  ratingCount: true,
+                  isVerified: true,
+                },
+              },
+            },
+            orderBy: [{ sortOrder: 'asc' }, { price: 'asc' }],
+            take: 25,
+          })
+        : Promise.resolve([]),
+    ]);
 
     return {
       ...this.mapMarketItem(row),
+      supplierOffers: supplierOfferRows.map((o) => {
+        const pricing = computeOfferPricing({
+          price: Number(o.price),
+          discountPercent:
+            o.discountPercent != null ? Number(o.discountPercent) : null,
+          discountPrice:
+            o.discountPrice != null ? Number(o.discountPrice) : null,
+        });
+        return {
+          id: o.id,
+          name: o.name,
+          photoUrl: o.photoUrl ?? row.photoUrl,
+          unitLabel: o.unitLabel,
+          price: pricing.price,
+          discountPercent: pricing.discountPercent,
+          effectivePrice: pricing.effectivePrice,
+          hasDiscount: pricing.hasDiscount,
+          isQuoteOnly: pricing.isQuoteOnly,
+          inStock: o.inStock,
+          deliveryIncluded:
+            o.deliveryIncluded !== null
+              ? o.deliveryIncluded
+              : o.supplier.deliveryIncluded,
+          minOrderNote: o.minOrderNote,
+          supplier: {
+            id: o.supplier.id,
+            name: o.supplier.name,
+            slug: o.supplier.slug,
+            logoUrl: o.supplier.logoUrl,
+            phone: o.supplier.phone,
+            whatsapp: o.supplier.whatsapp,
+            city: o.supplier.city,
+            area: o.supplier.area,
+            deliveryNote: o.supplier.deliveryNote,
+            averageRating: Number(o.supplier.averageRating),
+            ratingCount: o.supplier.ratingCount,
+            isVerified: o.supplier.isVerified,
+          },
+        };
+      }),
       history: historyRows
         .reverse()
         .map((h) => ({
