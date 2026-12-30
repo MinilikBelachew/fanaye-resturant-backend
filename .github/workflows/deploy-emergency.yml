@@ -7,6 +7,10 @@ on:
         description: 'Commit Hash, Branch, or Tag to deploy'
         required: true
         default: 'main'
+      app_url:
+        description: 'Public URL for Emergency Deployment (e.g. https://restaurant.learnica.net)'
+        required: true
+        default: 'https://restaurant.learnica.net'
 
 jobs:
   build-and-push:
@@ -73,8 +77,9 @@ jobs:
       - name: Deploy to Emergency Server via SSH
         uses: appleboy/ssh-action@v1.0.3
         env:
-          EMERGENCY_ENV: ${{ secrets.EMERGENCY_ENV_FILE }}
+          EMERGENCY_ENV: ${{ secrets.EMERGENCY_ENV_FILE || secrets.PROD_ENV_FILE }}
           IMAGE_NAME: ${{ needs.build-and-push.outputs.image_name }}
+          APP_URL: ${{ github.event.inputs.app_url }}
           GHCR_USER: ${{ github.actor }}
           GHCR_PAT: ${{ secrets.GITHUB_TOKEN }}
         with:
@@ -82,7 +87,7 @@ jobs:
           username: ${{ secrets.EMERGENCY_SSH_USER }}
           key: ${{ secrets.EMERGENCY_SSH_PRIVATE_KEY }}
           port: ${{ secrets.EMERGENCY_SSH_PORT || 22 }}
-          envs: EMERGENCY_ENV,IMAGE_NAME,GHCR_USER,GHCR_PAT
+          envs: EMERGENCY_ENV,IMAGE_NAME,APP_URL,GHCR_USER,GHCR_PAT
           command_timeout: 10m
           script: |
             set -e
@@ -234,8 +239,18 @@ jobs:
             fi
 
             if [ -f "$SERVICE_DIR/.env" ]; then
-              sed -i '/^DOCKER_IMAGE=/d' "$SERVICE_DIR/.env" 2>/dev/null || true
-              echo "DOCKER_IMAGE=$IMAGE_NAME" >> "$SERVICE_DIR/.env"
+              for key in DOCKER_IMAGE CONTAINER_PREFIX BACKEND_PORT DATABASE_PORT REDIS_PORT FRONTEND_DOMAIN BACKEND_DOMAIN; do
+                sed -i "/^${key}=/d" "$SERVICE_DIR/.env" 2>/dev/null || true
+              done
+              {
+                echo "DOCKER_IMAGE=$IMAGE_NAME"
+                echo "CONTAINER_PREFIX=restaurant-emergency"
+                echo "BACKEND_PORT=6060"
+                echo "DATABASE_PORT=5441"
+                echo "REDIS_PORT=6386"
+                echo "FRONTEND_DOMAIN=${APP_URL}"
+                echo "BACKEND_DOMAIN=${APP_URL}"
+              } >> "$SERVICE_DIR/.env"
             fi
 
             echo "Pulling pre-built image from GHCR: $IMAGE_NAME..."
