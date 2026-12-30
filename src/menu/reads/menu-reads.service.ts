@@ -281,6 +281,7 @@ export class MenuReadsService {
       ingredientId: line.ingredientId,
       ingredientName: line.ingredient?.name,
       unit: line.unit ?? line.ingredient?.unit,
+      ingredientUnit: line.ingredient?.unit,
       quantityPerServing: Number(line.quantityPerServing),
     }));
     return {

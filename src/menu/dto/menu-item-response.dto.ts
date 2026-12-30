@@ -47,6 +47,9 @@ export class AdminRecipeLineDto {
   @ApiPropertyOptional()
   unit?: string;
 
+  @ApiPropertyOptional()
+  ingredientUnit?: string;
+
   @ApiProperty()
   quantityPerServing: number;
 }
