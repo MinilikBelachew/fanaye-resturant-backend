@@ -10,6 +10,7 @@ import { Server, Socket } from 'socket.io';
 @Injectable()
 @WebSocketGateway({
   namespace: '/public',
+  transports: ['websocket'],
   cors: {
     origin: true,
     credentials: true,

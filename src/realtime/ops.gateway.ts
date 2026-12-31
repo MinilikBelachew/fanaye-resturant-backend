@@ -41,6 +41,7 @@ type OpsSocketData = {
 @Injectable()
 @WebSocketGateway({
   namespace: '/ops',
+  transports: ['websocket'],
   cors: {
     origin: true,
     credentials: true,

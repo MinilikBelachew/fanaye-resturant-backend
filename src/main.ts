@@ -14,6 +14,7 @@ import { AppModule } from './app.module';
 import validationOptions from './utils/validation-options';
 import { AllConfigType } from './config/config.type';
 import { ResolvePromisesInterceptor } from './utils/serializer.interceptor';
+import { RedisIoAdapter } from './realtime/redis-io.adapter';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
@@ -21,6 +22,26 @@ async function bootstrap() {
   const configService = app.get(ConfigService<AllConfigType>);
   const isProd =
     configService.get('app.nodeEnv', { infer: true }) === 'production';
+
+  const trustProxyRaw = process.env.TRUST_PROXY?.trim();
+  const expressApp = app.getHttpAdapter().getInstance();
+  if (typeof expressApp?.set === 'function') {
+    if (trustProxyRaw) {
+      const parsed = Number(trustProxyRaw);
+      expressApp.set(
+        'trust proxy',
+        Number.isFinite(parsed)
+          ? parsed
+          : trustProxyRaw.split(',').map((entry) => entry.trim()),
+      );
+    } else {
+      expressApp.set('trust proxy', ['loopback', 'linklocal', 'uniquelocal']);
+    }
+  }
+
+  const redisIoAdapter = new RedisIoAdapter(app);
+  await redisIoAdapter.connectToRedis();
+  app.useWebSocketAdapter(redisIoAdapter);
 
   app.use(json({ limit: '25mb' }));
   app.use(urlencoded({ extended: true, limit: '25mb' }));
