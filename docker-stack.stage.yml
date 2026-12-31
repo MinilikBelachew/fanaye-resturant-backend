@@ -1,0 +1,183 @@
+version: '3.8'
+
+services:
+  postgres:
+    image: postgres:17.9-alpine
+    command: ['postgres', '-c', 'max_connections=150']
+    environment:
+      TZ: Africa/Addis_Ababa
+      PGTZ: Africa/Addis_Ababa
+      POSTGRES_USER: ${DATABASE_USERNAME:-restaurant_user}
+      POSTGRES_PASSWORD: ${DATABASE_PASSWORD:-change_me}
+      POSTGRES_DB: ${DATABASE_NAME:-restaurant}
+    volumes:
+      - restaurant_stage_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        [
+          'CMD-SHELL',
+          'pg_isready -U ${DATABASE_USERNAME:-restaurant_user} -d ${DATABASE_NAME:-restaurant}',
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - restaurant-stage-net
+    deploy:
+      replicas: 1
+      placement:
+        constraints:
+          - node.labels.restaurant_db == true
+      restart_policy:
+        condition: on-failure
+      resources:
+        limits:
+          memory: 1536M
+        reservations:
+          memory: 512M
+      labels:
+        - io.portainer.accesscontrol.teams=restaurant
+
+  redis:
+    image: redis:7-alpine
+    command:
+      [
+        'redis-server',
+        '--appendonly',
+        'yes',
+        '--appendfsync',
+        'everysec',
+        '--maxmemory',
+        '256mb',
+        '--maxmemory-policy',
+        'noeviction',
+      ]
+    volumes:
+      - restaurant_stage_redis_data:/data
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - restaurant-stage-net
+    deploy:
+      replicas: 1
+      placement:
+        constraints:
+          - node.labels.restaurant_db == true
+      restart_policy:
+        condition: on-failure
+      resources:
+        limits:
+          memory: 384M
+        reservations:
+          memory: 128M
+      labels:
+        - io.portainer.accesscontrol.teams=restaurant
+
+  api:
+    image: ${DOCKER_IMAGE:-ghcr.io/minilikbelachew/fanaye-resturant-backend:staging}
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      APP_ROLE: api
+      TZ: Africa/Addis_Ababa
+      API_PREFIX: backend
+      DATABASE_HOST: postgres
+      DATABASE_PORT: 5432
+      DATABASE_URL: postgresql://${DATABASE_USERNAME:-restaurant_user}:${DATABASE_PASSWORD:-change_me}@postgres:5432/${DATABASE_NAME:-restaurant}?schema=public&connection_limit=8&pool_timeout=15
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      WORKER_HOST: redis://redis:6379/1
+    ports:
+      - target: 3001
+        published: 6070
+        protocol: tcp
+        mode: ingress
+    healthcheck:
+      test:
+        [
+          'CMD-SHELL',
+          'node -e "fetch(\"http://127.0.0.1:3001/backend/v1/health/ready\").then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"',
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    networks:
+      - restaurant-stage-net
+    deploy:
+      replicas: 2
+      placement:
+        constraints:
+          - node.labels.restaurant_app == true
+      update_config:
+        parallelism: 1
+        order: start-first
+        failure_action: rollback
+        monitor: 30s
+      restart_policy:
+        condition: on-failure
+        delay: 5s
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 768M
+        reservations:
+          cpus: '0.25'
+          memory: 256M
+      labels:
+        - io.portainer.accesscontrol.teams=restaurant
+
+  worker:
+    image: ${DOCKER_IMAGE:-ghcr.io/minilikbelachew/fanaye-resturant-backend:staging}
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      APP_ROLE: worker
+      TZ: Africa/Addis_Ababa
+      API_PREFIX: backend
+      DATABASE_HOST: postgres
+      DATABASE_PORT: 5432
+      DATABASE_URL: postgresql://${DATABASE_USERNAME:-restaurant_user}:${DATABASE_PASSWORD:-change_me}@postgres:5432/${DATABASE_NAME:-restaurant}?schema=public&connection_limit=5&pool_timeout=15
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      WORKER_HOST: redis://redis:6379/1
+    networks:
+      - restaurant-stage-net
+    deploy:
+      replicas: 1
+      placement:
+        constraints:
+          - node.labels.restaurant_app == true
+      update_config:
+        parallelism: 1
+        order: stop-first
+        failure_action: rollback
+        monitor: 20s
+      restart_policy:
+        condition: on-failure
+        delay: 5s
+      resources:
+        limits:
+          cpus: '0.75'
+          memory: 512M
+        reservations:
+          cpus: '0.15'
+          memory: 128M
+      labels:
+        - io.portainer.accesscontrol.teams=restaurant
+
+volumes:
+  restaurant_stage_postgres_data:
+  restaurant_stage_redis_data:
+
+networks:
+  restaurant-stage-net:
+    driver: overlay
+    attachable: true
+    driver_opts:
+      com.docker.network.driver.mtu: '1350'
