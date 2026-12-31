@@ -8,10 +8,14 @@ import {
   NotFoundException,
   UnprocessableEntityException,
 } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../database/prisma.service';
 import { InventoryService } from '../../../inventory/inventory.service';
 import { OpsEventType } from '../../../realtime/ops-events';
 import { OpsNotifyService } from '../../../realtime/ops-notify.service';
+import {
+  COOKED_WASTE_PREFIX,
+} from '../shared/order-item-mutations.constants';
 import {
   DecideCancellationDto,
   DecideChangeDto,
@@ -86,11 +90,18 @@ export class OrderItemMutationsDecisionsService {
     this.access.assertVersion(request.orderItem.version, dto.expectedOrderItemVersion);
 
     const now = new Date();
+    const disposition = dto.disposition;
+    const isCookedWaste = disposition === 'COOKED_WASTE';
+    const finalReason = isCookedWaste
+      ? `${COOKED_WASTE_PREFIX}${request.reason}`
+      : request.reason;
+
     const result = await this.prisma.$transaction(async (tx) => {
       const fresh = await lockItem(
         tx,
         request.orderItemId,
         dto.expectedOrderItemVersion,
+        true,
       );
       if (fresh.state !== 'CANCELLATION_REQUESTED')
         financialConflict('CANCELLATION_NOT_PENDING');
@@ -99,7 +110,8 @@ export class OrderItemMutationsDecisionsService {
           tx,
           request.orderItemId,
           context.staffMembershipId!,
-          request.reason,
+          finalReason,
+          disposition,
         );
       await tx.cancellationRequest.update({
         where: { id: request.id, status: 'PENDING' },
@@ -121,19 +133,37 @@ export class OrderItemMutationsDecisionsService {
             state: 'CANCELLED',
             cancelledAt: now,
             cancelledByMembershipId: context.staffMembershipId!,
-            cancellationReason: request.reason,
+            cancellationReason: finalReason,
             version: { increment: 1 },
           },
         });
-        await this.inventory.reverseForOrderItem(
-          tx,
-          {
-            id: updated.id,
-            tenantId: updated.tenantId,
-            branchId: updated.branchId,
-          },
-          context.staffMembershipId,
-        );
+        if (isCookedWaste) {
+          await this.inventory.recordWasteForOrderItemAdjustment(
+            tx,
+            {
+              id: updated.id,
+              tenantId: updated.tenantId,
+              branchId: updated.branchId,
+            },
+            updated.id,
+            {
+              previousQty: updated.quantity,
+              wasteQty: updated.quantity,
+              note: finalReason,
+            },
+            context.staffMembershipId,
+          );
+        } else {
+          await this.inventory.reverseForOrderItem(
+            tx,
+            {
+              id: updated.id,
+              tenantId: updated.tenantId,
+              branchId: updated.branchId,
+            },
+            context.staffMembershipId,
+          );
+        }
         if (updated.tableSessionId) {
           const remaining = await tx.orderItem.count({
             where: {
@@ -277,19 +307,40 @@ export class OrderItemMutationsDecisionsService {
     const change = (request.requestedChangeJson ?? {}) as {
       menuItemId?: string;
       specialInstruction?: string | null;
+      newQuantity?: number;
+      previousQuantity?: number;
     };
-    const applied = await this.change.applyChange(
-      context,
-      request.orderItem,
-      change,
-      request.reason,
-      false,
-    );
+    const isQtyReduction = change.newQuantity !== undefined;
+    const disposition = dto.disposition ?? 'NOT_COOKED';
+    const applied = isQtyReduction
+      ? await this.change.applyQuantityAdjustment(context, request.orderItem, {
+          newQuantity: change.newQuantity!,
+          disposition,
+          reason:
+            request.reason ||
+            `Reduce quantity ${request.orderItem.quantity} → ${change.newQuantity}`,
+          restoreState: request.stateAtRequest,
+        })
+      : await this.change.applyChange(
+          context,
+          request.orderItem,
+          change,
+          request.reason,
+          false,
+        );
 
     await this.prisma.orderChangeRequest.update({
       where: { id: request.id },
       data: {
         status: 'APPLIED',
+        ...(isQtyReduction
+          ? {
+              requestedChangeJson: {
+                ...change,
+                disposition,
+              } as Prisma.InputJsonValue,
+            }
+          : {}),
         decidedByMembershipId: context.staffMembershipId!,
         decidedAt: now,
         decisionReason: dto.decisionReason?.trim() || null,

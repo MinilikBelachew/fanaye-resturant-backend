@@ -7,6 +7,12 @@ export class FbReportCategoryRowDto {
   @ApiProperty({ example: 45 })
   quantitySold: number;
 
+  @ApiProperty({ example: 0, required: false })
+  quantityWastedMistake?: number;
+
+  @ApiProperty({ example: 45, required: false })
+  totalPrepared?: number;
+
   @ApiProperty({ example: '12400.00' })
   revenue: string;
 
@@ -141,6 +147,12 @@ export class FbReportSoldItemDto {
 
   @ApiProperty({ example: 45 })
   quantitySold: number;
+
+  @ApiProperty({ example: 0, required: false })
+  quantityWastedMistake?: number;
+
+  @ApiProperty({ example: 45, required: false })
+  totalPrepared?: number;
 
   @ApiProperty({ example: '250.00' })
   unitPrice: string;

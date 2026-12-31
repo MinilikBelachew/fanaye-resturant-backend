@@ -20,6 +20,7 @@ import {
 } from '@nestjs/swagger';
 import { OrderItemMutationsService } from './order-item-mutations.service';
 import {
+  AdjustOrderItemQuantityDto,
   CancelOrderItemDto,
   CreateChangeRequestDto,
   DecideCancellationDto,
@@ -84,6 +85,17 @@ export class OrderItemMutationsController {
     @Body() dto: CreateChangeRequestDto,
   ): Promise<MutationDataResponseDto> {
     return this.mutations.requestChange(String(request.user.id), id, dto);
+  }
+
+  @Post(':id/adjust-quantity')
+  @ApiOkResponse({ type: MutationDataResponseDto })
+  @HttpCode(HttpStatus.OK)
+  adjustQuantity(
+    @Request() request,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: AdjustOrderItemQuantityDto,
+  ): Promise<MutationDataResponseDto> {
+    return this.mutations.adjustQuantity(String(request.user.id), id, dto);
   }
 }
 

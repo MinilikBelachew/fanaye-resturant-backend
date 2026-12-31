@@ -41,7 +41,7 @@ export class OrderItemMutationsAccessService {
     ) {
       throw new ForbiddenException('This is not your seating.');
     }
-    if (['CANCELLED', 'SERVED'].includes(item.state)) {
+    if (['CANCELLED', 'VOIDED', 'CANNOT_PREPARE'].includes(item.state)) {
       throw new UnprocessableEntityException({
         status: 422,
         code: 'ORDER_ITEM_NOT_MUTABLE',
@@ -49,6 +49,98 @@ export class OrderItemMutationsAccessService {
       });
     }
     return item;
+  }
+
+  async assertBillEditableForItem(item: {
+    id: string;
+    tableSessionId: string | null;
+    roomSessionId: string | null;
+    outsideOrderId: string | null;
+  }) {
+    const line = await this.prisma.billLine.findFirst({
+      where: { orderItemId: item.id, chargeStatus: 'CHARGED' },
+      include: { bill: { select: { id: true, status: true, roomSessionId: true } } },
+    });
+    if (!line?.bill) return;
+    if (!['GENERATED', 'PAYMENT_PENDING'].includes(line.bill.status)) {
+      throw new ConflictException({
+        status: 409,
+        code: 'AUTHORIZED_ADJUSTMENT_REQUIRED',
+        message: 'This bill has been settled. An authorized adjustment is required.',
+        errors: { bill: 'AUTHORIZED_ADJUSTMENT_REQUIRED' },
+      });
+    }
+    if (line.bill.roomSessionId) {
+      const posted = await this.prisma.roomFolioCharge.findFirst({
+        where: { billId: line.bill.id, voidedAt: null },
+        select: { id: true },
+      });
+      if (posted) {
+        throw new ConflictException({
+          status: 409,
+          code: 'AUTHORIZED_ADJUSTMENT_REQUIRED',
+          message: 'This room bill is already posted to a guest folio.',
+          errors: { bill: 'AUTHORIZED_ADJUSTMENT_REQUIRED' },
+        });
+      }
+    }
+  }
+
+  async assertBillAdjustableByActor(
+    context: AuthContextDto,
+    item: {
+      id: string;
+      tableSessionId: string | null;
+      roomSessionId: string | null;
+      outsideOrderId: string | null;
+    },
+    settlementAction: 'NONE' | 'REFUND_EXCESS' | 'VOID_AND_REOPEN' = 'NONE',
+  ) {
+    if (settlementAction !== 'NONE') {
+      if (!['OWNER_ADMIN', 'MANAGER'].includes(context.roleCode)) {
+        throw new ForbiddenException(
+          'Only a Manager or Owner can refund or void settled payments.',
+        );
+      }
+    }
+    const line = await this.prisma.billLine.findFirst({
+      where: { orderItemId: item.id, chargeStatus: 'CHARGED' },
+      include: { bill: { select: { id: true, status: true, roomSessionId: true } } },
+    });
+    if (!line?.bill) return;
+    const isSettledBill = ['PAID', 'CLOSED', 'REOPENED'].includes(
+      line.bill.status,
+    );
+    const isOpenBill = ['GENERATED', 'PAYMENT_PENDING'].includes(
+      line.bill.status,
+    );
+    if (!isOpenBill && !(isSettledBill && settlementAction !== 'NONE')) {
+      throw new ConflictException({
+        status: 409,
+        code: 'AUTHORIZED_ADJUSTMENT_REQUIRED',
+        message: 'This bill has been settled. Choose refund or void payment as Manager/Owner.',
+        errors: { bill: 'AUTHORIZED_ADJUSTMENT_REQUIRED' },
+      });
+    }
+    if (isSettledBill && !['OWNER_ADMIN', 'MANAGER'].includes(context.roleCode)) {
+      throw new ForbiddenException(
+        'Only a Manager or Owner can adjust a paid or closed bill.',
+      );
+    }
+    if (line.bill.roomSessionId) {
+      const posted = await this.prisma.roomFolioCharge.findFirst({
+        where: { billId: line.bill.id, voidedAt: null },
+        select: { id: true },
+      });
+      if (posted) {
+        throw new ConflictException({
+          status: 409,
+          code: 'AUTHORIZED_ADJUSTMENT_REQUIRED',
+          message: 'This room bill is already posted to a guest folio.',
+          errors: { bill: 'AUTHORIZED_ADJUSTMENT_REQUIRED' },
+        });
+      }
+    }
   }
 
   assertVersion(current: number, expected: number) {

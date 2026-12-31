@@ -5,6 +5,7 @@ import { IdentityContextService } from '../identity/identity-context.service';
 import { InventoryService } from '../inventory/inventory.service';
 import { OpsNotifyService } from '../realtime/ops-notify.service';
 import {
+  AdjustOrderItemQuantityDto,
   CancelOrderItemDto,
   CreateChangeRequestDto,
   DecideCancellationDto,
@@ -123,5 +124,13 @@ export class OrderItemMutationsService {
     dto: DecideChangeDto,
   ): Promise<MutationDataResponseDto> {
     return this.decisions.rejectChange(userId, requestId, dto);
+  }
+
+  async adjustQuantity(
+    userId: string,
+    orderItemId: string,
+    dto: AdjustOrderItemQuantityDto,
+  ): Promise<MutationDataResponseDto> {
+    return this.change.adjustQuantityDirectly(userId, orderItemId, dto);
   }
 }

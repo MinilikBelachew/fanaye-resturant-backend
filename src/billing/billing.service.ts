@@ -283,4 +283,37 @@ export class BillingService {
   async getPaymentDetail(userId: string, paymentId: string) {
     return this.payments.getPaymentDetail(userId, paymentId);
   }
+
+  async listSettledBillsForAdjustment(
+    userId: string,
+    query: {
+      from?: string;
+      to?: string;
+      tableId?: string;
+      status?: string;
+      q?: string;
+      page?: number;
+      limit?: number;
+    },
+  ) {
+    return this.reads.listSettledBillsForAdjustment(userId, query);
+  }
+
+  async getBillAdjustmentDetail(userId: string, billId: string) {
+    return this.reads.getBillAdjustmentDetail(userId, billId);
+  }
+
+  async voidBillPaymentsAndReopen(
+    userId: string,
+    billId: string,
+    reason: string,
+    refundMethod?: 'CASH' | 'TRANSFER',
+  ) {
+    return this.payments.voidBillPaymentsAndReopen(
+      userId,
+      billId,
+      reason,
+      refundMethod,
+    );
+  }
 }

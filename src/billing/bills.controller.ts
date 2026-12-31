@@ -8,6 +8,7 @@ import {
   Param,
   ParseUUIDPipe,
   Post,
+  Query,
   Request,
   UseGuards,
 } from '@nestjs/common';
@@ -50,6 +51,60 @@ export class BillsController {
       String(request.user.id),
       dto,
       idempotencyKey,
+    );
+  }
+
+  @Get('settled-history')
+  @ApiOkResponse({ description: 'Filter settled and closed bills for Manager/Owner adjustment' })
+  settledHistory(
+    @Request() request,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+    @Query('tableId') tableId?: string,
+    @Query('status') status?: string,
+    @Query('q') q?: string,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+  ) {
+    return this.billingService.listSettledBillsForAdjustment(
+      String(request.user.id),
+      {
+        from,
+        to,
+        tableId,
+        status,
+        q,
+        page: page ? Number(page) : undefined,
+        limit: limit ? Number(limit) : undefined,
+      },
+    );
+  }
+
+  @Get(':id/adjustment-detail')
+  @ApiOkResponse({ description: 'Bill order items, payments, and adjustment audit trail' })
+  adjustmentDetail(
+    @Request() request,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.billingService.getBillAdjustmentDetail(
+      String(request.user.id),
+      id,
+    );
+  }
+
+  @Post(':id/void-payments')
+  @ApiOkResponse({ description: 'Void settled payments and reopen bill as unpaid (Manager/Owner)' })
+  @HttpCode(HttpStatus.OK)
+  voidPayments(
+    @Request() request,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() body: { reason: string; refundMethod?: 'CASH' | 'TRANSFER' },
+  ) {
+    return this.billingService.voidBillPaymentsAndReopen(
+      String(request.user.id),
+      id,
+      body?.reason ?? '',
+      body?.refundMethod,
     );
   }
 

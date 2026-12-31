@@ -14,6 +14,9 @@ export class OrderItemMutationResultDto {
   itemName?: string;
 
   @ApiPropertyOptional()
+  quantity?: number;
+
+  @ApiPropertyOptional()
   specialInstruction?: string | null;
 
   @ApiPropertyOptional()

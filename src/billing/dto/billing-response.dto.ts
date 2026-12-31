@@ -10,6 +10,10 @@ export class BillLineDto {
   @Expose()
   orderItemId: string | null;
 
+  @ApiPropertyOptional()
+  @Expose()
+  orderItemVersion?: number | null;
+
   @ApiProperty()
   @Expose()
   itemName: string;

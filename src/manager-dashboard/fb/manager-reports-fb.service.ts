@@ -70,12 +70,12 @@ export class ManagerReportsFbService {
       }),
     ]);
 
-    const orderItems = await this.prisma.orderItem.findMany({
+    const rawOrderItems = await this.prisma.orderItem.findMany({
       where: {
         tenantId: context.tenantId!,
         branchId: context.branchId!,
         confirmedAt: { gte: fromTs, lte: toTs },
-        state: { notIn: ['CANCELLED', 'CANNOT_PREPARE'] },
+        state: { notIn: ['CANNOT_PREPARE'] },
       },
       include: {
         menuItem: {
@@ -191,6 +191,37 @@ export class ManagerReportsFbService {
       orderBy: { confirmedAt: 'desc' },
     });
 
+    const cookedMistakeQtyByItemName = new Map<string, number>();
+    const cookedMistakeItemMeta = new Map<
+      string,
+      {
+        id: string;
+        categoryName: string;
+        station: string;
+        unitPrice: number;
+      }
+    >();
+    const orderItems = rawOrderItems.filter((item) => {
+      if (item.state !== 'CANCELLED') return true;
+      if (item.cancellationReason?.startsWith('[COOKED_WASTE]')) {
+        const key = item.itemNameSnapshot;
+        cookedMistakeQtyByItemName.set(
+          key,
+          (cookedMistakeQtyByItemName.get(key) ?? 0) + item.quantity,
+        );
+        if (!cookedMistakeItemMeta.has(key)) {
+          cookedMistakeItemMeta.set(key, {
+            id: item.menuItemId ?? item.id,
+            categoryName: item.menuItem?.category?.name ?? 'Other',
+            station:
+              item.menuItem?.station?.name ?? item.stationNameSnapshot ?? 'Kitchen',
+            unitPrice: Number(item.unitPriceSnapshot),
+          });
+        }
+      }
+      return false;
+    });
+
     const ledgerEntries = await this.prisma.inventoryLedgerEntry.findMany({
       where: {
         tenantId: context.tenantId!,
@@ -198,6 +229,7 @@ export class ManagerReportsFbService {
         entryType: {
           in: [
             'SALE_DEPLETE',
+            'REVERSAL',
             'PRODUCE_CONSUME',
             'WASTE',
             'YIELD_TRIM',
@@ -252,6 +284,8 @@ export class ManagerReportsFbService {
         entry.entryType === 'PRODUCE_CONSUME'
       ) {
         row.theoreticalQty += absQty;
+      } else if (entry.entryType === 'REVERSAL') {
+        row.theoreticalQty -= absQty;
       } else if (
         entry.entryType === 'WASTE' ||
         entry.entryType === 'YIELD_TRIM'
@@ -734,6 +768,7 @@ export class ManagerReportsFbService {
     const soldItems = Array.from(soldItemMap.values())
       .sort((a, b) => b.qty - a.qty)
       .map((item) => {
+        const mistakeWasteQty = cookedMistakeQtyByItemName.get(item.name) ?? 0;
         const profit = item.rev - item.cost;
         const ingredients = Array.from(item.ingredientsMap.values()).map(
           (ing) => {
@@ -759,6 +794,8 @@ export class ManagerReportsFbService {
           categoryName: item.categoryName,
           station: item.station,
           quantitySold: item.qty,
+          quantityWastedMistake: mistakeWasteQty,
+          totalPrepared: item.qty + mistakeWasteQty,
           unitPrice: item.unitPrice.toFixed(2),
           revenue: item.rev.toFixed(2),
           cost: item.cost.toFixed(2),
@@ -769,6 +806,28 @@ export class ManagerReportsFbService {
           ingredients,
         };
       });
+
+    for (const [name, wasteQty] of cookedMistakeQtyByItemName.entries()) {
+      if (!soldItemMap.has(name) && wasteQty > 0) {
+        const meta = cookedMistakeItemMeta.get(name)!;
+        soldItems.push({
+          id: meta.id,
+          name,
+          categoryName: meta.categoryName,
+          station: meta.station,
+          quantitySold: 0,
+          quantityWastedMistake: wasteQty,
+          totalPrepared: wasteQty,
+          unitPrice: meta.unitPrice.toFixed(2),
+          revenue: '0.00',
+          cost: '0.00',
+          profit: '0.00',
+          marginPct: 0,
+          orderCount: 0,
+          ingredients: [],
+        });
+      }
+    }
 
     return {
       data: {
@@ -811,17 +870,18 @@ export class ManagerReportsFbService {
         orderInstances,
         stockVariance: Array.from(varianceMap.values())
           .map((v) => {
+            const theoreticalQty = Math.max(0, v.theoreticalQty);
             const actualQty = Math.max(
               0,
-              v.theoreticalQty + v.wasteQty - v.countAdjustQty,
+              theoreticalQty + v.wasteQty - v.countAdjustQty,
             );
-            const varianceQty = actualQty - v.theoreticalQty;
+            const varianceQty = actualQty - theoreticalQty;
             const round2 = (n: number) => Math.round(n * 100) / 100;
             return {
               ingredientId: v.ingredientId,
               name: v.name,
               unit: v.unit,
-              theoreticalQty: round2(v.theoreticalQty),
+              theoreticalQty: round2(theoreticalQty),
               wasteQty: round2(v.wasteQty),
               countAdjustQty: round2(v.countAdjustQty),
               actualQty: round2(actualQty),

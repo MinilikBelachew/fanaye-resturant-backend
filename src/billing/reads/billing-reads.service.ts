@@ -1,4 +1,5 @@
 import {
+  ForbiddenException,
   Injectable,
   NotFoundException,
   UnprocessableEntityException,
@@ -8,6 +9,10 @@ import { PrismaService } from '../../database/prisma.service';
 import { BillingAccessService } from '../access/billing-access.service';
 import { CaslService } from '../../casl/casl.service';
 import { OpsNotifyService } from '../../realtime/ops-notify.service';
+import {
+  businessDateUtc,
+  calendarYmd,
+} from '../../common/business-date';
 import {
   BillDto,
   CashierActiveBillsResponseDto,
@@ -220,6 +225,7 @@ export class BillingReadsService {
           lines: {
             where: { chargeStatus: { not: 'CANCELLED_NO_CHARGE' } },
             orderBy: { sortOrder: 'asc' },
+            include: { orderItem: { select: { version: true } } },
           },
         },
         orderBy: { generatedAt: 'desc' },
@@ -667,7 +673,10 @@ export class BillingReadsService {
     const bill = await this.prisma.bill.findFirst({
       where: { id: billId, branchId: context.branchId! },
       include: {
-        lines: { orderBy: { sortOrder: 'asc' } },
+        lines: {
+          orderBy: { sortOrder: 'asc' },
+          include: { orderItem: { select: { version: true } } },
+        },
         tenant: {
           include: {
             entitlements: { where: { entitlementKey: 'TENANT_PROFILE' } },
@@ -865,6 +874,479 @@ export class BillingReadsService {
     return {
       success: true,
       message: `Bill notification sent to ${waiterName}.`,
+    };
+  }
+
+  async listSettledBillsForAdjustment(
+    userId: string,
+    query: {
+      from?: string;
+      to?: string;
+      tableId?: string;
+      status?: string;
+      q?: string;
+      page?: number;
+      limit?: number;
+    },
+  ) {
+    const context = await this.access.requireBranch(userId);
+    if (!['OWNER_ADMIN', 'MANAGER'].includes(context.roleCode)) {
+      throw new ForbiddenException(
+        'Only a Manager or Owner can view settled bill adjustments.',
+      );
+    }
+
+    const branch = await this.prisma.branch.findUnique({
+      where: { id: context.branchId! },
+      select: { timezone: true },
+    });
+    const tz = branch?.timezone || 'Africa/Addis_Ababa';
+    const todayYmd = calendarYmd(new Date(), tz);
+    const validYmd = /^\d{4}-\d{2}-\d{2}$/;
+    const fromYmd = validYmd.test(query.from?.trim() || '')
+      ? query.from!.trim()
+      : todayYmd;
+    const toYmd = validYmd.test(query.to?.trim() || '')
+      ? query.to!.trim()
+      : fromYmd;
+    const startYmd = fromYmd <= toYmd ? fromYmd : toYmd;
+    const endYmd = fromYmd <= toYmd ? toYmd : fromYmd;
+    const fromDate = businessDateUtc(new Date(`${startYmd}T12:00:00.000Z`), tz);
+    const toDate = businessDateUtc(new Date(`${endYmd}T12:00:00.000Z`), tz);
+
+    const statusFilter = (query.status || 'SETTLED').trim().toUpperCase();
+    const andClauses: Prisma.BillWhereInput[] = [
+      { branchId: context.branchId! },
+      { businessDate: { gte: fromDate, lte: toDate } },
+    ];
+
+    if (statusFilter === 'PAID') {
+      andClauses.push({ status: 'PAID' });
+    } else if (statusFilter === 'CLOSED') {
+      andClauses.push({ status: 'CLOSED' });
+    } else if (statusFilter === 'REOPENED') {
+      andClauses.push({
+        OR: [{ status: 'REOPENED' }, { reopenedAt: { not: null } }],
+      });
+    } else if (statusFilter === 'ALL') {
+      andClauses.push({
+        status: { notIn: ['CANCELLED', 'FAILED', 'VOID', 'VOIDED'] },
+      });
+    } else {
+      // Default: SETTLED (PAID, CLOSED, or previously reopened bills)
+      andClauses.push({
+        OR: [
+          { status: { in: ['PAID', 'CLOSED', 'REOPENED'] } },
+          { reopenedAt: { not: null } },
+          { tableSession: { status: { in: ['PAID', 'CLOSED'] } } },
+        ],
+      });
+    }
+
+    const tableFilter = query.tableId?.trim();
+    if (tableFilter && tableFilter !== 'ALL') {
+      if (tableFilter === 'COUNTER') {
+        andClauses.push({ outsideOrderId: { not: null } });
+      } else if (tableFilter === 'ROOM') {
+        andClauses.push({ roomSessionId: { not: null } });
+      } else {
+        andClauses.push({ tableSession: { tableId: tableFilter } });
+      }
+    }
+
+    const search = query.q?.trim();
+    if (search) {
+      andClauses.push({
+        OR: [
+          { billNumber: { contains: search, mode: 'insensitive' } },
+          {
+            tableSession: {
+              OR: [
+                { customerName: { contains: search, mode: 'insensitive' } },
+                {
+                  table: {
+                    OR: [
+                      { displayName: { contains: search, mode: 'insensitive' } },
+                      { displayNumber: { contains: search, mode: 'insensitive' } },
+                    ],
+                  },
+                },
+                {
+                  primaryWaiter: {
+                    employeeDisplayName: { contains: search, mode: 'insensitive' },
+                  },
+                },
+              ],
+            },
+          },
+          {
+            lines: {
+              some: {
+                itemNameSnapshot: { contains: search, mode: 'insensitive' },
+              },
+            },
+          },
+        ],
+      });
+    }
+
+    const where: Prisma.BillWhereInput = { AND: andClauses };
+    const page = Math.max(1, Number(query.page) || 1);
+    const limit = Math.min(100, Math.max(1, Number(query.limit) || 25));
+
+    const [total, bills, diningTables, lockedCloses] = await Promise.all([
+      this.prisma.bill.count({ where }),
+      this.prisma.bill.findMany({
+        where,
+        include: {
+          tableSession: {
+            include: {
+              table: { include: { location: { select: { name: true } } } },
+              primaryWaiter: { include: { user: true } },
+            },
+          },
+          roomSession: {
+            include: {
+              hotelRoom: true,
+              primaryWaiter: { include: { user: true } },
+            },
+          },
+          outsideOrder: {
+            include: { createdBy: { include: { user: true } } },
+          },
+          payments: {
+            orderBy: { createdAt: 'asc' },
+            select: {
+              id: true,
+              method: true,
+              transferChannel: true,
+              bankProvider: true,
+              status: true,
+              amount: true,
+              settledAt: true,
+              cancelledAt: true,
+            },
+          },
+          roomFolioCharge: { select: { id: true, voidedAt: true } },
+        },
+        orderBy: [{ paidAt: 'desc' }, { generatedAt: 'desc' }],
+        skip: (page - 1) * limit,
+        take: limit,
+      }),
+      this.prisma.diningTable.findMany({
+        where: { branchId: context.branchId!, NOT: { status: 'ARCHIVED' } },
+        include: { location: { select: { name: true } } },
+        orderBy: [{ displayNumber: 'asc' }, { displayName: 'asc' }],
+      }),
+      this.prisma.operationalDailyClose.findMany({
+        where: {
+          branchId: context.branchId!,
+          businessDate: { gte: fromDate, lte: toDate },
+          status: 'LOCKED',
+        },
+        select: { businessDate: true },
+      }),
+    ]);
+
+    const lockedYmds = new Set(
+      lockedCloses.map((c) => c.businessDate.toISOString().slice(0, 10)),
+    );
+
+    const data = bills.map((bill) => {
+      const bDate = bill.businessDate.toISOString().slice(0, 10);
+      const table = bill.tableSession?.table;
+      const room = bill.roomSession?.hotelRoom;
+      const outside = bill.outsideOrder;
+      const waiterName =
+        bill.tableSession?.primaryWaiter?.employeeDisplayName ??
+        bill.tableSession?.primaryWaiter?.user?.displayName ??
+        bill.roomSession?.primaryWaiter?.employeeDisplayName ??
+        bill.roomSession?.primaryWaiter?.user?.displayName ??
+        outside?.createdBy?.employeeDisplayName ??
+        outside?.createdBy?.user?.displayName ??
+        'Server';
+
+      const seatingKind: 'table' | 'room' | 'outside' = table
+        ? 'table'
+        : room
+          ? 'room'
+          : 'outside';
+
+      const tableDisplayName = table
+        ? formatTableSessionDisplayName(table, bill.tableSession?.customerName)
+        : room
+          ? `Room ${room.roomNumber}`
+          : outside
+            ? outside.customerName?.trim()
+              ? `${outside.destinationType === 'BAR_COUNTER' ? 'Counter' : 'Outside'} · ${outside.customerName.trim()}`
+              : `${outside.destinationType === 'BAR_COUNTER' ? 'Counter' : 'Outside'} · ${outside.destinationName}`
+            : 'Counter';
+
+      const sessionStatus =
+        bill.tableSession?.status ??
+        bill.roomSession?.status ??
+        outside?.status ??
+        bill.status;
+
+      return {
+        billId: bill.id,
+        billNumber: bill.billNumber,
+        businessDate: bDate,
+        status: bill.status,
+        sessionStatus,
+        seatingKind,
+        tableId: bill.tableSession?.tableId ?? null,
+        tableDisplayName,
+        customerName:
+          bill.tableSession?.customerName?.trim() ||
+          outside?.customerName?.trim() ||
+          null,
+        waiterName,
+        subtotal: money(bill.subtotalAmount),
+        cancelledAmount: money(bill.cancelledAmount),
+        total: money(bill.totalAmount),
+        amountPaid: money(bill.amountPaid),
+        generatedAt: bill.generatedAt,
+        paidAt: bill.paidAt,
+        closedAt:
+          bill.closedAt ??
+          bill.tableSession?.closedAt ??
+          bill.roomSession?.closedAt ??
+          outside?.closedAt ??
+          null,
+        reopenedAt: bill.reopenedAt,
+        version: bill.version,
+        dailyCloseLocked: lockedYmds.has(bDate),
+        roomFolioPosted: Boolean(
+          bill.roomFolioCharge && !bill.roomFolioCharge.voidedAt,
+        ),
+        payments: bill.payments.map((p) => ({
+          paymentId: p.id,
+          method: p.method,
+          transferChannel: p.transferChannel,
+          bankProvider: p.bankProvider,
+          status: p.status,
+          amount: money(p.amount),
+          settledAt: p.settledAt,
+          cancelledAt: p.cancelledAt,
+        })),
+      };
+    });
+
+    return {
+      data,
+      tables: diningTables.map((t) => ({
+        tableId: t.id,
+        displayNumber: t.displayNumber,
+        displayName: t.displayName,
+        locationName: t.location?.name ?? 'Main Floor',
+      })),
+      range: { from: startYmd, to: endYmd },
+      meta: {
+        total,
+        page,
+        limit,
+        totalPages: Math.max(1, Math.ceil(total / limit)),
+      },
+    };
+  }
+
+  async getBillAdjustmentDetail(userId: string, billId: string) {
+    const context = await this.access.requireBranch(userId);
+    if (!['OWNER_ADMIN', 'MANAGER'].includes(context.roleCode)) {
+      throw new ForbiddenException(
+        'Only a Manager or Owner can view bill adjustment details.',
+      );
+    }
+
+    const bill = await this.prisma.bill.findFirst({
+      where: { id: billId, branchId: context.branchId! },
+      include: {
+        tenant: {
+          include: {
+            entitlements: { where: { entitlementKey: 'TENANT_PROFILE' } },
+          },
+        },
+        branch: true,
+        generatedBy: { include: { user: true } },
+        tableSession: {
+          include: {
+            table: true,
+            primaryWaiter: { include: { user: true } },
+          },
+        },
+        roomSession: {
+          include: {
+            hotelRoom: true,
+            primaryWaiter: { include: { user: true } },
+          },
+        },
+        outsideOrder: {
+          include: { createdBy: { include: { user: true } } },
+        },
+        lines: {
+          orderBy: { sortOrder: 'asc' },
+          include: { orderItem: { select: { version: true } } },
+        },
+        payments: {
+          orderBy: { createdAt: 'asc' },
+          include: {
+            collector: { select: { employeeDisplayName: true } },
+          },
+        },
+        roomFolioCharge: { select: { id: true, voidedAt: true } },
+      },
+    });
+    if (!bill) {
+      throw new NotFoundException('Bill not found.');
+    }
+
+    const itemWhere: Prisma.OrderItemWhereInput = bill.tableSessionId
+      ? { tableSessionId: bill.tableSessionId }
+      : bill.roomSessionId
+        ? { roomSessionId: bill.roomSessionId }
+        : bill.outsideOrderId
+          ? { outsideOrderId: bill.outsideOrderId }
+          : {
+              id: {
+                in: bill.lines
+                  .map((l) => l.orderItemId)
+                  .filter((id): id is string => Boolean(id)),
+              },
+            };
+
+    const [orderItems, dailyClose] = await Promise.all([
+      this.prisma.orderItem.findMany({
+        where: itemWhere,
+        include: { modifiers: true },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      }),
+      this.prisma.operationalDailyClose.findUnique({
+        where: {
+          branchId_businessDate: {
+            branchId: bill.branchId,
+            businessDate: bill.businessDate,
+          },
+        },
+        select: { status: true },
+      }),
+    ]);
+
+    const entityIds = [
+      bill.id,
+      ...orderItems.map((i) => i.id),
+      ...bill.payments.map((p) => p.id),
+    ];
+
+    const auditEvents = await this.prisma.auditEvent.findMany({
+      where: {
+        branchId: bill.branchId,
+        entityId: { in: entityIds },
+        action: {
+          in: [
+            'ORDER_ITEM_QUANTITY_ADJUSTED',
+            'ORDER_ITEM_CANCELLED',
+            'BILL_PAYMENT_REFUNDED',
+            'BILL_PAYMENT_VOIDED',
+            'TRANSFER_PAYMENT_VERIFIED',
+          ],
+        },
+      },
+      include: {
+        actorStaff: { select: { employeeDisplayName: true } },
+      },
+      orderBy: [{ occurredAt: 'desc' }, { id: 'desc' }],
+      take: 30,
+    });
+
+    const table = bill.tableSession?.table;
+    const room = bill.roomSession?.hotelRoom;
+    const outside = bill.outsideOrder;
+    const tableDisplayName = table
+      ? formatTableSessionDisplayName(table, bill.tableSession?.customerName)
+      : room
+        ? `Room ${room.roomNumber}`
+        : outside
+          ? outside.customerName?.trim()
+            ? `${outside.destinationType === 'BAR_COUNTER' ? 'Counter' : 'Outside'} · ${outside.customerName.trim()}`
+            : `${outside.destinationType === 'BAR_COUNTER' ? 'Counter' : 'Outside'} · ${outside.destinationName}`
+          : 'Counter';
+    const waiterName =
+      bill.tableSession?.primaryWaiter?.employeeDisplayName ??
+      bill.tableSession?.primaryWaiter?.user?.displayName ??
+      bill.roomSession?.primaryWaiter?.employeeDisplayName ??
+      bill.roomSession?.primaryWaiter?.user?.displayName ??
+      outside?.createdBy?.employeeDisplayName ??
+      outside?.createdBy?.user?.displayName ??
+      'Server';
+
+    return {
+      bill: toBillDto(bill),
+      businessDate: bill.businessDate.toISOString().slice(0, 10),
+      cancelledAmount: money(bill.cancelledAmount),
+      closedAt:
+        bill.closedAt ??
+        bill.tableSession?.closedAt ??
+        bill.roomSession?.closedAt ??
+        outside?.closedAt ??
+        null,
+      reopenedAt: bill.reopenedAt,
+      sessionStatus:
+        bill.tableSession?.status ??
+        bill.roomSession?.status ??
+        outside?.status ??
+        bill.status,
+      tableDisplayName,
+      customerName:
+        bill.tableSession?.customerName?.trim() ||
+        outside?.customerName?.trim() ||
+        null,
+      waiterName,
+      dailyCloseLocked: dailyClose?.status === 'LOCKED',
+      roomFolioPosted: Boolean(
+        bill.roomFolioCharge && !bill.roomFolioCharge.voidedAt,
+      ),
+      orderItems: orderItems.map((item) => {
+        const modPerUnit = item.modifiers.reduce(
+          (s, m) => s.plus(m.priceDeltaSnapshot),
+          new Prisma.Decimal(0),
+        );
+        const unitWithMod = new Prisma.Decimal(item.unitPriceSnapshot).plus(
+          modPerUnit,
+        );
+        return {
+          orderItemId: item.id,
+          itemName: item.itemNameSnapshot,
+          quantity: item.quantity,
+          unitPrice: money(item.unitPriceSnapshot),
+          modifierTotal: money(modPerUnit),
+          unitWithModifiers: money(unitWithMod),
+          lineTotal: money(unitWithMod.mul(item.quantity)),
+          state: item.state,
+          version: item.version,
+          cancelledAt: item.cancelledAt,
+          cancellationReason: item.cancellationReason,
+          modifiers: item.modifiers.map((m) => ({
+            optionName: m.optionNameSnapshot,
+            priceDelta: money(m.priceDeltaSnapshot),
+          })),
+        };
+      }),
+      payments: bill.payments.map((p) => ({
+        ...toPaymentDto(p),
+        bankProvider: p.bankProvider,
+        collectorName: p.collector?.employeeDisplayName ?? null,
+        cancelledAt: p.cancelledAt,
+      })),
+      auditEvents: auditEvents.map((ev) => ({
+        id: ev.id,
+        entityType: ev.entityType,
+        action: ev.action,
+        reason: ev.reason,
+        actorName: ev.actorStaff?.employeeDisplayName ?? 'Manager',
+        occurredAt: ev.occurredAt,
+        metadata: ev.metadataJson,
+      })),
     };
   }
 }

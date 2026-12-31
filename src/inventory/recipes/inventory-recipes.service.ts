@@ -248,6 +248,64 @@ export class InventoryRecipesService {
   }
 
 
+  private async loadNetUnreversedEntries(
+    tx: Prisma.TransactionClient,
+    orderItemId: string,
+  ): Promise<
+    Array<{
+      ingredientId: string;
+      locationId: string | null;
+      remainingDepleted: Prisma.Decimal;
+    }>
+  > {
+    const entries = await tx.inventoryLedgerEntry.findMany({
+      where: {
+        orderItemId,
+        entryType: { in: ['SALE_DEPLETE', 'REVERSAL'] },
+      },
+      orderBy: { createdAt: 'asc' },
+    });
+    if (entries.length === 0) return [];
+
+    const buckets = new Map<
+      string,
+      {
+        ingredientId: string;
+        locationId: string | null;
+        netDelta: Prisma.Decimal;
+      }
+    >();
+    for (const entry of entries) {
+      const key = `${entry.ingredientId}:${entry.locationId ?? 'BRANCH'}`;
+      const prev = buckets.get(key);
+      const nextDelta = (prev ? prev.netDelta : dec(0)).plus(
+        dec(entry.quantityDelta),
+      );
+      buckets.set(key, {
+        ingredientId: entry.ingredientId,
+        locationId: entry.locationId ?? null,
+        netDelta: nextDelta,
+      });
+    }
+
+    const out: Array<{
+      ingredientId: string;
+      locationId: string | null;
+      remainingDepleted: Prisma.Decimal;
+    }> = [];
+    for (const bucket of buckets.values()) {
+      // Negative netDelta means ingredients are still depleted for this item.
+      if (bucket.netDelta.lt(0)) {
+        out.push({
+          ingredientId: bucket.ingredientId,
+          locationId: bucket.locationId,
+          remainingDepleted: bucket.netDelta.negated(),
+        });
+      }
+    }
+    return out;
+  }
+
   async reverseForOrderItem(
     tx: Prisma.TransactionClient,
     orderItem: {
@@ -256,24 +314,12 @@ export class InventoryRecipesService {
       branchId: string;
     },
     membershipId?: string | null,
+    note = 'Cancel reverse',
   ): Promise<void> {
-    const depleted = await tx.inventoryLedgerEntry.findMany({
-      where: {
-        orderItemId: orderItem.id,
-        entryType: 'SALE_DEPLETE',
-      },
-    });
-    if (depleted.length === 0) return;
+    const remaining = await this.loadNetUnreversedEntries(tx, orderItem.id);
+    if (remaining.length === 0) return;
 
-    const alreadyReversed = await tx.inventoryLedgerEntry.findFirst({
-      where: {
-        orderItemId: orderItem.id,
-        entryType: 'REVERSAL',
-      },
-    });
-    if (alreadyReversed) return;
-
-    for (const entry of depleted) {
+    for (const entry of remaining) {
       await this.stock.applyDelta(
         tx,
         {
@@ -283,11 +329,124 @@ export class InventoryRecipesService {
           staffMembershipId: membershipId ?? null,
         },
         entry.ingredientId,
-        dec(entry.quantityDelta).negated(),
+        entry.remainingDepleted,
         {
           entryType: 'REVERSAL',
           orderItemId: orderItem.id,
-          note: 'Cancel reverse',
+          note,
+        },
+      );
+    }
+  }
+
+  async reverseQuantityForOrderItem(
+    tx: Prisma.TransactionClient,
+    orderItem: {
+      id: string;
+      tenantId: string;
+      branchId: string;
+    },
+    opts: {
+      previousQty: number;
+      reduceQty: number;
+      note?: string;
+    },
+    membershipId?: string | null,
+  ): Promise<
+    Array<{
+      ingredientId: string;
+      locationId: string | null;
+      qty: Prisma.Decimal;
+    }>
+  > {
+    if (opts.previousQty <= 0 || opts.reduceQty <= 0) return [];
+    const remaining = await this.loadNetUnreversedEntries(tx, orderItem.id);
+    if (remaining.length === 0) return [];
+
+    const reversed: Array<{
+      ingredientId: string;
+      locationId: string | null;
+      qty: Prisma.Decimal;
+    }> = [];
+
+    for (const entry of remaining) {
+      const share =
+        opts.reduceQty >= opts.previousQty
+          ? entry.remainingDepleted
+          : entry.remainingDepleted
+              .mul(opts.reduceQty)
+              .div(opts.previousQty)
+              .toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP);
+      const clamped = share.gt(entry.remainingDepleted)
+        ? entry.remainingDepleted
+        : share;
+      if (clamped.lte(0)) continue;
+
+      await this.stock.applyDelta(
+        tx,
+        {
+          tenantId: orderItem.tenantId,
+          branchId: orderItem.branchId,
+          ...(entry.locationId ? { locationId: entry.locationId } : {}),
+          staffMembershipId: membershipId ?? null,
+        },
+        entry.ingredientId,
+        clamped,
+        {
+          entryType: 'REVERSAL',
+          orderItemId: orderItem.id,
+          note: opts.note ?? `Quantity reduced by ${opts.reduceQty}`,
+        },
+      );
+      reversed.push({
+        ingredientId: entry.ingredientId,
+        locationId: entry.locationId,
+        qty: clamped,
+      });
+    }
+    return reversed;
+  }
+
+  async recordWasteForOrderItemAdjustment(
+    tx: Prisma.TransactionClient,
+    orderItem: {
+      id: string;
+      tenantId: string;
+      branchId: string;
+    },
+    wasteOrderItemId: string,
+    opts: {
+      previousQty: number;
+      wasteQty: number;
+      note?: string;
+    },
+    membershipId?: string | null,
+  ): Promise<void> {
+    const reversed = await this.reverseQuantityForOrderItem(
+      tx,
+      orderItem,
+      {
+        previousQty: opts.previousQty,
+        reduceQty: opts.wasteQty,
+        note: 'Reclassify cooked mistake to waste ledger',
+      },
+      membershipId,
+    );
+    for (const entry of reversed) {
+      await this.stock.applyDelta(
+        tx,
+        {
+          tenantId: orderItem.tenantId,
+          branchId: orderItem.branchId,
+          ...(entry.locationId ? { locationId: entry.locationId } : {}),
+          staffMembershipId: membershipId ?? null,
+        },
+        entry.ingredientId,
+        entry.qty.negated(),
+        {
+          entryType: 'WASTE',
+          orderItemId: wasteOrderItemId,
+          note: opts.note ?? 'Cooked by mistake (customer not billed)',
         },
       );
     }

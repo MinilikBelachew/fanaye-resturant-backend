@@ -188,6 +188,7 @@ export class OrderItemMutationsCancelService {
         errors: { state: item.state },
       });
     }
+    await this.access.assertBillEditableForItem(item);
 
     const pending = await this.prisma.cancellationRequest.findFirst({
       where: { orderItemId: item.id, status: 'PENDING' },
@@ -201,7 +202,7 @@ export class OrderItemMutationsCancelService {
     }
 
     const result = await this.prisma.$transaction(async (tx) => {
-      await lockItem(tx, item.id, item.version);
+      await lockItem(tx, item.id, item.version, true);
       const request = await tx.cancellationRequest.create({
         data: {
           tenantId: context.tenantId!,

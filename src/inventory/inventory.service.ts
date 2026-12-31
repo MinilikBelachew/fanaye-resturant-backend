@@ -403,8 +403,55 @@ export class InventoryService {
       branchId: string;
     },
     membershipId?: string | null,
+    note?: string,
   ): Promise<void> {
-    return this.recipes.reverseForOrderItem(tx, orderItem, membershipId);
+    return this.recipes.reverseForOrderItem(tx, orderItem, membershipId, note);
+  }
+
+  async reverseQuantityForOrderItem(
+    tx: Prisma.TransactionClient,
+    orderItem: {
+      id: string;
+      tenantId: string;
+      branchId: string;
+    },
+    opts: {
+      previousQty: number;
+      reduceQty: number;
+      note?: string;
+    },
+    membershipId?: string | null,
+  ) {
+    return this.recipes.reverseQuantityForOrderItem(
+      tx,
+      orderItem,
+      opts,
+      membershipId,
+    );
+  }
+
+  async recordWasteForOrderItemAdjustment(
+    tx: Prisma.TransactionClient,
+    orderItem: {
+      id: string;
+      tenantId: string;
+      branchId: string;
+    },
+    wasteOrderItemId: string,
+    opts: {
+      previousQty: number;
+      wasteQty: number;
+      note?: string;
+    },
+    membershipId?: string | null,
+  ): Promise<void> {
+    return this.recipes.recordWasteForOrderItemAdjustment(
+      tx,
+      orderItem,
+      wasteOrderItemId,
+      opts,
+      membershipId,
+    );
   }
 
   async replaceRecipeLines(

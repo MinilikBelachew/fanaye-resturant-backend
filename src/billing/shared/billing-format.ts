@@ -58,6 +58,7 @@ export function toBillDto(
       unitPriceSnapshot: Prisma.Decimal;
       lineTotal: Prisma.Decimal;
       chargeStatus: string;
+      orderItem?: { version?: number | null } | null;
     }>;
   },
   isVip = false,
@@ -90,6 +91,7 @@ export function toBillDto(
     lines: bill.lines.map((line) => ({
       billLineId: line.id,
       orderItemId: line.orderItemId,
+      orderItemVersion: line.orderItem?.version ?? null,
       itemName: line.itemNameSnapshot,
       quantity: line.quantity,
       unitPrice: money(line.unitPriceSnapshot),

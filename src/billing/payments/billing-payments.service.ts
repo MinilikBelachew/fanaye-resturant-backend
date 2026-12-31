@@ -27,6 +27,8 @@ import { OpsEventType } from '../../realtime/ops-events';
 import {
   checkPayment,
   financialConflict,
+  type RefundMethod,
+  voidBillPayments,
 } from '../financial-guard';
 import { paymentPage, paymentBuckets, PaymentRange } from '../payment-pages';
 import { normalizeBankKey } from '../../payment-banks/payment-banks.constants';
@@ -1355,5 +1357,63 @@ export class BillingPaymentsService {
       code: 'BILL_SESSION_MISSING',
       errors: { session: 'BILL_SESSION_MISSING' },
     });
+  }
+
+  async voidBillPaymentsAndReopen(
+    userId: string,
+    billId: string,
+    reason: string,
+    refundMethod?: RefundMethod,
+  ) {
+    const context = await this.access.requireBranch(userId);
+    if (!['OWNER_ADMIN', 'MANAGER'].includes(context.roleCode)) {
+      throw new ForbiddenException(
+        'Only a Manager or Owner can void settled payments and reopen a bill.',
+      );
+    }
+    const cleanReason = reason?.trim();
+    if (!cleanReason) {
+      throw new BadRequestException('A reason is required to void payments.');
+    }
+
+    const existing = await this.prisma.bill.findFirst({
+      where: { id: billId, branchId: context.branchId! },
+      select: { id: true, billNumber: true },
+    });
+    if (!existing) {
+      throw new NotFoundException('Bill not found.');
+    }
+
+    const result = await this.prisma.$transaction((tx) =>
+      voidBillPayments(tx, {
+        billId: existing.id,
+        actorMembershipId: context.staffMembershipId!,
+        actorUserId: context.userId,
+        reason: cleanReason,
+        refundMethod,
+      }),
+    );
+
+    await this.opsNotify
+      .notifyCashiers({
+        type: OpsEventType.PAYMENT_SETTLED,
+        tenantId: context.tenantId!,
+        branchId: context.branchId!,
+        severity: 'ATTENTION',
+        title: `Payments voided · ${existing.billNumber}`,
+        body: `ETB ${result.refundedAmount.toFixed(2)} voided (${cleanReason}).`,
+        relatedEntityType: 'Bill',
+        relatedEntityId: existing.id,
+      })
+      .catch(() => {});
+
+    return {
+      data: {
+        billId: result.billId,
+        status: result.status,
+        refundedAmount: result.refundedAmount.toFixed(2),
+        affectedPaymentsCount: result.affectedPaymentsCount,
+      },
+    };
   }
 }
