@@ -5,6 +5,7 @@ import {
   OnModuleInit,
 } from '@nestjs/common';
 import { PrismaService } from '../database/prisma.service';
+import { isWorkerRoleEnabled } from '../config/runtime-role';
 import { OpsEventType } from '../realtime/ops-events';
 import { OpsNotifyService } from '../realtime/ops-notify.service';
 import { managerRoom, staffRoom } from '../realtime/ops-rooms';
@@ -23,6 +24,12 @@ export class SessionIdleMonitorService
   ) {}
 
   onModuleInit() {
+    if (!isWorkerRoleEnabled()) {
+      this.logger.log(
+        'SessionIdleMonitorService skipped (APP_ROLE is not worker/all).',
+      );
+      return;
+    }
     setTimeout(() => void this.runCheckSafely(), 30_000);
     this.timer = setInterval(() => void this.runCheckSafely(), 600_000);
     this.logger.log(

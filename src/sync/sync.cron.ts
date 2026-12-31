@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { OnEvent } from '@nestjs/event-emitter';
 import { Client } from 'pg';
 import { SyncService } from './sync.service';
+import { isWorkerRoleEnabled } from '../config/runtime-role';
 
 @Injectable()
 export class SyncCronService implements OnModuleInit, OnModuleDestroy {
@@ -17,6 +18,10 @@ export class SyncCronService implements OnModuleInit, OnModuleDestroy {
   ) {}
 
   onModuleInit() {
+    if (!isWorkerRoleEnabled()) {
+      this.logger.log('SyncCronService skipped (APP_ROLE is not worker/all).');
+      return;
+    }
     if (this.syncService.isOfflineSyncEnabled()) {
       this.startSyncLoop();
     }
@@ -24,6 +29,7 @@ export class SyncCronService implements OnModuleInit, OnModuleDestroy {
 
   @OnEvent('sync.enabled')
   handleSyncEnabled() {
+    if (!isWorkerRoleEnabled()) return;
     this.startSyncLoop();
   }
 

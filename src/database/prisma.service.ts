@@ -5,6 +5,7 @@ import {
   Logger,
 } from '@nestjs/common';
 import { PrismaClient } from '@prisma/client';
+import { isWorkerRoleEnabled } from '../config/runtime-role';
 
 @Injectable()
 export class PrismaService
@@ -15,7 +16,9 @@ export class PrismaService
 
   async onModuleInit() {
     await this.$connect();
-    await this.ensureSchemaCompatibility();
+    if (isWorkerRoleEnabled()) {
+      await this.ensureSchemaCompatibility();
+    }
   }
 
   async onModuleDestroy() {

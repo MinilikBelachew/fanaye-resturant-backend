@@ -5,6 +5,7 @@ import {
   OnModuleInit,
 } from '@nestjs/common';
 import { PrismaService } from '../database/prisma.service';
+import { isWorkerRoleEnabled } from '../config/runtime-role';
 import { OpsEventType } from '../realtime/ops-events';
 import { OpsNotifyService } from '../realtime/ops-notify.service';
 import { managerRoom, stationRoom } from '../realtime/ops-rooms';
@@ -21,6 +22,12 @@ export class OrderSlaMonitorService implements OnModuleInit, OnModuleDestroy {
   ) {}
 
   onModuleInit() {
+    if (!isWorkerRoleEnabled()) {
+      this.logger.log(
+        'OrderSlaMonitorService skipped (APP_ROLE is not worker/all).',
+      );
+      return;
+    }
     // Background safety net fallback check (BullMQ is primary real-time driver)
     setTimeout(() => void this.runCheckSafely(), 15_000);
     this.timer = setInterval(() => void this.runCheckSafely(), 120_000);

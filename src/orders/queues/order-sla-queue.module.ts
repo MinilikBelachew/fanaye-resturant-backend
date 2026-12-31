@@ -6,11 +6,13 @@ import {
   isRedisQueueEnabled,
   ORDER_SLA_QUEUE_NAME,
 } from './order-sla.constants';
+import { isWorkerRoleEnabled } from '../../config/runtime-role';
 import { OrderSlaHandlerService } from './order-sla-handler.service';
 import { OrderSlaProcessor } from './order-sla.processor';
 import { OrderSlaQueueService } from './order-sla.queue';
 
 const redisEnabled = isRedisQueueEnabled();
+const workerEnabled = isWorkerRoleEnabled();
 
 @Module({
   imports: [
@@ -27,7 +29,7 @@ const redisEnabled = isRedisQueueEnabled();
   providers: [
     OrderSlaHandlerService,
     OrderSlaQueueService,
-    ...(redisEnabled ? [OrderSlaProcessor] : []),
+    ...(redisEnabled && workerEnabled ? [OrderSlaProcessor] : []),
   ],
   exports: [OrderSlaQueueService],
 })

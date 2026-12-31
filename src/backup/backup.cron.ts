@@ -3,6 +3,7 @@ import { BackupService } from './backup.service';
 import { TelegramBackupService } from './telegram-backup.service';
 import { PlatformDriveBackupService } from './platform-drive-backup.service';
 import { BackupInterval } from './dto/backup.dto';
+import { isWorkerRoleEnabled } from '../config/runtime-role';
 
 @Injectable()
 export class BackupCronService implements OnModuleInit, OnModuleDestroy {
@@ -21,6 +22,12 @@ export class BackupCronService implements OnModuleInit, OnModuleDestroy {
   ) {}
 
   onModuleInit() {
+    if (!isWorkerRoleEnabled()) {
+      this.logger.log(
+        'BackupCronService skipped (APP_ROLE is not worker/all).',
+      );
+      return;
+    }
     this.logger.log('Restorch Backup Cron initialized.');
 
     // 1. Poll Telegram incoming /start links every 15 seconds

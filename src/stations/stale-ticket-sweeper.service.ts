@@ -5,6 +5,7 @@ import {
   OnModuleInit,
 } from '@nestjs/common';
 import { PrismaService } from '../database/prisma.service';
+import { isWorkerRoleEnabled } from '../config/runtime-role';
 
 /** READY items older than this are assumed handed over and marked served. */
 export const READY_AUTO_SERVE_HOURS = 6;
@@ -26,6 +27,12 @@ export class StaleTicketSweeperService
   constructor(private readonly prisma: PrismaService) {}
 
   onModuleInit() {
+    if (!isWorkerRoleEnabled()) {
+      this.logger.log(
+        'StaleTicketSweeperService skipped (APP_ROLE is not worker/all).',
+      );
+      return;
+    }
     setTimeout(() => void this.sweepSafely(), 30_000);
     this.timer = setInterval(() => void this.sweepSafely(), 5 * 60_000);
   }
