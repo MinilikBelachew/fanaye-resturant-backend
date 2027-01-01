@@ -380,9 +380,17 @@ async function buildWaterPlan(tenantId) {
   );
 
   const bottleRows = ledger.filter((row) => row.createdAt < unitChangeAt);
-  const stillBottles = bottleRows.some(
-    (row) => Math.abs(num(row.quantityDelta)) >= 1,
+  const unconvertedBottleSale = ledger.some(
+    (row) =>
+      row.entryType === "SALE_DEPLETE" &&
+      Math.abs(num(row.quantityDelta)) >= 0.9,
   );
+  const unconvertedBottleStock = bottleRows.some(
+    (row) =>
+      row.entryType !== "SALE_DEPLETE" &&
+      Math.abs(num(row.quantityDelta)) >= 12,
+  );
+  const stillBottles = unconvertedBottleSale || unconvertedBottleStock;
   if (!stillBottles) {
     return {
       needed: false,
