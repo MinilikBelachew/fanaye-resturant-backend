@@ -44,44 +44,60 @@ export class ManagerReportsPaymentsService {
     const page = Math.max(1, Number(query.page) || 1);
     const limit = Math.min(50, Math.max(1, Number(query.limit) || 15));
 
-    const payments = await this.prisma.payment.findMany({
-      where: {
-        branchId,
-        businessDate: { gte: from, lte: to },
-        status: { in: ['COLLECTED', 'VERIFIED', 'SETTLED'] },
-      },
-      orderBy: [{ settledAt: 'desc' }, { collectedAt: 'desc' }, { createdAt: 'desc' }],
-      select: {
-        id: true,
-        method: true,
-        transferChannel: true,
-        bankProvider: true,
-        amount: true,
-        status: true,
-        collectedAt: true,
-        settledAt: true,
-        createdAt: true,
-        collectorMembershipId: true,
-        collector: {
-          select: { id: true, employeeDisplayName: true },
+    const [payments, lockedCloses] = await Promise.all([
+      this.prisma.payment.findMany({
+        where: {
+          branchId,
+          businessDate: { gte: from, lte: to },
+          status: { in: ['COLLECTED', 'VERIFIED', 'SETTLED'] },
         },
-        bill: {
-          select: {
-            billNumber: true,
-            tableSession: {
-              select: {
-                table: {
-                  select: { displayName: true, displayNumber: true },
+        orderBy: [{ settledAt: 'desc' }, { collectedAt: 'desc' }, { createdAt: 'desc' }],
+        select: {
+          id: true,
+          billId: true,
+          businessDate: true,
+          method: true,
+          transferChannel: true,
+          bankProvider: true,
+          amount: true,
+          status: true,
+          collectedAt: true,
+          settledAt: true,
+          createdAt: true,
+          collectorMembershipId: true,
+          collector: {
+            select: { id: true, employeeDisplayName: true },
+          },
+          bill: {
+            select: {
+              billNumber: true,
+              tableSession: {
+                select: {
+                  table: {
+                    select: { displayName: true, displayNumber: true },
+                  },
                 },
               },
             },
           },
+          receipt: {
+            select: { file: { select: { path: true } } },
+          },
         },
-        receipt: {
-          select: { file: { select: { path: true } } },
+      }),
+      this.prisma.operationalDailyClose.findMany({
+        where: {
+          branchId,
+          businessDate: { gte: from, lte: to },
+          status: 'LOCKED',
         },
-      },
-    });
+        select: { businessDate: true },
+      }),
+    ]);
+
+    const lockedYmds = new Set(
+      lockedCloses.map((c) => c.businessDate.toISOString().slice(0, 10)),
+    );
 
     const catalogBanks = await this.prisma.paymentBank.findMany({
       select: { key: true, label: true },
@@ -111,6 +127,7 @@ export class ManagerReportsPaymentsService {
           action: 'TRANSFER_PAYMENT_VERIFIED',
           entityId: { in: transferIds },
         },
+        orderBy: [{ occurredAt: 'asc' }, { id: 'asc' }],
         select: { entityId: true, metadataJson: true },
       });
       for (const ev of events) {
@@ -161,14 +178,21 @@ export class ManagerReportsPaymentsService {
           p.collectedAt ??
           p.createdAt
         ).toISOString();
+        const bDate = p.businessDate.toISOString().slice(0, 10);
 
         return {
           id: p.id,
+          billId: p.billId,
+          businessDate: bDate,
+          dailyCloseLocked: lockedYmds.has(bDate),
           paidAt,
           waiterMembershipId: p.collectorMembershipId,
           waiterName,
           tableName,
           billNumber: p.bill?.billNumber ?? '—',
+          method: p.method,
+          transferChannel: p.transferChannel,
+          bankProvider: p.bankProvider,
           channel: resolved.channel,
           channelLabel: resolved.label,
           amount: new Prisma.Decimal(p.amount).toFixed(2),

@@ -10,8 +10,9 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { AuthGuard } from '@nestjs/passport';
-import { ApiBearerAuth, ApiQuery, ApiTags } from '@nestjs/swagger';
+import { ApiBearerAuth, ApiOkResponse, ApiQuery, ApiTags } from '@nestjs/swagger';
 import { BillingService } from './billing.service';
+import { CorrectPaymentChannelDto } from './dto/payment.dto';
 
 @ApiTags('Billing')
 @ApiBearerAuth()
@@ -133,6 +134,34 @@ export class CashierPaymentsController {
       String(request.user.id),
       paymentId,
       Number(body?.verifiedAmount),
+    );
+  }
+}
+
+@ApiTags('Billing')
+@ApiBearerAuth()
+@UseGuards(AuthGuard('jwt'))
+@Controller({
+  path: 'payments',
+  version: '1',
+})
+export class PaymentsChannelController {
+  constructor(private readonly billingService: BillingService) {}
+
+  @Patch(':paymentId/channel')
+  @ApiOkResponse({
+    description:
+      'Manager/Owner correction: switch a settled payment between Cash and Digital bank (with optional receipt image upload)',
+  })
+  correctChannel(
+    @Request() request,
+    @Param('paymentId', ParseUUIDPipe) paymentId: string,
+    @Body() dto: CorrectPaymentChannelDto,
+  ) {
+    return this.billingService.correctPaymentChannel(
+      String(request.user.id),
+      paymentId,
+      dto,
     );
   }
 }

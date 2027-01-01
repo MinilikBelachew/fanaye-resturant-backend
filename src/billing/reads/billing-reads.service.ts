@@ -1192,6 +1192,7 @@ export class BillingReadsService {
           orderBy: { createdAt: 'asc' },
           include: {
             collector: { select: { employeeDisplayName: true } },
+            receipt: { select: { file: { select: { path: true } } } },
           },
         },
         roomFolioCharge: { select: { id: true, voidedAt: true } },
@@ -1248,6 +1249,7 @@ export class BillingReadsService {
             'ORDER_ITEM_CANCELLED',
             'BILL_PAYMENT_REFUNDED',
             'BILL_PAYMENT_VOIDED',
+            'PAYMENT_CHANNEL_CORRECTED',
             'TRANSFER_PAYMENT_VERIFIED',
           ],
         },
@@ -1335,6 +1337,7 @@ export class BillingReadsService {
       payments: bill.payments.map((p) => ({
         ...toPaymentDto(p),
         bankProvider: p.bankProvider,
+        receiptImagePath: p.receipt?.file?.path ?? null,
         collectorName: p.collector?.employeeDisplayName ?? null,
         cancelledAt: p.cancelledAt,
       })),

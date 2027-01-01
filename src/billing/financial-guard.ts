@@ -991,3 +991,264 @@ export async function voidBillPayments(
     affectedPaymentsCount: number;
   };
 }
+
+export async function correctPaymentChannel(
+  tx: Tx,
+  params: {
+    paymentId: string;
+    actorMembershipId: string;
+    actorUserId?: string;
+    targetMethod: 'CASH' | 'TRANSFER';
+    bankProvider?: string | null;
+    transferChannel?: 'TELEBIRR' | 'BANK' | null;
+    fileId?: string | null;
+    reference?: string | null;
+    verifiedAmount?: Prisma.Decimal | null;
+    reason: string;
+  },
+): Promise<{
+  paymentId: string;
+  billId: string;
+  billNumber: string;
+  method: string;
+  transferChannel: string | null;
+  bankProvider: string | null;
+  verifiedAmount: string | null;
+  extraGap: string;
+}> {
+  const {
+    paymentId,
+    actorMembershipId,
+    actorUserId,
+    targetMethod,
+    bankProvider,
+    transferChannel,
+    fileId,
+    reference,
+    verifiedAmount,
+    reason,
+  } = params;
+
+  const initial = await tx.payment.findUniqueOrThrow({
+    where: { id: paymentId },
+    include: {
+      bill: {
+        select: {
+          id: true,
+          billNumber: true,
+          branchId: true,
+          businessDate: true,
+          tableSessionId: true,
+          roomSessionId: true,
+          outsideOrderId: true,
+        },
+      },
+    },
+  });
+
+  await lockSeat(tx, {
+    branchId: initial.bill.branchId,
+    businessDate: initial.bill.businessDate,
+    tableSessionId: initial.bill.tableSessionId,
+    roomSessionId: initial.bill.roomSessionId,
+    outsideOrderId: initial.bill.outsideOrderId,
+  });
+
+  const fresh = await tx.payment.findUniqueOrThrow({
+    where: { id: paymentId },
+  });
+
+  if (!['SETTLED', 'VERIFIED', 'COLLECTED'].includes(fresh.status)) {
+    financialConflict('AUTHORIZED_ADJUSTMENT_REQUIRED');
+  }
+
+  const now = new Date();
+  const amtDec = new Prisma.Decimal(fresh.amount).toDecimalPlaces(2);
+  const cleanRef = reference?.trim() || null;
+
+  let resolvedVerifiedAmount: Prisma.Decimal | null = verifiedAmount ?? null;
+  let extraGap = ZERO;
+  const resolvedChannel: 'TELEBIRR' | 'BANK' | null =
+    targetMethod === 'TRANSFER'
+      ? transferChannel === 'TELEBIRR'
+        ? 'TELEBIRR'
+        : 'BANK'
+      : null;
+  const resolvedBank = targetMethod === 'TRANSFER' ? (bankProvider ?? null) : null;
+
+  if (targetMethod === 'TRANSFER') {
+    await tx.payment.update({
+      where: { id: fresh.id },
+      data: {
+        method: 'TRANSFER',
+        transferChannel: resolvedChannel,
+        bankProvider: resolvedBank,
+        status: 'SETTLED',
+        cashTenderedAmount: null,
+        cashChangeAmount: null,
+        verifiedAt: fresh.verifiedAt ?? now,
+        settledAt: fresh.settledAt ?? now,
+        version: { increment: 1 },
+      },
+    });
+
+    if (fileId && typeof tx.transferReceipt?.findUnique === 'function') {
+      const existingReceipt = await tx.transferReceipt.findUnique({
+        where: { paymentId: fresh.id },
+        select: { id: true },
+      });
+      if (existingReceipt) {
+        await tx.transferReceipt.update({
+          where: { paymentId: fresh.id },
+          data: {
+            fileId,
+            capturedByMembershipId: actorMembershipId,
+            capturedAt: now,
+          },
+        });
+      } else {
+        await tx.transferReceipt.create({
+          data: {
+            tenantId: fresh.tenantId,
+            paymentId: fresh.id,
+            fileId,
+            capturedByMembershipId: actorMembershipId,
+            capturedAt: now,
+          },
+        });
+      }
+    }
+
+    const existingVerify =
+      typeof tx.auditEvent?.findFirst === 'function'
+        ? await tx.auditEvent.findFirst({
+            where: {
+              branchId: fresh.branchId,
+              entityType: 'PAYMENT',
+              action: 'TRANSFER_PAYMENT_VERIFIED',
+              entityId: fresh.id,
+            },
+            orderBy: [{ occurredAt: 'desc' }, { id: 'desc' }],
+          })
+        : null;
+
+    const prevMeta =
+      (existingVerify?.metadataJson as Record<string, unknown> | null) ?? {};
+    if (!resolvedVerifiedAmount && prevMeta.verifiedAmount != null) {
+      const prevNum = Number(prevMeta.verifiedAmount);
+      if (Number.isFinite(prevNum) && prevNum >= amtDec.toNumber()) {
+        resolvedVerifiedAmount = new Prisma.Decimal(prevNum.toFixed(2));
+      }
+    }
+    if (resolvedVerifiedAmount) {
+      extraGap = Prisma.Decimal.max(
+        ZERO,
+        resolvedVerifiedAmount.minus(amtDec),
+      ).toDecimalPlaces(2);
+    }
+
+    const nextRef =
+      cleanRef ??
+      (typeof prevMeta.reference === 'string' && prevMeta.reference.trim()
+        ? prevMeta.reference.trim()
+        : null);
+
+    if (existingVerify || nextRef || resolvedVerifiedAmount) {
+      await tx.auditEvent.create({
+        data: {
+          tenantId: fresh.tenantId,
+          branchId: fresh.branchId,
+          actorUserId: actorUserId ?? null,
+          actorStaffMembershipId: actorMembershipId,
+          entityType: 'PAYMENT',
+          entityId: fresh.id,
+          action: 'TRANSFER_PAYMENT_VERIFIED',
+          reason: `Payment channel set to ${resolvedBank ?? resolvedChannel}: ${reason}`,
+          metadataJson: {
+            ...prevMeta,
+            reference: nextRef ?? 'MANAGER_CORRECTED',
+            bank: resolvedBank,
+            amount: amtDec.toFixed(2),
+            verifiedAmount: resolvedVerifiedAmount
+              ? resolvedVerifiedAmount.toFixed(2)
+              : null,
+            tipAmount: extraGap.toFixed(2),
+            billId: fresh.billId,
+            correctedBy: actorMembershipId,
+          },
+        },
+      });
+    }
+
+    if (fresh.method === 'CASH' && fresh.collectorShiftSessionId) {
+      await adjustCashierDrawerForWaiterCashRefund(
+        tx,
+        fresh.branchId,
+        fresh.businessDate,
+        fresh.billId,
+        actorMembershipId,
+        new Map([[fresh.collectorShiftSessionId, amtDec]]),
+      );
+    }
+  } else {
+    await tx.payment.update({
+      where: { id: fresh.id },
+      data: {
+        method: 'CASH',
+        transferChannel: null,
+        bankProvider: null,
+        status: 'SETTLED',
+        cashTenderedAmount: amtDec,
+        cashChangeAmount: ZERO,
+        verifiedAt: null,
+        settledAt: fresh.settledAt ?? now,
+        version: { increment: 1 },
+      },
+    });
+    await tx.transferReceipt?.deleteMany?.({
+      where: { paymentId: fresh.id },
+    });
+  }
+
+  await tx.auditEvent.create({
+    data: {
+      tenantId: fresh.tenantId,
+      branchId: fresh.branchId,
+      actorUserId: actorUserId ?? null,
+      actorStaffMembershipId: actorMembershipId,
+      entityType: 'PAYMENT',
+      entityId: fresh.id,
+      action: 'PAYMENT_CHANNEL_CORRECTED',
+      reason,
+      metadataJson: {
+        billId: fresh.billId,
+        billNumber: initial.bill.billNumber,
+        amount: amtDec.toFixed(2),
+        previousMethod: fresh.method,
+        previousTransferChannel: fresh.transferChannel,
+        previousBankProvider: fresh.bankProvider,
+        newMethod: targetMethod,
+        newTransferChannel: resolvedChannel,
+        newBankProvider: resolvedBank,
+        fileId: fileId ?? null,
+        reference: cleanRef,
+        verifiedAmount: resolvedVerifiedAmount
+          ? resolvedVerifiedAmount.toFixed(2)
+          : null,
+      },
+    },
+  });
+
+  return {
+    paymentId: fresh.id,
+    billId: fresh.billId,
+    billNumber: initial.bill.billNumber,
+    method: targetMethod,
+    transferChannel: resolvedChannel,
+    bankProvider: resolvedBank,
+    verifiedAmount: resolvedVerifiedAmount
+      ? resolvedVerifiedAmount.toFixed(2)
+      : null,
+    extraGap: extraGap.toFixed(2),
+  };
+}

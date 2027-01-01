@@ -21,11 +21,16 @@ import {
   PaymentDto,
   TransferPaymentResponseDto,
 } from '../dto/billing-response.dto';
-import { CashPaymentDto, TransferPaymentDto } from '../dto/payment.dto';
+import {
+  CashPaymentDto,
+  CorrectPaymentChannelDto,
+  TransferPaymentDto,
+} from '../dto/payment.dto';
 import { AuthContextDto } from '../../identity/dto/auth-context.dto';
 import { OpsEventType } from '../../realtime/ops-events';
 import {
   checkPayment,
+  correctPaymentChannel,
   financialConflict,
   type RefundMethod,
   voidBillPayments,
@@ -1413,6 +1418,123 @@ export class BillingPaymentsService {
         status: result.status,
         refundedAmount: result.refundedAmount.toFixed(2),
         affectedPaymentsCount: result.affectedPaymentsCount,
+      },
+    };
+  }
+
+  async correctPaymentChannel(
+    userId: string,
+    paymentId: string,
+    dto: CorrectPaymentChannelDto,
+  ) {
+    const context = await this.access.requireBranch(userId);
+    if (!['OWNER_ADMIN', 'MANAGER'].includes(context.roleCode)) {
+      throw new ForbiddenException(
+        'Only a Manager or Owner can change a settled payment channel.',
+      );
+    }
+
+    const cleanReason = dto.reason?.trim();
+    if (!cleanReason) {
+      throw new BadRequestException(
+        'A reason is required to change the payment channel.',
+      );
+    }
+
+    const payment = await this.prisma.payment.findFirst({
+      where: { id: paymentId, branchId: context.branchId! },
+      include: { bill: { select: { id: true, billNumber: true } } },
+    });
+    if (!payment) {
+      throw new NotFoundException('Payment not found.');
+    }
+
+    let resolvedBankKey: string | null = null;
+    let resolvedTransferChannel: 'TELEBIRR' | 'BANK' | null = null;
+    let verifiedDec: Prisma.Decimal | null = null;
+
+    if (dto.method === 'TRANSFER') {
+      const bank = await this.paymentBanks.assertBankEnabledForBranch(
+        context.tenantId!,
+        context.branchId!,
+        dto.bankProvider,
+      );
+      resolvedBankKey = bank.key;
+      resolvedTransferChannel =
+        dto.transferChannel ??
+        (bank.transferChannelHint === 'TELEBIRR' ? 'TELEBIRR' : 'BANK');
+
+      if (dto.fileId) {
+        const file = await this.prisma.file.findUnique({
+          where: { id: dto.fileId },
+          select: { id: true },
+        });
+        if (!file) {
+          throw new UnprocessableEntityException({
+            status: 422,
+            code: 'RECEIPT_FILE_MISSING',
+            errors: { fileId: 'RECEIPT_FILE_MISSING' },
+          });
+        }
+      }
+
+      if (dto.verifiedAmount !== undefined && dto.verifiedAmount !== '') {
+        const num = Number(dto.verifiedAmount);
+        const billPortion = Number(payment.amount);
+        if (!Number.isFinite(num) || num + 0.001 < billPortion) {
+          throw new UnprocessableEntityException({
+            status: 422,
+            message: `Receipt amount cannot be less than the payment amount (ETB ${billPortion.toFixed(2)}).`,
+            errors: { verifiedAmount: 'INVALID_AMOUNT' },
+          });
+        }
+        verifiedDec = new Prisma.Decimal(num.toFixed(2));
+      }
+    }
+
+    const updated = await this.prisma.$transaction((tx) =>
+      correctPaymentChannel(tx, {
+        paymentId: payment.id,
+        actorMembershipId: context.staffMembershipId!,
+        actorUserId: context.userId,
+        targetMethod: dto.method,
+        bankProvider: resolvedBankKey,
+        transferChannel: resolvedTransferChannel,
+        fileId: dto.fileId ?? null,
+        reference: dto.reference ?? null,
+        verifiedAmount: verifiedDec,
+        reason: cleanReason,
+      }),
+    );
+
+    const receiptRow =
+      dto.method === 'TRANSFER'
+        ? await this.prisma.transferReceipt.findUnique({
+            where: { paymentId: payment.id },
+            include: { file: { select: { path: true } } },
+          })
+        : null;
+
+    await this.opsNotify
+      .notifyCashiers({
+        type: OpsEventType.PAYMENT_SETTLED,
+        tenantId: context.tenantId!,
+        branchId: context.branchId!,
+        severity: 'INFO',
+        title: `Payment channel updated · ${updated.billNumber}`,
+        body:
+          updated.method === 'CASH'
+            ? `Changed to Cash (${cleanReason}).`
+            : `Changed to ${(updated.bankProvider ?? updated.transferChannel ?? 'Transfer').toUpperCase()} (${cleanReason}).`,
+        relatedEntityType: 'Payment',
+        relatedEntityId: updated.paymentId,
+      })
+      .catch(() => {});
+
+    return {
+      data: {
+        ...updated,
+        receiptImagePath: receiptRow?.file?.path ?? null,
       },
     };
   }

@@ -14,6 +14,7 @@ import {
 import { BillsController } from './bills.controller';
 import {
   CashierPaymentsController,
+  PaymentsChannelController,
   WaiterPaymentsController,
 } from './payments.controller';
 import { PublicReceiptsController } from './public-receipts.controller';
@@ -51,6 +52,7 @@ import { BillingPaymentsService } from './payments/billing-payments.service';
     CashierBillingController,
     BillsController,
     CashierPaymentsController,
+    PaymentsChannelController,
     WaiterPaymentsController,
     PublicReceiptsController,
     ReceiptExtractController,

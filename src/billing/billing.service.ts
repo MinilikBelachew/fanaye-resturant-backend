@@ -13,7 +13,11 @@ import {
   ExpectedSessionVersionDto,
   ExpectedTableSessionVersionDto,
 } from './dto/expected-table-session-version.dto';
-import { CashPaymentDto, TransferPaymentDto } from './dto/payment.dto';
+import {
+  CashPaymentDto,
+  CorrectPaymentChannelDto,
+  TransferPaymentDto,
+} from './dto/payment.dto';
 import { CounterSaleDto } from './dto/counter-sale.dto';
 import {
   BillDto,
@@ -315,5 +319,13 @@ export class BillingService {
       reason,
       refundMethod,
     );
+  }
+
+  async correctPaymentChannel(
+    userId: string,
+    paymentId: string,
+    dto: CorrectPaymentChannelDto,
+  ) {
+    return this.payments.correctPaymentChannel(userId, paymentId, dto);
   }
 }

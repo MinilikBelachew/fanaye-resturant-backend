@@ -426,6 +426,7 @@ export class ManagerReportsOverviewService {
           action: 'TRANSFER_PAYMENT_VERIFIED',
           entityId: { in: legacyBankIds },
         },
+        orderBy: [{ occurredAt: 'asc' }, { id: 'asc' }],
         select: { entityId: true, metadataJson: true },
       });
       for (const ev of bankEvents) {

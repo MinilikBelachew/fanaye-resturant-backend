@@ -106,3 +106,54 @@ export class VerifyTransferDto {
   @Matches(/^[\s\S]{0,500}$/)
   note?: string;
 }
+
+export class CorrectPaymentChannelDto {
+  @ApiProperty({ enum: ['CASH', 'TRANSFER'] })
+  @IsIn(['CASH', 'TRANSFER'])
+  method: 'CASH' | 'TRANSFER';
+
+  @ApiPropertyOptional({
+    example: 'cbe',
+    description:
+      'Active payment bank catalog key when method is TRANSFER (e.g. cbe, telebirr, awash).',
+  })
+  @IsOptional()
+  @IsString()
+  @Matches(/^[a-z][a-z0-9_]*$/)
+  @MaxLength(40)
+  bankProvider?: string;
+
+  @ApiPropertyOptional({ enum: ['TELEBIRR', 'BANK'] })
+  @IsOptional()
+  @IsIn(['TELEBIRR', 'BANK'])
+  transferChannel?: 'TELEBIRR' | 'BANK';
+
+  @ApiPropertyOptional({
+    description: 'Optional uploaded receipt file ID from POST /files/upload.',
+  })
+  @IsOptional()
+  @IsUUID()
+  fileId?: string;
+
+  @ApiPropertyOptional({
+    description: 'Optional transfer reference / receipt number.',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(128)
+  reference?: string;
+
+  @ApiPropertyOptional({
+    description: 'Optional bank-received amount (>= bill payment amount).',
+    example: '1000.00',
+  })
+  @IsOptional()
+  @IsNumberString()
+  verifiedAmount?: string;
+
+  @ApiProperty({ example: 'Waiter recorded Cash by mistake instead of CBE' })
+  @IsString()
+  @MinLength(2)
+  @MaxLength(500)
+  reason: string;
+}

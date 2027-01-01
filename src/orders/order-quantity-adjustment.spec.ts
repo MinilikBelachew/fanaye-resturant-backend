@@ -12,6 +12,7 @@ import { Prisma } from '@prisma/client';
 import {
   adjustBillLineQuantity,
   cancelCharge,
+  correctPaymentChannel,
   lockItem,
   voidBillPayments,
 } from '../billing/financial-guard';
@@ -1395,6 +1396,314 @@ describe('Order Quantity Adjustment, Billing, Inventory & F&B Matrix', () => {
       await expect(
         readsService.listSettledBillsForAdjustment('u-s', {}),
       ).rejects.toThrow(ForbiddenException);
+    });
+  });
+
+  describe('Manager Payment Channel Correction (Cash <-> Digital Bank)', () => {
+    it('should switch CASH payment on CLOSED bill to CBE without requiring receipt image, clear cash fields, adjust dropped Cashier drawer, and log audit', async () => {
+      const paymentUpdates: any[] = [];
+      const audits: any[] = [];
+      const cashLedgerCreates: any[] = [];
+      const receiptCreates: any[] = [];
+
+      const basePayment = {
+        id: 'pay-cash-9',
+        tenantId: 't1',
+        branchId: 'b1',
+        businessDate: new Date('2027-01-01'),
+        billId: 'bill-9',
+        method: 'CASH',
+        transferChannel: null,
+        bankProvider: null,
+        status: 'SETTLED',
+        amount: dec(900),
+        collectorShiftSessionId: 'waiter-shift-9',
+        verifiedAt: null,
+        settledAt: new Date('2027-01-01T10:00:00.000Z'),
+        bill: {
+          id: 'bill-9',
+          billNumber: 'C1-20270101-0009',
+          branchId: 'b1',
+          businessDate: new Date('2027-01-01'),
+          tableSessionId: 'ts-9',
+          roomSessionId: null,
+          outsideOrderId: null,
+        },
+      };
+
+      const tx: any = {
+        $executeRaw: jest.fn(),
+        operationalDailyClose: {
+          findUnique: jest.fn().mockResolvedValue(null),
+        },
+        payment: {
+          findUniqueOrThrow: jest.fn().mockResolvedValue(basePayment),
+          update: jest.fn().mockImplementation((arg) => {
+            paymentUpdates.push(arg);
+            return Promise.resolve({ ...basePayment, ...arg.data });
+          }),
+          findMany: jest.fn().mockResolvedValue([]),
+        },
+        transferReceipt: {
+          findUnique: jest.fn().mockResolvedValue(null),
+          create: jest.fn().mockImplementation((arg) => {
+            receiptCreates.push(arg);
+            return Promise.resolve(arg.data);
+          }),
+        },
+        cashierFinancialSession: {
+          findUnique: jest.fn().mockResolvedValue(null),
+          findFirst: jest.fn().mockResolvedValue({ id: 'drawer-9' }),
+        },
+        cashDrop: {
+          findMany: jest.fn().mockResolvedValue([
+            {
+              cashierFinancialSessionId: 'drawer-9',
+              resolutionAmount: null,
+              countedAmount: dec(900),
+              declaredAmount: dec(900),
+            },
+          ]),
+        },
+        cashLedgerEntry: {
+          create: jest.fn().mockImplementation((arg) => {
+            cashLedgerCreates.push(arg);
+            return Promise.resolve(arg.data);
+          }),
+        },
+        bill: {
+          findUniqueOrThrow: jest.fn().mockResolvedValue({ tenantId: 't1' }),
+        },
+        auditEvent: {
+          findFirst: jest.fn().mockResolvedValue(null),
+          create: jest.fn().mockImplementation((arg) => {
+            audits.push(arg);
+            return Promise.resolve(arg.data);
+          }),
+        },
+      };
+
+      const res = await correctPaymentChannel(tx, {
+        paymentId: 'pay-cash-9',
+        actorMembershipId: 'mgr-1',
+        actorUserId: 'u-m',
+        targetMethod: 'TRANSFER',
+        bankProvider: 'cbe',
+        transferChannel: 'BANK',
+        fileId: null,
+        reference: null,
+        verifiedAmount: null,
+        reason: 'Waiter clicked Cash by mistake; guest paid via CBE',
+      });
+
+      expect(res.method).toBe('TRANSFER');
+      expect(res.bankProvider).toBe('cbe');
+      expect(res.transferChannel).toBe('BANK');
+      expect(paymentUpdates[0].data).toMatchObject({
+        method: 'TRANSFER',
+        bankProvider: 'cbe',
+        transferChannel: 'BANK',
+        cashTenderedAmount: null,
+        cashChangeAmount: null,
+        status: 'SETTLED',
+      });
+      expect(receiptCreates).toHaveLength(0);
+      expect(cashLedgerCreates[0].data.entryType).toBe('APPROVED_ADJUSTMENT');
+      expect(cashLedgerCreates[0].data.amountDelta.toFixed(2)).toBe('-900.00');
+      expect(
+        audits.some(
+          (a) =>
+            a.data.action === 'PAYMENT_CHANNEL_CORRECTED' &&
+            a.data.metadataJson.previousMethod === 'CASH' &&
+            a.data.metadataJson.newBankProvider === 'cbe',
+        ),
+      ).toBe(true);
+    });
+
+    it('should attach optional receipt file + reference + verifiedAmount on CASH -> TELEBIRR and support switching back to CASH with Daily Close LOCKED guard', async () => {
+      const paymentUpdates: any[] = [];
+      const receiptCreates: any[] = [];
+      const receiptDeletes: any[] = [];
+      const audits: any[] = [];
+
+      const cashPayment = {
+        id: 'pay-10',
+        tenantId: 't1',
+        branchId: 'b1',
+        businessDate: new Date('2027-01-01'),
+        billId: 'bill-10',
+        method: 'CASH',
+        transferChannel: null,
+        bankProvider: null,
+        status: 'SETTLED',
+        amount: dec(1000),
+        collectorShiftSessionId: 'w-shift-10',
+        verifiedAt: null,
+        settledAt: new Date('2027-01-01T10:00:00.000Z'),
+        bill: {
+          id: 'bill-10',
+          billNumber: 'C1-20270101-0010',
+          branchId: 'b1',
+          businessDate: new Date('2027-01-01'),
+          tableSessionId: 'ts-10',
+          roomSessionId: null,
+          outsideOrderId: null,
+        },
+      };
+
+      const tx: any = {
+        $executeRaw: jest.fn(),
+        operationalDailyClose: {
+          findUnique: jest.fn().mockResolvedValue(null),
+        },
+        payment: {
+          findUniqueOrThrow: jest.fn().mockResolvedValue(cashPayment),
+          update: jest.fn().mockImplementation((arg) => {
+            paymentUpdates.push(arg);
+            return Promise.resolve({ ...cashPayment, ...arg.data });
+          }),
+          findMany: jest.fn().mockResolvedValue([]),
+        },
+        transferReceipt: {
+          findUnique: jest.fn().mockResolvedValue(null),
+          create: jest.fn().mockImplementation((arg) => {
+            receiptCreates.push(arg);
+            return Promise.resolve(arg.data);
+          }),
+          deleteMany: jest.fn().mockImplementation((arg) => {
+            receiptDeletes.push(arg);
+            return Promise.resolve({ count: 1 });
+          }),
+        },
+        cashierFinancialSession: { findUnique: jest.fn().mockResolvedValue(null) },
+        cashDrop: { findMany: jest.fn().mockResolvedValue([]) },
+        cashLedgerEntry: { create: jest.fn() },
+        auditEvent: {
+          findFirst: jest.fn().mockResolvedValue(null),
+          create: jest.fn().mockImplementation((arg) => {
+            audits.push(arg);
+            return Promise.resolve(arg.data);
+          }),
+        },
+      };
+
+      const res = await correctPaymentChannel(tx, {
+        paymentId: 'pay-10',
+        actorMembershipId: 'mgr-1',
+        actorUserId: 'u-m',
+        targetMethod: 'TRANSFER',
+        bankProvider: 'telebirr',
+        transferChannel: 'TELEBIRR',
+        fileId: 'file-receipt-1',
+        reference: 'DJ58FLU9JE',
+        verifiedAmount: dec(1050),
+        reason: 'Guest showed Telebirr slip',
+      });
+
+      expect(res.bankProvider).toBe('telebirr');
+      expect(res.verifiedAmount).toBe('1050.00');
+      expect(res.extraGap).toBe('50.00');
+      expect(receiptCreates).toHaveLength(1);
+      expect(receiptCreates[0].data.fileId).toBe('file-receipt-1');
+      expect(
+        audits.some(
+          (a) =>
+            a.data.action === 'TRANSFER_PAYMENT_VERIFIED' &&
+            a.data.metadataJson.bank === 'telebirr' &&
+            a.data.metadataJson.tipAmount === '50.00',
+        ),
+      ).toBe(true);
+
+      // Switch back TRANSFER -> CASH removes transferReceipt & restores cashTenderedAmount
+      tx.payment.findUniqueOrThrow.mockResolvedValue({
+        ...cashPayment,
+        method: 'TRANSFER',
+        bankProvider: 'telebirr',
+        transferChannel: 'TELEBIRR',
+      });
+      const backRes = await correctPaymentChannel(tx, {
+        paymentId: 'pay-10',
+        actorMembershipId: 'mgr-1',
+        targetMethod: 'CASH',
+        reason: 'Reverted after audit check',
+      });
+      expect(backRes.method).toBe('CASH');
+      expect(paymentUpdates[1].data.cashTenderedAmount.toFixed(2)).toBe('1000.00');
+      expect(receiptDeletes).toHaveLength(1);
+
+      // Daily Close LOCKED blocks corrections
+      tx.operationalDailyClose.findUnique.mockResolvedValue({ status: 'LOCKED' });
+      await expect(
+        correctPaymentChannel(tx, {
+          paymentId: 'pay-10',
+          actorMembershipId: 'mgr-1',
+          targetMethod: 'TRANSFER',
+          bankProvider: 'cbe',
+          reason: 'Late fix',
+        }),
+      ).rejects.toThrow(ConflictException);
+    });
+
+    it('should forbid Cashier from changing payment channel and validate enabled branch banks in BillingPaymentsService', async () => {
+      const cashierPayments = new BillingPaymentsService(
+        {} as any,
+        {
+          requireBranch: jest.fn().mockResolvedValue({
+            tenantId: 't1',
+            branchId: 'b1',
+            roleCode: 'CASHIER',
+          }),
+        } as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+      );
+      await expect(
+        cashierPayments.correctPaymentChannel('u-c', 'pay-1', {
+          method: 'TRANSFER',
+          bankProvider: 'cbe',
+          reason: 'Test',
+        }),
+      ).rejects.toThrow(ForbiddenException);
+
+      const managerPayments = new BillingPaymentsService(
+        {
+          payment: {
+            findFirst: jest.fn().mockResolvedValue({
+              id: 'pay-1',
+              amount: dec(500),
+              bill: { id: 'b-1', billNumber: 'B-1' },
+            }),
+          },
+        } as any,
+        {
+          requireBranch: jest.fn().mockResolvedValue({
+            tenantId: 't1',
+            branchId: 'b1',
+            roleCode: 'MANAGER',
+          }),
+        } as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        {
+          assertBankEnabledForBranch: jest
+            .fn()
+            .mockRejectedValue(new UnprocessableEntityException('Bank disabled')),
+        } as any,
+        {} as any,
+      );
+      await expect(
+        managerPayments.correctPaymentChannel('u-m', 'pay-1', {
+          method: 'TRANSFER',
+          bankProvider: 'disabled_bank',
+          reason: 'Test disabled bank',
+        }),
+      ).rejects.toThrow(UnprocessableEntityException);
     });
   });
 });
