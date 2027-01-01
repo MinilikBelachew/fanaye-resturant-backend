@@ -44,9 +44,9 @@ export class ConfirmedOrderItemDto {
   @Expose()
   servedAt: Date | null;
 
-  @ApiProperty()
+  @ApiPropertyOptional({ nullable: true })
   @Expose()
-  stationId: string;
+  stationId: string | null;
 
   @ApiProperty()
   @Expose()

@@ -56,6 +56,9 @@ export class StationsTicketsService {
     if (!item) {
       throw new NotFoundException('Order item not found.');
     }
+    if (!item.currentPreparationStationId) {
+      throw new NotFoundException('Order item not found.');
+    }
     this.access.assertStationQueueAccess(context, item.currentPreparationStationId);
 
     if (chefMembershipId) {
@@ -161,6 +164,9 @@ export class StationsTicketsService {
     if (!item) {
       throw new NotFoundException('Order item not found.');
     }
+    if (!item.currentPreparationStationId) {
+      throw new NotFoundException('Order item not found.');
+    }
     const station = await this.prisma.preparationStation.findFirst({
       where: {
         id: item.currentPreparationStationId,
@@ -212,6 +218,7 @@ export class StationsTicketsService {
     }
 
     const reason = dto.reasonDetail?.trim() || 'Cannot prepare';
+    const stationId = loaded.item.currentPreparationStationId;
     const updated = await this.prisma.$transaction(async (tx) => {
       await lockSeat(tx, loaded.item);
       await tx.productionException.create({
@@ -219,7 +226,7 @@ export class StationsTicketsService {
           tenantId: loaded.context.tenantId!,
           branchId: loaded.context.branchId!,
           orderItemId: loaded.item.id,
-          stationId: loaded.item.currentPreparationStationId,
+          stationId,
           reportedByMembershipId: loaded.context.staffMembershipId!,
           reasonCode: dto.reasonCode?.trim() || 'CANNOT_PREPARE',
           reasonDetail: reason,
@@ -354,14 +361,14 @@ export class StationsTicketsService {
         undefined,
       rooms: [
         managerRoom(loaded.context.branchId!),
-        stationRoom(updated.currentPreparationStationId),
+        stationRoom(stationId),
       ],
       relatedEntityType: 'OrderItem',
       relatedEntityId: updated.id,
       payload: {
         orderItemId: updated.id,
         tableSessionId: updated.tableSessionId,
-        stationId: updated.currentPreparationStationId,
+        stationId,
         reason: dto.reasonDetail?.trim() || dto.reasonCode || 'CANNOT_PREPARE',
       },
     });
@@ -370,7 +377,7 @@ export class StationsTicketsService {
 
     if (dto.markSoldOut && updated.menuItemId) {
       const station = await this.prisma.preparationStation.findFirst({
-        where: { id: updated.currentPreparationStationId },
+        where: { id: stationId },
       });
       if (station) {
         await this.menu.applySoldOutOverride(
@@ -508,6 +515,7 @@ export class StationsTicketsService {
       updated.tableSession,
       updated.roomSession,
     );
+    const stationId = loaded.item.currentPreparationStationId;
     await this.opsNotify.notify({
       type: OpsEventType.PRODUCTION_EXCEPTION,
       tenantId: loaded.context.tenantId!,
@@ -521,14 +529,14 @@ export class StationsTicketsService {
         undefined,
       rooms: [
         managerRoom(loaded.context.branchId!),
-        stationRoom(updated.currentPreparationStationId),
+        stationRoom(stationId),
       ],
       relatedEntityType: 'OrderItem',
       relatedEntityId: updated.id,
       payload: {
         orderItemId: updated.id,
         tableSessionId: updated.tableSessionId,
-        stationId: updated.currentPreparationStationId,
+        stationId,
         reverted: true,
       },
     });
@@ -536,7 +544,7 @@ export class StationsTicketsService {
     // If this dish was marked sold out, make it available again for waiters.
     if (updated.menuItemId) {
       const station = await this.prisma.preparationStation.findFirst({
-        where: { id: updated.currentPreparationStationId },
+        where: { id: stationId },
       });
       await this.menu.clearAvailabilityOverrides(
         loaded.context,
@@ -606,6 +614,7 @@ export class StationsTicketsService {
   ) {
     const tableName = callPickupLabel(item.tableSession, item.roomSession);
     const stationId = item.currentPreparationStationId;
+    if (!stationId) return;
     const tableId =
       item.tableSession?.tableId ?? item.roomSession?.hotelRoomId ?? null;
     const waiterMembershipId =

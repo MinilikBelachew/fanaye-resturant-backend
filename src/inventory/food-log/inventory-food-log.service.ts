@@ -24,6 +24,7 @@ export class InventoryFoodLogService {
         tenantId: ctx.tenantId!,
         menuId: menu.id,
         status: 'ACTIVE',
+        requiresPreparation: true,
         station: { status: 'ACTIVE', branchId: ctx.branchId! },
       },
       select: {
@@ -156,6 +157,7 @@ export class InventoryFoodLogService {
         tenantId: ctx.tenantId!,
         menuId: menu.id,
         status: 'ACTIVE',
+        requiresPreparation: true,
         station: { status: 'ACTIVE', branchId: ctx.branchId! },
       },
       select: {

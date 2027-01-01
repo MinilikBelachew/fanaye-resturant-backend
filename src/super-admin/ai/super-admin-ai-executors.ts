@@ -961,7 +961,7 @@ export class SuperAdminAiExecutors {
           restaurant: m.tenant.displayName,
           name: m.name,
           priceETB: round2(m.currentPrice),
-          station: m.station.name,
+          station: m.station?.name ?? 'Packaging',
           status: m.status,
           createdAt: m.createdAt.toISOString(),
         })),

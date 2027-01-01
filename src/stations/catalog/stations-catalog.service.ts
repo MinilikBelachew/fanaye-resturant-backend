@@ -91,14 +91,17 @@ export class StationsCatalogService {
 
     const countMap = new Map<string, number>();
     for (const c of activeCounts) {
+      if (!c.currentPreparationStationId) continue;
       countMap.set(c.currentPreparationStationId, c._count._all);
     }
     const menuCountMap = new Map<string, number>();
     for (const c of menuCounts) {
+      if (!c.preparationStationId) continue;
       menuCountMap.set(c.preparationStationId, c._count._all);
     }
     const todayMap = new Map<string, number>();
     for (const c of todayTickets) {
+      if (!c.currentPreparationStationId) continue;
       todayMap.set(c.currentPreparationStationId, c._count._all);
     }
     const ownerMap = new Map<string, string[]>();

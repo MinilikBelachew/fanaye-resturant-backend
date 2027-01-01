@@ -27,7 +27,7 @@ export function toItemDto(item: {
   confirmedAt?: Date | null;
   delayAlertSentAt?: Date | null;
   expectedPrepMinutesSnapshot?: number | null;
-  currentPreparationStationId: string;
+  currentPreparationStationId: string | null;
   stationNameSnapshot: string;
   specialInstruction: string | null;
   modifiers: Array<{

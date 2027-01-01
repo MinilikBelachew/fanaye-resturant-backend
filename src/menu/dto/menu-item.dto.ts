@@ -109,9 +109,19 @@ export class CreateMenuItemDto {
   @MaxLength(3)
   currencyCode?: string;
 
-  @ApiProperty()
+  @ApiPropertyOptional({
+    description:
+      'False = packaging / charge-only item. No kitchen station or ticket.',
+    default: true,
+  })
+  @IsOptional()
+  @IsBoolean()
+  requiresPreparation?: boolean;
+
+  @ApiPropertyOptional()
+  @ValidateIf((dto: CreateMenuItemDto) => dto.requiresPreparation !== false)
   @IsUUID()
-  preparationStationId: string;
+  preparationStationId?: string;
 
   @ApiPropertyOptional({ example: 12 })
   @IsOptional()
@@ -197,10 +207,19 @@ export class UpdateMenuItemDto {
   @IsNumberString()
   price?: string;
 
-  @ApiPropertyOptional()
+  @ApiPropertyOptional({
+    description:
+      'False = packaging / charge-only item. No kitchen station or ticket.',
+  })
   @IsOptional()
+  @IsBoolean()
+  requiresPreparation?: boolean;
+
+  @ApiPropertyOptional({ nullable: true })
+  @IsOptional()
+  @ValidateIf((_, value) => value !== null)
   @IsUUID()
-  preparationStationId?: string;
+  preparationStationId?: string | null;
 
   @ApiPropertyOptional()
   @IsOptional()

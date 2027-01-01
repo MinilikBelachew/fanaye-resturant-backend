@@ -45,7 +45,8 @@ export class OrderSlaHandlerService {
       item.servedAt ||
       item.readyAt ||
       item.state !== 'QUEUED' ||
-      item.unacknowledgedAlertSentAt
+      item.unacknowledgedAlertSentAt ||
+      !item.currentPreparationStationId
     ) {
       this.logger.debug(
         `OrderItem ${orderItemId} is no longer in unacknowledged QUEUED state. Skipping alert.`,
@@ -121,7 +122,8 @@ export class OrderSlaHandlerService {
       item.servedAt ||
       item.readyAt ||
       !['QUEUED', 'ACKNOWLEDGED', 'IN_PREPARATION'].includes(item.state) ||
-      item.delayAlertSentAt
+      item.delayAlertSentAt ||
+      !item.currentPreparationStationId
     ) {
       this.logger.debug(
         `OrderItem ${orderItemId} is not overdue or already handled. Skipping delay alert.`,

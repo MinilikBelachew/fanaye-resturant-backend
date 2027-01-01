@@ -223,7 +223,7 @@ export class MenuReadsService {
           name: item.name,
           price: money(item.currentPrice),
           currencyCode: item.currencyCode,
-          categoryName: item.category?.name ?? item.station.name,
+          categoryName: item.category?.name ?? item.station?.name ?? 'Packaging',
           vipPercent: item.vipPercent != null ? money(item.vipPercent) : null,
           effectiveVipPercent: money(effective),
         };
@@ -241,7 +241,8 @@ export class MenuReadsService {
     currencyCode: string;
     soldOut: boolean;
     menuCategoryId: string | null;
-    preparationStationId: string;
+    requiresPreparation: boolean;
+    preparationStationId: string | null;
     expectedPrepMinutes: number | null;
     status: string;
     version: number;
@@ -250,7 +251,7 @@ export class MenuReadsService {
     badge?: string | null;
     imageFile?: { path: string } | null;
     category: { name: string } | null;
-    station: { name: string };
+    station: { name: string } | null;
     modifiers: Array<{
       minSelectionsOverride: number | null;
       maxSelectionsOverride: number | null;
@@ -294,9 +295,10 @@ export class MenuReadsService {
       soldOut: item.soldOut,
       available: !item.soldOut,
       categoryId: item.menuCategoryId,
-      categoryName: item.category?.name ?? item.station.name,
+      categoryName: item.category?.name ?? item.station?.name ?? 'Packaging',
+      requiresPreparation: item.requiresPreparation,
       preparationStationId: item.preparationStationId,
-      stationName: item.station.name,
+      stationName: item.station?.name ?? 'Packaging',
       expectedPrepMinutes: item.expectedPrepMinutes,
       status: item.status,
       version: item.version,

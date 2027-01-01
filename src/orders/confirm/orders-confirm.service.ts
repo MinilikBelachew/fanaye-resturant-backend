@@ -32,6 +32,12 @@ import {
 import { OrdersAccessService } from '../access/orders-access.service';
 import { CONFIRM_COMMAND, ORDERABLE } from '../shared/orders.constants';
 import { itemError, toItemDto } from '../shared/orders.helpers';
+import {
+  PACKAGING_STATION_NAME,
+  menuItemAvailableOnBranch,
+  menuItemMissingStation,
+  packagingOrderFields,
+} from '../../menu/shared/menu-item-prep';
 
 @Injectable()
 export class OrdersConfirmService {
@@ -267,7 +273,7 @@ export class OrdersConfirmService {
           status: 'ACTIVE',
           branchId: context.branchId!,
         },
-        station: { status: 'ACTIVE', branchId: context.branchId! },
+        ...menuItemAvailableOnBranch(context.branchId!),
       },
       include: {
         station: true,
@@ -316,7 +322,7 @@ export class OrdersConfirmService {
       ) {
         throw itemError(index, 'MENU_ITEM_LIMIT_EXCEEDED');
       }
-      if (!item.station || item.station.status !== 'ACTIVE') {
+      if (menuItemMissingStation(item)) {
         throw itemError(index, 'MENU_ITEM_STATION_MISSING');
       }
 
@@ -430,8 +436,10 @@ export class OrdersConfirmService {
                 resolveVip: resolveVipUnitPrice,
               });
               const needsButcher =
+                item.requiresPreparation &&
                 Boolean(butcheryCategoryId) &&
                 item.menuCategoryId === butcheryCategoryId;
+              const packaging = !item.requiresPreparation;
               return {
                 tenantId: context.tenantId!,
                 branchId: context.branchId!,
@@ -446,15 +454,19 @@ export class OrdersConfirmService {
                 priceRuleNameSnapshot: resolved.priceRuleName,
                 currencyCode: item.currencyCode,
                 quantity: line.quantity,
-                originalPreparationStationId: item.station.id,
-                currentPreparationStationId: item.station.id,
-                stationNameSnapshot: item.station.name,
-                expectedPrepMinutesSnapshot:
-                  (item.expectedPrepMinutes ?? 15) + rushBuffer,
+                ...(packaging
+                  ? packagingOrderFields(now)
+                  : {
+                      originalPreparationStationId: item.station!.id,
+                      currentPreparationStationId: item.station!.id,
+                      stationNameSnapshot: item.station!.name,
+                      expectedPrepMinutesSnapshot:
+                        (item.expectedPrepMinutes ?? 15) + rushBuffer,
+                      state: needsButcher ? 'WAITING_BUTCHER' : 'QUEUED',
+                      queuedAt: needsButcher ? null : now,
+                    }),
                 specialInstruction: line.specialInstruction?.trim() || null,
-                state: needsButcher ? 'WAITING_BUTCHER' : 'QUEUED',
                 confirmedAt: now,
-                queuedAt: needsButcher ? null : now,
                 modifiers: {
                   create: selected.map((entry, sortOrder) => ({
                     tenantId: context.tenantId!,
@@ -560,8 +572,8 @@ export class OrdersConfirmService {
           soldOutByLimit.push({
             menuItemId,
             name: menuItem.name,
-            stationId: menuItem.station.id,
-            stationName: menuItem.station.name,
+            stationId: menuItem.station?.id ?? '',
+            stationName: menuItem.station?.name ?? PACKAGING_STATION_NAME,
           });
         }
       }
@@ -662,6 +674,7 @@ export class OrdersConfirmService {
     // (sendToKitchen only handles legacy CONFIRMED items).
     const byStation = new Map<string, number>();
     for (const item of created.payload.items) {
+      if (!item.stationId) continue;
       byStation.set(item.stationId, (byStation.get(item.stationId) ?? 0) + 1);
     }
 
@@ -701,6 +714,7 @@ export class OrdersConfirmService {
 
     const unackMinutes = branchSettings?.unacknowledgedAlertMinutes ?? 3;
     for (const item of created.orderItems) {
+      if (!item.currentPreparationStationId || item.state === 'SERVED') continue;
       void this.orderSlaQueue
         .scheduleItemTimers({
           orderItemId: item.id,

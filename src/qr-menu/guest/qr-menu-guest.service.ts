@@ -14,6 +14,11 @@ import {
   ServiceRequestResponseDto,
 } from '../dto/service-request.dto';
 import { InventoryService } from '../../inventory/inventory.service';
+import {
+  menuItemAvailableOnBranch,
+  menuItemMissingStation,
+  packagingOrderFields,
+} from '../../menu/shared/menu-item-prep';
 
 @Injectable()
 export class QrMenuGuestService {
@@ -153,7 +158,7 @@ export class QrMenuGuestService {
         id: { in: itemIds },
         tenantId: tenant.id,
         menu: { branchId: branch.id, status: 'ACTIVE' },
-        station: { branchId: branch.id, status: 'ACTIVE' },
+        ...menuItemAvailableOnBranch(branch.id),
       },
       include: {
         station: true,
@@ -178,7 +183,7 @@ export class QrMenuGuestService {
       if (item.soldOut) {
         throw new BadRequestException(`"${item.name}" is currently sold out.`);
       }
-      if (!item.station || item.station.status !== 'ACTIVE') {
+      if (menuItemMissingStation(item)) {
         throw new BadRequestException(
           `"${item.name}" is unavailable — its prep station is offline.`,
         );
@@ -244,15 +249,19 @@ export class QrMenuGuestService {
               unitPriceSnapshot: item.currentPrice,
               currencyCode: item.currencyCode,
               quantity: line.quantity,
-              originalPreparationStationId: item.station.id,
-              currentPreparationStationId: item.station.id,
-              stationNameSnapshot: item.station.name,
-              expectedPrepMinutesSnapshot: item.expectedPrepMinutes,
+              ...(!item.requiresPreparation
+                ? packagingOrderFields(now)
+                : {
+                    originalPreparationStationId: item.station!.id,
+                    currentPreparationStationId: item.station!.id,
+                    stationNameSnapshot: item.station!.name,
+                    expectedPrepMinutesSnapshot: item.expectedPrepMinutes,
+                    state: autoSendToKitchen ? 'QUEUED' : 'CONFIRMED',
+                    queuedAt: autoSendToKitchen ? now : null,
+                  }),
               specialInstruction:
                 line.comment?.trim() || dto.notes?.trim() || null,
-              state: autoSendToKitchen ? 'QUEUED' : 'CONFIRMED',
               confirmedAt: now,
-              queuedAt: autoSendToKitchen ? now : null,
               modifiers: {
                 create: selected.map((entry, sortOrder) => ({
                   tenantId: tenant.id,

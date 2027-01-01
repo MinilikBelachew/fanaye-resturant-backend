@@ -741,6 +741,7 @@ export class SiteService {
           branchId,
         },
         status: 'ACTIVE',
+        requiresPreparation: true,
         station: { status: 'ACTIVE', branchId },
       },
       include: { category: true, imageFile: true },

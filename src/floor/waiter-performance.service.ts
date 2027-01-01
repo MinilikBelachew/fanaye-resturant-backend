@@ -72,7 +72,10 @@ export class WaiterPerformanceService {
     });
 
     const sessionIds = sessions.map((s) => s.id);
-    const [orders, payments, drops, tables] = await Promise.all([
+    const sessionWaiter = new Map(
+      sessions.map((session) => [session.id, session.staffMembershipId]),
+    );
+    const [orders, payments, drops, tables, billSales] = await Promise.all([
       this.prisma.order.findMany({
         where: { waiterShiftSessionId: { in: sessionIds } },
         include: { items: true },
@@ -94,6 +97,7 @@ export class WaiterPerformanceService {
           primaryWaiterMembershipId: true,
         },
       }),
+      this.loadBillSalesByWaiter(context.branchId!, sessionIds, sessionWaiter),
     ]);
 
     const now = new Date();
@@ -116,18 +120,13 @@ export class WaiterPerformanceService {
         (s) => s.state === 'OPEN' && !s.clockOutAt,
       );
 
-      let netAttributedSales = new Prisma.Decimal(0);
       let ordersCreatedCount = 0;
       for (const order of orders) {
         if (!waiterSessionIds.has(order.waiterShiftSessionId!)) continue;
         ordersCreatedCount += 1;
-        for (const item of order.items) {
-          if (['CANCELLED', 'VOIDED'].includes(item.state)) continue;
-          netAttributedSales = netAttributedSales.plus(
-            new Prisma.Decimal(item.unitPriceSnapshot).mul(item.quantity),
-          );
-        }
       }
+      const netAttributedSales =
+        billSales.get(waiter.id)?.sales ?? new Prisma.Decimal(0);
 
       const cashCollected = payments
         .filter(
@@ -310,25 +309,30 @@ export class WaiterPerformanceService {
     });
     const sessionIds = sessions.map((s) => s.id);
 
-    const [orders, payments, drops, tableSessions] = await Promise.all([
-      this.prisma.order.findMany({
-        where: { waiterShiftSessionId: { in: sessionIds } },
-        include: { items: true },
-      }),
-      this.prisma.payment.findMany({
-        where: {
-          branchId: context.branchId!,
-          collectorShiftSessionId: { in: sessionIds },
-        },
-      }),
-      this.prisma.cashDrop.findMany({
-        where: { waiterShiftSessionId: { in: sessionIds } },
-      }),
-      this.prisma.tableSession.findMany({
-        where: { primaryWaiterShiftSessionId: { in: sessionIds } },
-        select: { id: true },
-      }),
-    ]);
+    const sessionWaiter = new Map(
+      sessions.map((session) => [session.id, session.staffMembershipId]),
+    );
+    const [orders, payments, drops, tableSessions, billSales] =
+      await Promise.all([
+        this.prisma.order.findMany({
+          where: { waiterShiftSessionId: { in: sessionIds } },
+          include: { items: true },
+        }),
+        this.prisma.payment.findMany({
+          where: {
+            branchId: context.branchId!,
+            collectorShiftSessionId: { in: sessionIds },
+          },
+        }),
+        this.prisma.cashDrop.findMany({
+          where: { waiterShiftSessionId: { in: sessionIds } },
+        }),
+        this.prisma.tableSession.findMany({
+          where: { primaryWaiterShiftSessionId: { in: sessionIds } },
+          select: { id: true },
+        }),
+        this.loadBillSalesByWaiter(context.branchId!, sessionIds, sessionWaiter),
+      ]);
 
     const now = new Date();
     let hoursWorked = 0;
@@ -343,17 +347,12 @@ export class WaiterPerformanceService {
       (s) => s.state === 'OPEN' && !s.clockOutAt,
     );
 
-    let netAttributedSales = new Prisma.Decimal(0);
-    let itemCount = 0;
-    for (const order of orders) {
-      for (const item of order.items) {
-        if (['CANCELLED', 'VOIDED'].includes(item.state)) continue;
-        itemCount += item.quantity;
-        netAttributedSales = netAttributedSales.plus(
-          new Prisma.Decimal(item.unitPriceSnapshot).mul(item.quantity),
-        );
-      }
-    }
+    const waiterBillSales = billSales.get(waiter.id) ?? {
+      sales: new Prisma.Decimal(0),
+      itemCount: 0,
+    };
+    const netAttributedSales = waiterBillSales.sales;
+    const itemCount = waiterBillSales.itemCount;
 
     const cashCollected = payments
       .filter((p) => p.method === 'CASH' && p.status === 'SETTLED')
@@ -483,51 +482,115 @@ export class WaiterPerformanceService {
     const page = Math.max(1, Number(opts?.page) || 1);
     const limit = Math.min(100, Math.max(1, Number(opts?.limit) || 20));
     const skip = (page - 1) * limit;
-    const q = opts?.q?.trim();
+    const q = opts?.q?.trim().toLowerCase();
 
-    const where: Prisma.OrderWhereInput = {
-      branchId: context.branchId!,
-      waiterShiftSessionId: { in: sessionIds },
-      ...(q
-        ? {
-            OR: [
-              {
-                tableSession: {
-                  table: {
-                    OR: [
-                      { displayName: { contains: q, mode: 'insensitive' } },
-                      { displayNumber: { contains: q, mode: 'insensitive' } },
-                    ],
-                  },
-                },
-              },
-              { status: { contains: q, mode: 'insensitive' } },
-              {
-                items: {
-                  some: {
-                    itemNameSnapshot: { contains: q, mode: 'insensitive' },
-                  },
-                },
-              },
-            ],
-          }
-        : {}),
+    const rows = await this.loadWaiterBillRows(context.branchId!, sessionIds);
+    const filtered = q
+      ? rows.filter((row) =>
+          [
+            row.tableDisplayName,
+            row.tableDisplayNumber,
+            row.status,
+            row.billNumber,
+          ]
+            .filter(Boolean)
+            .some((value) => String(value).toLowerCase().includes(q)),
+        )
+      : rows;
+    const total = filtered.length;
+    const pageRows = filtered.slice(skip, skip + limit);
+
+    return {
+      waiterMembershipId: membershipId,
+      period,
+      from: ymd(from),
+      to: ymd(to),
+      data: pageRows.map((row) => ({
+        orderId: row.id,
+        status: row.status,
+        confirmedAt: row.when.toISOString(),
+        businessDate: ymd(row.businessDate),
+        tableDisplayName: row.tableDisplayName,
+        tableDisplayNumber: row.tableDisplayNumber,
+        tableId: row.tableId,
+        itemCount: row.itemCount,
+        netSales: money(row.netSales),
+        currencyCode: 'ETB',
+      })),
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: Math.max(1, Math.ceil(total / limit)),
+      },
+    };
+  }
+
+  private async loadBillSalesByWaiter(
+    branchId: string,
+    sessionIds: string[],
+    sessionWaiter: Map<string, string>,
+  ) {
+    const totals = new Map<
+      string,
+      { sales: Prisma.Decimal; itemCount: number }
+    >();
+    if (sessionIds.length === 0) return totals;
+
+    const add = (
+      shiftSessionId: string | null | undefined,
+      sales: Prisma.Decimal,
+      itemCount: number,
+    ) => {
+      if (!shiftSessionId) return;
+      const waiterId = sessionWaiter.get(shiftSessionId);
+      if (!waiterId) return;
+      const current = totals.get(waiterId) ?? {
+        sales: new Prisma.Decimal(0),
+        itemCount: 0,
+      };
+      current.sales = current.sales.plus(sales);
+      current.itemCount += itemCount;
+      totals.set(waiterId, current);
     };
 
-    const [total, rows] = await Promise.all([
-      this.prisma.order.count({ where }),
-      this.prisma.order.findMany({
-        where,
-        orderBy: { confirmedAt: 'desc' },
-        skip,
-        take: limit,
-        include: {
-          items: {
-            select: {
-              state: true,
-              quantity: true,
-              unitPriceSnapshot: true,
+    const rows = await this.loadBillRows(branchId, sessionIds);
+    for (const row of rows) {
+      add(row.shiftSessionId, row.netSales, row.itemCount);
+    }
+    return totals;
+  }
+
+  private async loadWaiterBillRows(branchId: string, sessionIds: string[]) {
+    const rows = await this.loadBillRows(branchId, sessionIds);
+    return rows.sort((a, b) => b.when.getTime() - a.when.getTime());
+  }
+
+  private async loadBillRows(branchId: string, sessionIds: string[]) {
+    if (sessionIds.length === 0) return [];
+
+    const [bills, openTables, openRooms, openOutside] = await Promise.all([
+      this.prisma.bill.findMany({
+        where: {
+          branchId,
+          OR: [
+            {
+              tableSession: {
+                primaryWaiterShiftSessionId: { in: sessionIds },
+              },
             },
+            {
+              roomSession: {
+                primaryWaiterShiftSessionId: { in: sessionIds },
+              },
+            },
+            { outsideOrder: { waiterShiftSessionId: { in: sessionIds } } },
+          ],
+        },
+        include: {
+          lines: {
+            where: { chargeStatus: 'CHARGED' },
+            select: { quantity: true },
           },
           tableSession: {
             include: {
@@ -542,54 +605,154 @@ export class WaiterPerformanceService {
           },
           roomSession: {
             include: {
-              hotelRoom: {
-                select: { id: true, roomNumber: true },
-              },
+              hotelRoom: { select: { id: true, roomNumber: true } },
+            },
+          },
+          outsideOrder: {
+            select: {
+              id: true,
+              destinationName: true,
+              waiterShiftSessionId: true,
+            },
+          },
+        },
+      }),
+      this.prisma.tableSession.findMany({
+        where: {
+          branchId,
+          primaryWaiterShiftSessionId: { in: sessionIds },
+          bill: null,
+          orders: { some: {} },
+        },
+        include: {
+          table: {
+            select: { id: true, displayName: true, displayNumber: true },
+          },
+          orders: {
+            include: {
+              items: { include: { modifiers: true } },
+            },
+          },
+        },
+      }),
+      this.prisma.roomSession.findMany({
+        where: {
+          branchId,
+          primaryWaiterShiftSessionId: { in: sessionIds },
+          bill: null,
+          orders: { some: {} },
+        },
+        include: {
+          hotelRoom: { select: { id: true, roomNumber: true } },
+          orders: {
+            include: {
+              items: { include: { modifiers: true } },
+            },
+          },
+        },
+      }),
+      this.prisma.outsideOrder.findMany({
+        where: {
+          branchId,
+          waiterShiftSessionId: { in: sessionIds },
+          bills: { none: {} },
+          orders: { some: {} },
+        },
+        include: {
+          orders: {
+            include: {
+              items: { include: { modifiers: true } },
             },
           },
         },
       }),
     ]);
 
-    return {
-      waiterMembershipId: membershipId,
-      period,
-      from: ymd(from),
-      to: ymd(to),
-      data: rows.map((order) => {
-        let netSales = new Prisma.Decimal(0);
-        let itemCount = 0;
-        for (const item of order.items) {
-          if (['CANCELLED', 'VOIDED'].includes(item.state)) continue;
-          itemCount += item.quantity;
-          netSales = netSales.plus(
-            new Prisma.Decimal(item.unitPriceSnapshot).mul(item.quantity),
-          );
-        }
-        const table = order.tableSession?.table;
-        const room = order.roomSession?.hotelRoom;
-        return {
-          orderId: order.id,
-          status: order.status,
-          confirmedAt: order.confirmedAt.toISOString(),
-          businessDate: ymd(order.businessDate),
-          tableDisplayName:
-            table?.displayName ??
-            (room ? `Room ${room.roomNumber}` : 'Seating'),
-          tableDisplayNumber: table?.displayNumber ?? room?.roomNumber ?? null,
-          tableId: table?.id ?? room?.id ?? '',
-          itemCount,
-          netSales: money(netSales),
-          currencyCode: 'ETB',
-        };
-      }),
-      pagination: {
-        page,
-        limit,
-        total,
-        totalPages: Math.max(1, Math.ceil(total / limit)),
-      },
-    };
+    const billedRows = bills.map((bill) => {
+      const table = bill.tableSession?.table;
+      const room = bill.roomSession?.hotelRoom;
+      const outside = bill.outsideOrder;
+      return {
+        id: bill.id,
+        billNumber: bill.billNumber,
+        status: bill.status,
+        when: bill.generatedAt,
+        businessDate: bill.businessDate,
+        tableDisplayName:
+          table?.displayName ??
+          (room
+            ? `Room ${room.roomNumber}`
+            : (outside?.destinationName ?? 'Seating')),
+        tableDisplayNumber:
+          table?.displayNumber ?? room?.roomNumber ?? null,
+        tableId: table?.id ?? room?.id ?? outside?.id ?? '',
+        itemCount: bill.lines.reduce((sum, line) => sum + line.quantity, 0),
+        netSales: new Prisma.Decimal(bill.totalAmount),
+        shiftSessionId:
+          bill.tableSession?.primaryWaiterShiftSessionId ??
+          bill.roomSession?.primaryWaiterShiftSessionId ??
+          outside?.waiterShiftSessionId ??
+          null,
+      };
+    });
+
+    const openTableRows = openTables.map((session) => {
+      const totals = seatingTotals(session.orders);
+      return {
+        id: session.id,
+        billNumber: null as string | null,
+        status: session.status,
+        when: session.openedAt,
+        businessDate: session.businessDate,
+        tableDisplayName: session.table.displayName,
+        tableDisplayNumber: session.table.displayNumber,
+        tableId: session.table.id,
+        itemCount: totals.itemCount,
+        netSales: totals.sales,
+        shiftSessionId: session.primaryWaiterShiftSessionId,
+      };
+    });
+
+    const openRoomRows = openRooms.map((session) => {
+      const totals = seatingTotals(session.orders);
+      return {
+        id: session.id,
+        billNumber: null as string | null,
+        status: session.status,
+        when: session.openedAt,
+        businessDate: session.businessDate,
+        tableDisplayName: `Room ${session.hotelRoom.roomNumber}`,
+        tableDisplayNumber: session.hotelRoom.roomNumber,
+        tableId: session.hotelRoom.id,
+        itemCount: totals.itemCount,
+        netSales: totals.sales,
+        shiftSessionId: session.primaryWaiterShiftSessionId,
+      };
+    });
+
+    const openOutsideRows = openOutside.map((order) => {
+      const totals = seatingTotals(order.orders);
+      return {
+        id: order.id,
+        billNumber: null as string | null,
+        status: order.status,
+        when: order.openedAt,
+        businessDate: order.businessDate,
+        tableDisplayName: order.destinationName,
+        tableDisplayNumber: null as string | null,
+        tableId: order.id,
+        itemCount: totals.itemCount,
+        netSales: totals.sales,
+        shiftSessionId: order.waiterShiftSessionId,
+      };
+    });
+
+    return [
+      ...billedRows,
+      ...openTableRows,
+      ...openRoomRows,
+      ...openOutsideRows,
+    ];
   }
 
   private parsePeriod(raw?: string): Period {
@@ -687,4 +850,36 @@ function formatTime(value: Date): string {
 
 function money(value: Prisma.Decimal | string | number): string {
   return new Prisma.Decimal(value).toFixed(2);
+}
+
+function seatingTotals(
+  orders: Array<{
+    items: Array<{
+      state: string;
+      cancelledAt: Date | null;
+      quantity: number;
+      unitPriceSnapshot: Prisma.Decimal;
+      modifiers: Array<{ priceDeltaSnapshot: Prisma.Decimal }>;
+    }>;
+  }>,
+) {
+  let sales = new Prisma.Decimal(0);
+  let itemCount = 0;
+  for (const order of orders) {
+    for (const item of order.items) {
+      if (
+        item.cancelledAt ||
+        ['CANCELLED', 'VOIDED', 'CANNOT_PREPARE'].includes(item.state)
+      ) {
+        continue;
+      }
+      const unit = item.modifiers.reduce(
+        (sum, modifier) => sum.plus(modifier.priceDeltaSnapshot),
+        new Prisma.Decimal(item.unitPriceSnapshot),
+      );
+      itemCount += item.quantity;
+      sales = sales.plus(unit.mul(item.quantity));
+    }
+  }
+  return { sales, itemCount };
 }

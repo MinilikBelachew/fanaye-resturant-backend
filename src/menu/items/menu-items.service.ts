@@ -32,15 +32,15 @@ export class MenuItemsService {
   ): Promise<AdminMenuItemResponseDto> {
     const context = await this.access.requireAdmin(userId);
     const menu = await this.access.resolveMenu(context, dto.menuId);
-    const station = await this.access.requireStation(
-      context,
-      dto.preparationStationId,
-    );
+    const requiresPreparation = dto.requiresPreparation !== false;
+    const station = requiresPreparation
+      ? await this.access.requireStation(context, dto.preparationStationId!)
+      : null;
     const categoryId = await this.resolveCategoryId(
       context,
       menu.id,
       dto.categoryId,
-      dto.categoryName ?? station.name,
+      dto.categoryName ?? station?.name ?? 'Packaging',
     );
     const periodIds =
       dto.periodIds && dto.periodIds.length > 0
@@ -81,13 +81,19 @@ export class MenuItemsService {
           name: dto.name.trim(),
           description:
             dto.description?.trim() ||
-            `${dto.name.trim()} prepared fresh to order.`,
+            (requiresPreparation
+              ? `${dto.name.trim()} prepared fresh to order.`
+              : dto.name.trim()),
           currentPrice: new Prisma.Decimal(dto.price),
           currencyCode: dto.currencyCode ?? 'ETB',
-          preparationStationId: station.id,
-          expectedPrepMinutes: dto.expectedPrepMinutes ?? null,
+          requiresPreparation,
+          preparationStationId: station?.id ?? null,
+          expectedPrepMinutes: requiresPreparation
+            ? (dto.expectedPrepMinutes ?? null)
+            : null,
           status: 'ACTIVE',
           soldOut,
+          showOnQrMenu: requiresPreparation,
           sortOrder,
           imageKey: dto.imageFileId ? null : (dto.imageKey ?? null),
           imageFileId: dto.imageFileId ?? null,
@@ -146,8 +152,18 @@ export class MenuItemsService {
       });
     }
 
-    if (dto.preparationStationId) {
-      await this.access.requireStation(context, dto.preparationStationId);
+    const nextRequiresPreparation =
+      dto.requiresPreparation ?? existing.requiresPreparation;
+    if (nextRequiresPreparation) {
+      const nextStationId =
+        dto.preparationStationId ?? existing.preparationStationId;
+      if (!nextStationId) {
+        throw new UnprocessableEntityException({
+          status: 422,
+          errors: { preparationStationId: 'required' },
+        });
+      }
+      await this.access.requireStation(context, nextStationId);
     }
 
     if (dto.imageFileId) {
@@ -222,11 +238,16 @@ export class MenuItemsService {
           ...(dto.price !== undefined
             ? { currentPrice: new Prisma.Decimal(dto.price) }
             : {}),
-          ...(dto.preparationStationId
-            ? { preparationStationId: dto.preparationStationId }
+          ...(dto.requiresPreparation !== undefined
+            ? { requiresPreparation: dto.requiresPreparation }
             : {}),
+          ...(!nextRequiresPreparation
+            ? { preparationStationId: null, expectedPrepMinutes: null }
+            : dto.preparationStationId
+              ? { preparationStationId: dto.preparationStationId }
+              : {}),
           ...(categoryId !== undefined ? { menuCategoryId: categoryId } : {}),
-          ...(dto.expectedPrepMinutes !== undefined
+          ...(nextRequiresPreparation && dto.expectedPrepMinutes !== undefined
             ? { expectedPrepMinutes: dto.expectedPrepMinutes }
             : {}),
           ...(dto.available !== undefined ? { soldOut: !dto.available } : {}),

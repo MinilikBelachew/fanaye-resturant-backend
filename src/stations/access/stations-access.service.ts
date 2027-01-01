@@ -38,7 +38,13 @@ export class StationsAccessService {
     if (!item) {
       throw new NotFoundException('Order item not found.');
     }
-    await this.requireStation(userId, item.currentPreparationStationId);
+    const stationId = item.currentPreparationStationId;
+    if (!stationId) {
+      throw new UnprocessableEntityException(
+        'This item has no kitchen station.',
+      );
+    }
+    await this.requireStation(userId, stationId);
     if (item.version !== expectedVersion) {
       throw new ConflictException({
         status: 409,
@@ -46,7 +52,10 @@ export class StationsAccessService {
         expectedVersion: item.version,
       });
     }
-    return { context, item };
+    return {
+      context,
+      item: { ...item, currentPreparationStationId: stationId },
+    };
   }
 
   async assertNotWaitingButcher(userId: string, orderItemId: string) {

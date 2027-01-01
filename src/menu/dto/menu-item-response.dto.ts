@@ -86,7 +86,10 @@ export class AdminMenuItemDto {
   categoryName: string;
 
   @ApiProperty()
-  preparationStationId: string;
+  requiresPreparation: boolean;
+
+  @ApiPropertyOptional({ nullable: true })
+  preparationStationId: string | null;
 
   @ApiProperty()
   stationName: string;

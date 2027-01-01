@@ -132,10 +132,14 @@ export class WaiterMenuItemDto {
   @Expose()
   categoryName: string;
 
-  @ApiProperty({ type: () => MenuStationSummaryDto })
+  @ApiProperty()
+  @Expose()
+  requiresPreparation: boolean;
+
+  @ApiPropertyOptional({ type: () => MenuStationSummaryDto, nullable: true })
   @Expose()
   @Type(() => MenuStationSummaryDto)
-  station: MenuStationSummaryDto;
+  station: MenuStationSummaryDto | null;
 
   @ApiPropertyOptional()
   @Expose()

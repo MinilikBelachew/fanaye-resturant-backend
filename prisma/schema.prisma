@@ -1198,7 +1198,9 @@ model MenuItem {
   /// Null = use TenantSettings.defaultVipPercent; 0 = no VIP surcharge for this item.
   vipPercent           Decimal? @map("vip_percent") @db.Decimal(8, 2)
   currencyCode         String   @default("ETB") @map("currency_code") @db.Char(3)
-  preparationStationId String   @map("preparation_station_id") @db.Uuid
+  /// False = packaging / charge-only item (foil, box). No kitchen station or ticket.
+  requiresPreparation  Boolean  @default(true) @map("requires_preparation")
+  preparationStationId String?  @map("preparation_station_id") @db.Uuid
   expectedPrepMinutes  Int?     @map("expected_prep_minutes")
   status               String   @default("ACTIVE") @db.VarChar(20)
   soldOut              Boolean  @default(false) @map("sold_out")
@@ -1214,7 +1216,7 @@ model MenuItem {
   tenant              Tenant                       @relation(fields: [tenantId], references: [id], onDelete: Restrict)
   menu                Menu                         @relation(fields: [menuId], references: [id], onDelete: Restrict)
   category            MenuCategory?                @relation(fields: [menuCategoryId], references: [id], onDelete: SetNull)
-  station             PreparationStation           @relation(fields: [preparationStationId], references: [id], onDelete: Restrict)
+  station             PreparationStation?          @relation(fields: [preparationStationId], references: [id], onDelete: Restrict)
   imageFile           File?                        @relation(fields: [imageFileId], references: [id], onDelete: SetNull)
   periods             MenuItemPeriodAssignment[]
   modifiers           MenuItemModifierAssignment[]
@@ -1835,8 +1837,8 @@ model OrderItem {
   priceRuleNameSnapshot        String?   @map("price_rule_name_snapshot") @db.VarChar(140)
   currencyCode                 String    @default("ETB") @map("currency_code") @db.Char(3)
   quantity                     Int
-  originalPreparationStationId String    @map("original_preparation_station_id") @db.Uuid
-  currentPreparationStationId  String    @map("current_preparation_station_id") @db.Uuid
+  originalPreparationStationId String?   @map("original_preparation_station_id") @db.Uuid
+  currentPreparationStationId  String?   @map("current_preparation_station_id") @db.Uuid
   stationNameSnapshot          String    @map("station_name_snapshot") @db.VarChar(120)
   expectedPrepMinutesSnapshot  Int?      @map("expected_prep_minutes_snapshot")
   specialInstruction           String?   @map("special_instruction") @db.Text
@@ -1868,8 +1870,8 @@ model OrderItem {
   outsideOrder           OutsideOrder?          @relation(fields: [outsideOrderId], references: [id], onDelete: Restrict)
   menuItem               MenuItem?              @relation(fields: [menuItemId], references: [id], onDelete: SetNull)
   priceRule              MenuPriceRule?         @relation(fields: [priceRuleId], references: [id], onDelete: SetNull)
-  originalStation        PreparationStation     @relation("OrderItemOriginalStation", fields: [originalPreparationStationId], references: [id], onDelete: Restrict)
-  currentStation         PreparationStation     @relation("OrderItemCurrentStation", fields: [currentPreparationStationId], references: [id], onDelete: Restrict)
+  originalStation        PreparationStation?    @relation("OrderItemOriginalStation", fields: [originalPreparationStationId], references: [id], onDelete: Restrict)
+  currentStation         PreparationStation?    @relation("OrderItemCurrentStation", fields: [currentPreparationStationId], references: [id], onDelete: Restrict)
   cancelledBy            TenantStaffMembership? @relation("OrderItemCancelledBy", fields: [cancelledByMembershipId], references: [id], onDelete: SetNull)
   assignedChef           TenantStaffMembership? @relation("OrderItemAssignedChef", fields: [assignedChefMembershipId], references: [id], onDelete: SetNull)
   chefAssignedBy         TenantStaffMembership? @relation("OrderItemChefAssignedBy", fields: [chefAssignedByMembershipId], references: [id], onDelete: SetNull)

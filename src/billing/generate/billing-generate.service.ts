@@ -33,6 +33,11 @@ import {
   WAITER_GENERATE_OUTSIDE_COMMAND,
 } from '../shared/billing-constants';
 import {
+  PACKAGING_STATION_NAME,
+  menuItemAvailableOnBranch,
+  menuItemMissingStation,
+} from '../../menu/shared/menu-item-prep';
+import {
   lineTotal,
   localYmd,
   toBillDto,
@@ -94,7 +99,7 @@ export class BillingGenerateService {
           status: 'ACTIVE',
           branchId: context.branchId!,
         },
-        station: { status: 'ACTIVE', branchId: context.branchId! },
+        ...menuItemAvailableOnBranch(context.branchId!),
       },
       include: { station: true },
     });
@@ -107,7 +112,7 @@ export class BillingGenerateService {
     const menuById = new Map(menuItems.map((item) => [item.id, item]));
     for (const line of dto.items) {
       const item = menuById.get(line.menuItemId);
-      if (!item?.station || item.station.status !== 'ACTIVE') {
+      if (!item || menuItemMissingStation(item)) {
         throw new UnprocessableEntityException({
           status: 422,
           errors: { items: 'MENU_ITEM_STATION_MISSING' },
@@ -176,9 +181,10 @@ export class BillingGenerateService {
                 unitPriceSnapshot: item.currentPrice,
                 currencyCode: item.currencyCode,
                 quantity: line.quantity,
-                originalPreparationStationId: item.station.id,
-                currentPreparationStationId: item.station.id,
-                stationNameSnapshot: item.station.name,
+                originalPreparationStationId: item.station?.id ?? null,
+                currentPreparationStationId: item.station?.id ?? null,
+                stationNameSnapshot:
+                  item.station?.name ?? PACKAGING_STATION_NAME,
                 expectedPrepMinutesSnapshot: item.expectedPrepMinutes,
                 state: 'SERVED',
                 confirmedAt: now,

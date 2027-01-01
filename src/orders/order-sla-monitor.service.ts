@@ -109,6 +109,7 @@ export class OrderSlaMonitorService implements OnModuleInit, OnModuleDestroy {
     let staleCount = 0;
 
     for (const item of activeItems) {
+      if (!item.currentPreparationStationId) continue;
       const queuedTime = item.queuedAt?.getTime() ?? nowMs;
       const elapsedMs = nowMs - queuedTime;
       const elapsedMins = Math.floor(elapsedMs / 60_000);

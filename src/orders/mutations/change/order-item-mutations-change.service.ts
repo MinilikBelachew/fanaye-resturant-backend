@@ -34,6 +34,11 @@ import {
 import { resolveUnitPrice } from '../../timed-pricing.util';
 import { OrderItemMutationsAccessService } from '../access/order-item-mutations-access.service';
 import {
+  PACKAGING_STATION_NAME,
+  menuItemAvailableOnBranch,
+  menuItemMissingStation,
+} from '../../../menu/shared/menu-item-prep';
+import {
   COOKED_WASTE_PREFIX,
   DIRECT_CHANGE_STATES,
   PROTECTED_CHANGE_STATES,
@@ -316,8 +321,8 @@ export class OrderItemMutationsChangeService {
       priceRuleNameSnapshot: string | null;
       currencyCode: string;
       quantity: number;
-      originalPreparationStationId: string;
-      currentPreparationStationId: string;
+      originalPreparationStationId: string | null;
+      currentPreparationStationId: string | null;
       stationNameSnapshot: string;
       expectedPrepMinutesSnapshot: number | null;
       confirmedAt: Date;
@@ -612,18 +617,11 @@ export class OrderItemMutationsChangeService {
             status: 'ACTIVE',
             branchId: context.branchId!,
           },
-          station: {
-            status: 'ACTIVE',
-            branchId: context.branchId!,
-          },
+          ...menuItemAvailableOnBranch(context.branchId!),
         },
         include: { station: true },
       });
-      if (
-        !menuItem ||
-        !menuItem.station ||
-        menuItem.station.status !== 'ACTIVE'
-      ) {
+      if (!menuItem || menuItemMissingStation(menuItem)) {
         throw new UnprocessableEntityException({
           status: 422,
           code: 'MENU_ITEM_UNAVAILABLE',
@@ -694,14 +692,21 @@ export class OrderItemMutationsChangeService {
           : { disconnect: true },
         priceRuleNameSnapshot: resolved.priceRuleName,
         currencyCode: menuItem.currencyCode,
-        originalStation: { connect: { id: menuItem.station.id } },
-        currentStation: { connect: { id: menuItem.station.id } },
-        stationNameSnapshot: menuItem.station.name,
-        expectedPrepMinutesSnapshot:
-          (menuItem.expectedPrepMinutes ?? 15) + rushBuffer,
+        originalStation: menuItem.station
+          ? { connect: { id: menuItem.station.id } }
+          : { disconnect: true },
+        currentStation: menuItem.station
+          ? { connect: { id: menuItem.station.id } }
+          : { disconnect: true },
+        stationNameSnapshot: menuItem.station?.name ?? PACKAGING_STATION_NAME,
+        expectedPrepMinutesSnapshot: menuItem.requiresPreparation
+          ? (menuItem.expectedPrepMinutes ?? 15) + rushBuffer
+          : 0,
         // New dish goes back to queue so kitchen sees burger instead of pizza.
-        state: 'QUEUED',
-        queuedAt: new Date(),
+        // Packaging is a charge-only line and is served immediately.
+        state: menuItem.requiresPreparation ? 'QUEUED' : 'SERVED',
+        queuedAt: menuItem.requiresPreparation ? new Date() : null,
+        servedAt: menuItem.requiresPreparation ? null : new Date(),
         acknowledgedAt: null,
         preparationStartedAt: null,
         readyAt: null,

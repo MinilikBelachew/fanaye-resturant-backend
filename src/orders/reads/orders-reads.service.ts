@@ -11,6 +11,10 @@ import {
 import { resolveUnitPrice } from '../timed-pricing.util';
 import { OrdersAccessService } from '../access/orders-access.service';
 import { money, toItemDto } from '../shared/orders.helpers';
+import {
+  PACKAGING_STATION_NAME,
+  menuItemAvailableOnBranch,
+} from '../../menu/shared/menu-item-prep';
 
 @Injectable()
 export class OrdersReadsService {
@@ -176,7 +180,7 @@ export class OrdersReadsService {
         tenantId: context.tenantId!,
         menuId: menu.id,
         status: 'ACTIVE',
-        station: { status: 'ACTIVE', branchId: context.branchId! },
+        ...menuItemAvailableOnBranch(context.branchId!),
         ...(query.categoryId ? { menuCategoryId: query.categoryId } : {}),
         ...(query.search
           ? {
@@ -278,8 +282,12 @@ export class OrdersReadsService {
           soldOut,
           remainingQty,
           categoryId: item.menuCategoryId,
-          categoryName: item.category?.name ?? item.station.name,
-          station: { id: item.station.id, name: item.station.name },
+          categoryName:
+            item.category?.name ?? item.station?.name ?? PACKAGING_STATION_NAME,
+          requiresPreparation: item.requiresPreparation,
+          station: item.station
+            ? { id: item.station.id, name: item.station.name }
+            : null,
           expectedPrepMinutes: item.expectedPrepMinutes,
           imageKey: item.imageKey,
           imageFileId: item.imageFileId,

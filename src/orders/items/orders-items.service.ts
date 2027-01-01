@@ -176,10 +176,17 @@ export class OrdersItemsService {
       menuIds.length > 0
         ? await this.prisma.menuItem.findMany({
             where: { id: { in: menuIds } },
-            select: { id: true, menuCategoryId: true },
+            select: {
+              id: true,
+              menuCategoryId: true,
+              requiresPreparation: true,
+            },
           })
         : [];
     const catByMenu = new Map(menuCats.map((m) => [m.id, m.menuCategoryId]));
+    const prepByMenu = new Map(
+      menuCats.map((m) => [m.id, m.requiresPreparation]),
+    );
 
     await this.prisma.$transaction(async (tx) => {
       const ticketsOn = await isButcherTicketsEnabledForBranch(
@@ -187,17 +194,27 @@ export class OrdersItemsService {
         context.branchId!,
       );
       for (const item of confirmedItems) {
+        const packaging =
+          item.menuItemId != null && prepByMenu.get(item.menuItemId) === false;
         const needsButcher =
+          !packaging &&
           Boolean(butcheryCategoryId) &&
           item.menuItemId != null &&
           catByMenu.get(item.menuItemId) === butcheryCategoryId;
         await tx.orderItem.update({
           where: { id: item.id },
-          data: {
-            state: needsButcher ? 'WAITING_BUTCHER' : 'QUEUED',
-            queuedAt: needsButcher ? null : now,
-            version: { increment: 1 },
-          },
+          data: packaging
+            ? {
+                state: 'SERVED',
+                servedAt: now,
+                queuedAt: null,
+                version: { increment: 1 },
+              }
+            : {
+                state: needsButcher ? 'WAITING_BUTCHER' : 'QUEUED',
+                queuedAt: needsButcher ? null : now,
+                version: { increment: 1 },
+              },
         });
         if (needsButcher && ticketsOn && item.tableSessionId) {
           await createButcherTicketForOrderItem(tx, {
@@ -224,6 +241,7 @@ export class OrdersItemsService {
     const byStation = new Map<string, number>();
     for (const item of confirmedItems) {
       const key = item.currentPreparationStationId;
+      if (!key) continue;
       byStation.set(key, (byStation.get(key) ?? 0) + 1);
     }
 

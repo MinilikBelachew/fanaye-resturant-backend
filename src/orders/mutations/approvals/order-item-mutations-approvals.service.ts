@@ -196,7 +196,7 @@ export class OrderItemMutationsApprovalsService {
       version: number;
       specialInstruction: string | null;
       stationNameSnapshot: string;
-      currentPreparationStationId: string;
+      currentPreparationStationId: string | null;
       tableSession: {
         table: {
           id: string;
@@ -266,7 +266,7 @@ export class OrderItemMutationsApprovalsService {
       version: number;
       specialInstruction: string | null;
       stationNameSnapshot: string;
-      currentPreparationStationId: string;
+      currentPreparationStationId: string | null;
       tableSession: {
         table: {
           id: string;

@@ -460,6 +460,9 @@ export class StationsReadsService {
     if (!item) {
       throw new NotFoundException('Order item not found.');
     }
+    if (!item.currentPreparationStationId) {
+      throw new NotFoundException('Order item not found.');
+    }
     await this.access.requireStation(userId, item.currentPreparationStationId);
     return toTicketDto(item);
   }

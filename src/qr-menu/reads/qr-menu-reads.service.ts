@@ -19,6 +19,10 @@ import {
 } from '../dto/public-table-menu-response.dto';
 import { DEFAULT_CONFIG } from '../shared/qr-menu.constants';
 import { money } from '../shared/qr-menu.helpers';
+import {
+  PACKAGING_STATION_NAME,
+  menuItemAvailableOnBranch,
+} from '../../menu/shared/menu-item-prep';
 
 @Injectable()
 export class QrMenuReadsService {
@@ -102,7 +106,7 @@ export class QrMenuReadsService {
         showOnQrMenu: true,
         soldOut: false,
         menu: { branchId, status: 'ACTIVE' },
-        station: { branchId, status: 'ACTIVE' },
+        ...menuItemAvailableOnBranch(branchId),
       },
       include: {
         category: true,
@@ -222,8 +226,9 @@ export class QrMenuReadsService {
         currencyCode: item.currencyCode,
         badge: item.badge,
         categoryId: item.menuCategoryId ?? 'other',
-        categoryName: item.category?.name ?? item.station.name,
-        stationName: item.station.name,
+        categoryName:
+          item.category?.name ?? item.station?.name ?? PACKAGING_STATION_NAME,
+        stationName: item.station?.name ?? PACKAGING_STATION_NAME,
         imageUrl: item.imageFile?.path
           ? item.imageFile.path.replace(/\\/g, '/')
           : null,
