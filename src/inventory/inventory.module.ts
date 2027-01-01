@@ -21,6 +21,7 @@ import { InventorySupplyService } from './supply/inventory-supply.service';
 import { InventoryStationService } from './station/inventory-station.service';
 import { InventoryProductionService } from './production/inventory-production.service';
 import { InventoryRecipesService } from './recipes/inventory-recipes.service';
+import { InventoryFoodLogService } from './food-log/inventory-food-log.service';
 
 @Module({
   imports: [IdentityModule, RealtimeModule],
@@ -45,6 +46,7 @@ import { InventoryRecipesService } from './recipes/inventory-recipes.service';
     InventoryStationService,
     InventoryProductionService,
     InventoryRecipesService,
+    InventoryFoodLogService,
   ],
   exports: [InventoryService],
 })

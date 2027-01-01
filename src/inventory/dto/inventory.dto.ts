@@ -5,6 +5,7 @@ import {
   IsArray,
   IsBoolean,
   IsIn,
+  IsInt,
   IsNumber,
   IsOptional,
   IsString,
@@ -321,6 +322,38 @@ export class ReceiveStockBatchDto {
   @ValidateNested({ each: true })
   @Type(() => ReceiveStockBatchItemDto)
   items: ReceiveStockBatchItemDto[];
+}
+
+export const FOOD_LOG_REASONS = ['STAFF_MEAL', 'MISSING'] as const;
+export type FoodLogReason = (typeof FOOD_LOG_REASONS)[number];
+
+export class CreateFoodLogDto {
+  @ApiProperty()
+  @IsUUID()
+  menuItemId: string;
+
+  @ApiProperty({ example: 2 })
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(50)
+  quantity: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsUUID()
+  workerMembershipId?: string;
+
+  @ApiPropertyOptional({ enum: FOOD_LOG_REASONS, default: 'STAFF_MEAL' })
+  @IsOptional()
+  @IsIn([...FOOD_LOG_REASONS])
+  reason?: FoodLogReason;
+
+  @ApiPropertyOptional({ example: 'Staff lunch' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(255)
+  note?: string;
 }
 
 export class WasteStockDto {

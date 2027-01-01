@@ -452,6 +452,189 @@ export class InventoryRecipesService {
     }
   }
 
+  /**
+   * Deplete recipe (or same-name ingredient) stock for a food log.
+   * Does not block on zero stock: the food is already gone.
+   */
+  async depleteForFoodLog(
+    tx: Prisma.TransactionClient,
+    opts: {
+      tenantId: string;
+      branchId: string;
+      menuItemId: string;
+      menuItemName: string;
+      quantity: number;
+      preparationStationId?: string | null;
+      membershipId?: string | null;
+      note: string;
+    },
+  ): Promise<
+    Array<{
+      ingredientId: string;
+      name: string;
+      unit: string;
+      quantity: number;
+    }>
+  > {
+    const recipe = await tx.menuItemRecipeLine.findMany({
+      where: { menuItemId: opts.menuItemId },
+      include: {
+        ingredient: {
+          select: { standardYieldPercent: true, unit: true, name: true },
+        },
+      },
+    });
+
+    type Line = {
+      ingredientId: string;
+      quantityPerServing: number;
+      unit: string | null;
+      ingredient: {
+        standardYieldPercent: Prisma.Decimal | null;
+        unit: string;
+        name: string;
+      };
+    };
+
+    let lines: Line[] = recipe.map((line) => ({
+      ingredientId: line.ingredientId,
+      quantityPerServing: num(line.quantityPerServing),
+      unit: line.unit,
+      ingredient: line.ingredient,
+    }));
+
+    if (lines.length === 0) {
+      const fallback = await tx.inventoryIngredient.findFirst({
+        where: {
+          tenantId: opts.tenantId,
+          status: 'ACTIVE',
+          name: { equals: opts.menuItemName, mode: 'insensitive' },
+        },
+        select: {
+          id: true,
+          name: true,
+          unit: true,
+          standardYieldPercent: true,
+        },
+      });
+      if (!fallback) {
+        throw new UnprocessableEntityException({
+          status: 422,
+          code: 'FOOD_LOG_NO_STOCK_LINK',
+          message: `"${opts.menuItemName}" has no recipe and no matching inventory item, so stock cannot be reduced.`,
+        });
+      }
+      lines = [
+        {
+          ingredientId: fallback.id,
+          quantityPerServing: 1,
+          unit: fallback.unit,
+          ingredient: {
+            standardYieldPercent: fallback.standardYieldPercent,
+            unit: fallback.unit,
+            name: fallback.name,
+          },
+        },
+      ];
+    }
+
+    const stationInventoryEnabled =
+      await this.locations.isStationInventoryEnabled(opts.branchId, tx);
+    const branchStore = await this.locations.ensureDefaultLocation(
+      opts.tenantId,
+      opts.branchId,
+      tx,
+    );
+    let stationStore: { id: string } | null = null;
+    if (stationInventoryEnabled && opts.preparationStationId) {
+      stationStore = await this.locations.findStationStoreForStation(
+        opts.tenantId,
+        opts.branchId,
+        opts.preparationStationId,
+        tx,
+      );
+    }
+
+    const depleted: Array<{
+      ingredientId: string;
+      name: string;
+      unit: string;
+      quantity: number;
+    }> = [];
+    const sorted = [...lines].sort((a, b) =>
+      a.ingredientId.localeCompare(b.ingredientId),
+    );
+
+    for (const line of sorted) {
+      const typedUnit = line.unit ?? line.ingredient.unit;
+      const epTotalTyped = line.quantityPerServing * opts.quantity;
+      const epTotalBase = await toBaseQty(
+        tx,
+        opts.tenantId,
+        epTotalTyped,
+        typedUnit,
+        line.ingredient.unit,
+        line.ingredient.name,
+      );
+      const yieldPct = num(line.ingredient.standardYieldPercent);
+      const yieldFrac = yieldPct > 0 && yieldPct <= 100 ? yieldPct / 100 : 1;
+      const apTotalBase = roundQty(epTotalBase / yieldFrac);
+      if (apTotalBase <= 0) continue;
+
+      // Kitchen shelves only hold stock after a transfer. If the station
+      // does not have enough, reduce the restaurant store the inventory
+      // board shows by default.
+      let locationId = branchStore.id;
+      if (stationStore) {
+        const stationQty = await this.onHandQty(
+          tx,
+          stationStore.id,
+          line.ingredientId,
+        );
+        if (stationQty >= apTotalBase) {
+          locationId = stationStore.id;
+        }
+      }
+
+      await this.stock.applyDelta(
+        tx,
+        {
+          tenantId: opts.tenantId,
+          branchId: opts.branchId,
+          locationId,
+          staffMembershipId: opts.membershipId ?? null,
+        },
+        line.ingredientId,
+        dec(apTotalBase).negated(),
+        {
+          entryType: 'FOOD_LOG',
+          note: opts.note,
+        },
+      );
+      depleted.push({
+        ingredientId: line.ingredientId,
+        name: line.ingredient.name,
+        unit: line.ingredient.unit,
+        quantity: apTotalBase,
+      });
+    }
+
+    return depleted;
+  }
+
+  private async onHandQty(
+    tx: Prisma.TransactionClient,
+    locationId: string,
+    ingredientId: string,
+  ): Promise<number> {
+    const row = await tx.inventoryStockBalance.findUnique({
+      where: {
+        locationId_ingredientId: { locationId, ingredientId },
+      },
+      select: { onHandQty: true },
+    });
+    return num(row?.onHandQty);
+  }
 
   async replaceRecipeLines(
     tx: Prisma.TransactionClient,

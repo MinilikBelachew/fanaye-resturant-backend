@@ -10,6 +10,7 @@ import {
   BranchAnalyticsQueryDto,
   CreateCategoryDto,
   CreateCustomUnitDto,
+  CreateFoodLogDto,
   CreateDriverDto,
   CreateIngredientDto,
   CreateMainLocationDto,
@@ -69,6 +70,7 @@ import { InventorySupplyService } from './supply/inventory-supply.service';
 import { InventoryStationService } from './station/inventory-station.service';
 import { InventoryProductionService } from './production/inventory-production.service';
 import { InventoryRecipesService } from './recipes/inventory-recipes.service';
+import { InventoryFoodLogService } from './food-log/inventory-food-log.service';
 
 @Injectable()
 export class InventoryService {
@@ -95,6 +97,7 @@ export class InventoryService {
     private readonly station: InventoryStationService,
     private readonly production: InventoryProductionService,
     private readonly recipes: InventoryRecipesService,
+    private readonly foodLog: InventoryFoodLogService,
   ) {}
 
   async listUnits(userId: string) {
@@ -303,6 +306,22 @@ export class InventoryService {
 
   async waste(userId: string, dto: WasteStockDto) {
     return this.receiving.waste(userId, dto);
+  }
+
+  async listFoodLogMenu(userId: string) {
+    return this.foodLog.listMenu(userId);
+  }
+
+  async listFoodLogWorkers(userId: string) {
+    return this.foodLog.listWorkers(userId);
+  }
+
+  async listFoodLogs(userId: string, query: InventoryListQueryDto) {
+    return this.foodLog.listLogs(userId, query);
+  }
+
+  async createFoodLog(userId: string, dto: CreateFoodLogDto) {
+    return this.foodLog.create(userId, dto);
   }
 
   async listYieldTests(userId: string, query: InventoryListQueryDto) {

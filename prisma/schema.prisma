@@ -251,6 +251,7 @@ model Tenant {
   inventoryLedgerEntries     InventoryLedgerEntry[]
   inventoryCountSessions     InventoryCountSession[]
   inventoryCountLines        InventoryCountLine[]
+  inventoryFoodLogs          InventoryFoodLog[]
   drivers                    Driver[]
   inventoryPushDrops         InventoryPushDrop[]
   inventoryUnits             InventoryUnit[]
@@ -449,6 +450,7 @@ model Branch {
   vendors                   Vendor[]
   inventoryLedgerEntries    InventoryLedgerEntry[]
   inventoryCountSessions    InventoryCountSession[]
+  inventoryFoodLogs         InventoryFoodLog[]
   payrollRuns               PayrollRun[]
   staffAdvances             StaffAdvance[]
   customerFeedback          CustomerFeedback[]
@@ -659,6 +661,8 @@ model TenantStaffMembership {
   createdVendors             Vendor[]                       @relation("VendorCreatedBy")
   inventoryLedgerEntries     InventoryLedgerEntry[]
   inventoryCountSessions     InventoryCountSession[]
+  foodLogsAsWorker           InventoryFoodLog[]             @relation("FoodLogWorker")
+  foodLogsLogged             InventoryFoodLog[]             @relation("FoodLogLoggedBy")
   inventoryTransfersSent     InventoryTransfer[]            @relation("TransferSentBy")
   inventoryTransfersReceived InventoryTransfer[]            @relation("TransferReceivedBy")
   inventorySupplyRequests    InventorySupplyRequest[]       @relation("SupplyRequestedBy")
@@ -1217,6 +1221,7 @@ model MenuItem {
   overrides           ItemAvailabilityOverride[]
   orderItems          OrderItem[]
   recipeLines         MenuItemRecipeLine[]
+  foodLogs            InventoryFoodLog[]
   breakfastForTenants TenantSettings[]             @relation("TenantBreakfastMenuItem")
   marketingCampaigns  MarketingCampaign[]
   priceRuleTargets    MenuPriceRuleTarget[]
@@ -3075,6 +3080,32 @@ model InventoryLedgerEntry {
   @@index([vendorId], map: "ix_inventory_ledger__vendor")
   @@index([entryType], map: "ix_inventory_ledger__type")
   @@map("inventory_ledger_entries")
+}
+
+/// Staff or missing food logged from the current menu. No payment; stock is depleted.
+model InventoryFoodLog {
+  id                    String   @id @default(uuid()) @db.Uuid
+  tenantId              String   @map("tenant_id") @db.Uuid
+  branchId              String   @map("branch_id") @db.Uuid
+  menuItemId            String?  @map("menu_item_id") @db.Uuid
+  menuItemName          String   @map("menu_item_name") @db.VarChar(180)
+  quantity              Int
+  /// STAFF_MEAL | MISSING
+  reason                String   @default("STAFF_MEAL") @db.VarChar(24)
+  note                  String?  @db.VarChar(255)
+  workerMembershipId    String?  @map("worker_membership_id") @db.Uuid
+  loggedByMembershipId  String?  @map("logged_by_membership_id") @db.Uuid
+  createdAt             DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant    Tenant                 @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  branch    Branch                 @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  menuItem  MenuItem?              @relation(fields: [menuItemId], references: [id], onDelete: SetNull)
+  worker    TenantStaffMembership? @relation("FoodLogWorker", fields: [workerMembershipId], references: [id], onDelete: SetNull)
+  loggedBy  TenantStaffMembership? @relation("FoodLogLoggedBy", fields: [loggedByMembershipId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, branchId, createdAt], map: "ix_inventory_food_logs__branch_created")
+  @@index([workerMembershipId, createdAt], map: "ix_inventory_food_logs__worker_created")
+  @@map("inventory_food_logs")
 }
 
 model InventoryCountSession {

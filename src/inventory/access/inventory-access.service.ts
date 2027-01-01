@@ -198,6 +198,33 @@ export class InventoryAccessService {
     return context;
   }
 
+  /**
+   * Food log: owner and managers always; cashier (and other roles) only
+   * when inventory.waste is granted.
+   */
+  async requireFoodLogAccess(userId: string): Promise<AuthContextDto> {
+    const context = await this.requireInventoryAccess(userId, {
+      requireBranch: true,
+      action: 'read',
+      message: 'Food log is for managers, owners, and permitted staff.',
+    });
+    const role = context.roleCode ?? '';
+    const alwaysAllowed =
+      this.casl.can(context, 'manage', 'all') ||
+      role === 'OWNER_ADMIN' ||
+      role === 'MANAGER' ||
+      role === 'FNB_MANAGER' ||
+      role === 'BRANCH_MANAGER';
+    if (alwaysAllowed) return context;
+    const perms = new Set(context.permissions ?? []);
+    if (perms.has('inventory.waste') || perms.has('inventory.manage')) {
+      return context;
+    }
+    throw new ForbiddenException(
+      'Food log is for managers, owners, and permitted staff.',
+    );
+  }
+
   async requireMaterialAccess(
     userId: string,
     action: AppAction = 'read',

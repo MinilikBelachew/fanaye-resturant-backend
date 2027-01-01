@@ -77,6 +77,9 @@ export class ManagerReportsPaymentsService {
             },
           },
         },
+        receipt: {
+          select: { file: { select: { path: true } } },
+        },
       },
     });
 
@@ -172,6 +175,7 @@ export class ManagerReportsPaymentsService {
           verifiedAmount: audit?.verifiedAmount ?? null,
           extraGap: audit?.extraGap ?? '0.00',
           reference: audit?.reference ?? null,
+          receiptImagePath: p.receipt?.file?.path ?? null,
           status: p.status,
         };
       })

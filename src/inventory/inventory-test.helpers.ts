@@ -11,6 +11,7 @@ import { InventoryDriversService } from './partners/inventory-drivers.service';
 import { InventoryVendorsService } from './partners/inventory-vendors.service';
 import { InventoryProductionService } from './production/inventory-production.service';
 import { InventoryRecipesService } from './recipes/inventory-recipes.service';
+import { InventoryFoodLogService } from './food-log/inventory-food-log.service';
 import { InventoryStationService } from './station/inventory-station.service';
 import { InventoryReceivingService } from './stock/inventory-receiving.service';
 import { InventoryStockService } from './stock/inventory-stock.service';
@@ -116,5 +117,10 @@ export function createInventoryServiceForTests(
       stock,
     ),
     new InventoryRecipesService(prisma as never, locations, stock),
+    new InventoryFoodLogService(
+      prisma as never,
+      access,
+      new InventoryRecipesService(prisma as never, locations, stock),
+    ),
   );
 }

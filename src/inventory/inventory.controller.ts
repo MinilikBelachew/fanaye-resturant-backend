@@ -20,6 +20,7 @@ import {
   BranchAnalyticsQueryDto,
   CreateCategoryDto,
   CreateCustomUnitDto,
+  CreateFoodLogDto,
   CreateDriverDto,
   CreateIngredientDto,
   CreateMainLocationDto,
@@ -415,6 +416,26 @@ export class InventoryController {
   @Post('waste')
   waste(@Request() req, @Body() dto: WasteStockDto) {
     return this.inventory.waste(String(req.user.id), dto);
+  }
+
+  @Get('food-log/menu')
+  listFoodLogMenu(@Request() req) {
+    return this.inventory.listFoodLogMenu(String(req.user.id));
+  }
+
+  @Get('food-log/workers')
+  listFoodLogWorkers(@Request() req) {
+    return this.inventory.listFoodLogWorkers(String(req.user.id));
+  }
+
+  @Get('food-log')
+  listFoodLogs(@Request() req, @Query() query: InventoryListQueryDto) {
+    return this.inventory.listFoodLogs(String(req.user.id), query);
+  }
+
+  @Post('food-log')
+  createFoodLog(@Request() req, @Body() dto: CreateFoodLogDto) {
+    return this.inventory.createFoodLog(String(req.user.id), dto);
   }
 
   @Get('yield-tests')

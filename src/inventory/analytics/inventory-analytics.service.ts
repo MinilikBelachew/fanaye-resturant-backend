@@ -253,6 +253,7 @@ export class InventoryAnalyticsService {
           bucket.transferIn += value;
           break;
         case 'SALE_DEPLETE':
+        case 'FOOD_LOG':
           bucket.sales += value;
           break;
         default:
@@ -362,6 +363,7 @@ export class InventoryAnalyticsService {
             entryType: {
               in: [
                 'SALE_DEPLETE',
+                'FOOD_LOG',
                 'PRODUCE_CONSUME',
                 'WASTE',
                 'RECEIVE',
@@ -377,6 +379,7 @@ export class InventoryAnalyticsService {
             ingredientId: true,
             ingredient: { select: { name: true, unit: true, unitCost: true } },
             orderItem: { select: { itemNameSnapshot: true } },
+            note: true,
           },
           orderBy: { createdAt: 'asc' },
         }),
@@ -631,14 +634,26 @@ export class InventoryAnalyticsService {
         if (idx !== undefined) agg.dailyUsed[idx] += qty;
         agg.usedQty += qty;
         agg.usedValue += value;
+        const foodLogName =
+          entry.entryType === 'FOOD_LOG'
+            ? entry.note?.split(' × ')[1]?.split(' · ')[0]?.trim() || 'Food log'
+            : null;
         const label =
           entry.entryType === 'PRODUCE_CONSUME'
             ? 'Kitchen production'
-            : entry.orderItem?.itemNameSnapshot || 'Other sales';
+            : foodLogName ||
+              entry.orderItem?.itemNameSnapshot ||
+              'Other sales';
         agg.usedBy.set(label, (agg.usedBy.get(label) ?? 0) + qty);
 
-        if (entry.entryType === 'SALE_DEPLETE') {
-          const menuName = entry.orderItem?.itemNameSnapshot || 'Other sales';
+        if (
+          entry.entryType === 'SALE_DEPLETE' ||
+          entry.entryType === 'FOOD_LOG'
+        ) {
+          const menuName =
+            foodLogName ||
+            entry.orderItem?.itemNameSnapshot ||
+            'Other sales';
           let menuAgg = menuMap.get(menuName);
           if (!menuAgg) {
             menuAgg = { name: menuName, ingredients: new Map() };
