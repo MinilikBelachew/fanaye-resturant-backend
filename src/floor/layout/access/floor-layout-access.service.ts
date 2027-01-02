@@ -38,6 +38,27 @@ export class FloorLayoutAccessService {
     }
   }
 
+  async assertUniqueTableName(
+    branchId: string,
+    displayName: string,
+    excludeTableId?: string,
+  ) {
+    const clash = await this.prisma.diningTable.findFirst({
+      where: {
+        branchId,
+        archivedAt: null,
+        displayName: { equals: displayName, mode: 'insensitive' },
+        ...(excludeTableId ? { id: { not: excludeTableId } } : {}),
+      },
+      select: { id: true, displayName: true, displayNumber: true },
+    });
+    if (clash) {
+      throw new ConflictException(
+        `Table name "${displayName}" is already used${clash.displayNumber ? ` by table #${clash.displayNumber}` : ''}.`,
+      );
+    }
+  }
+
   async requireLocation(context: AuthContextDto, locationId: string) {
     const location = await this.prisma.tableLocation.findFirst({
       where: {

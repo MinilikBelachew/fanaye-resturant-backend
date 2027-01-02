@@ -171,11 +171,16 @@ export class FloorLayoutLocationsService {
           },
         });
       }
+      const archiveSuffix = `__${existing.id.slice(0, 8)}`;
+      const archivedName = `${existing.name.slice(0, 80 - archiveSuffix.length)}${archiveSuffix}`;
+      const archivedCode = `${existing.code.slice(0, 40 - archiveSuffix.length)}${archiveSuffix}`;
       await tx.tableLocation.update({
         where: { id: existing.id },
         data: {
           archivedAt: now,
           status: 'INACTIVE',
+          name: archivedName,
+          code: archivedCode,
         },
       });
     });

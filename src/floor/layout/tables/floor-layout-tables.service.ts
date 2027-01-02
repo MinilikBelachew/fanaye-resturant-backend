@@ -15,6 +15,7 @@ import {
 import { AdminDiningTableResponseDto } from '../../dto/floor-layout-response.dto';
 import { FloorLayoutAccessService } from '../access/floor-layout-access.service';
 import { FloorLayoutReadsService } from '../reads/floor-layout-reads.service';
+import { WEEKDAY_ORDER } from '../../staff-coverage/shared/staff-coverage-constants';
 
 @Injectable()
 export class FloorLayoutTablesService {
@@ -38,9 +39,9 @@ export class FloorLayoutTablesService {
     if (!displayNumber) {
       throw new UnprocessableEntityException('Table number is required.');
     }
-    await this.access.assertUniqueTableNumber(context.branchId!, displayNumber);
-
     const displayName = dto.displayName?.trim() || `Table ${displayNumber}`;
+    await this.access.assertUniqueTableNumber(context.branchId!, displayNumber);
+    await this.access.assertUniqueTableName(context.branchId!, displayName);
 
     const sortOrder =
       dto.sortOrder ??
@@ -117,13 +118,27 @@ export class FloorLayoutTablesService {
       nextNumber = trimmed;
     }
 
+    let nextName = existing.displayName;
+    if (dto.displayName !== undefined) {
+      const trimmedName = dto.displayName.trim();
+      if (!trimmedName) {
+        throw new UnprocessableEntityException('Table name cannot be empty.');
+      }
+      if (trimmedName.toLowerCase() !== existing.displayName.toLowerCase()) {
+        await this.access.assertUniqueTableName(
+          context.branchId!,
+          trimmedName,
+          existing.id,
+        );
+      }
+      nextName = trimmedName;
+    }
+
     const updated = await this.prisma.diningTable.update({
       where: { id: existing.id },
       data: {
         ...(dto.locationId !== undefined ? { locationId: dto.locationId } : {}),
-        ...(dto.displayName !== undefined
-          ? { displayName: dto.displayName.trim() }
-          : {}),
+        ...(dto.displayName !== undefined ? { displayName: nextName } : {}),
         ...(dto.displayNumber !== undefined
           ? { displayNumber: nextNumber }
           : {}),
@@ -226,24 +241,43 @@ export class FloorLayoutTablesService {
       plannedNumbers.push(`${prefix}${start + i}`);
     }
 
+    const planned = plannedNumbers.map((displayNumber) => ({
+      displayNumber,
+      displayName: `Table ${displayNumber}`,
+    }));
+
     const existing = await this.prisma.diningTable.findMany({
       where: {
         branchId: context.branchId!,
         archivedAt: null,
-        displayNumber: { in: plannedNumbers },
       },
-      select: { displayNumber: true },
+      select: { displayNumber: true, displayName: true },
     });
-    const taken = new Set(existing.map((row) => row.displayNumber));
-    const toCreate = plannedNumbers.filter((num) => !taken.has(num));
-    const skippedNumbers = plannedNumbers.filter((num) => taken.has(num));
+    const takenNumbers = new Set(
+      existing.map((row) => row.displayNumber).filter(Boolean),
+    );
+    const takenNames = new Set(
+      existing.map((row) => row.displayName.trim().toLowerCase()),
+    );
+    const toCreate = planned.filter(
+      (entry) =>
+        !takenNumbers.has(entry.displayNumber) &&
+        !takenNames.has(entry.displayName.toLowerCase()),
+    );
+    const skippedNumbers = planned
+      .filter(
+        (entry) =>
+          takenNumbers.has(entry.displayNumber) ||
+          takenNames.has(entry.displayName.toLowerCase()),
+      )
+      .map((entry) => entry.displayNumber);
 
     if (toCreate.length === 0) {
       return {
         created: 0,
         skipped: skippedNumbers.length,
         skippedNumbers,
-        message: `All ${skippedNumbers.length} numbers already exist. Nothing created.`,
+        message: `All ${skippedNumbers.length} tables already exist. Nothing created.`,
       };
     }
 
@@ -252,12 +286,12 @@ export class FloorLayoutTablesService {
     });
 
     await this.prisma.diningTable.createMany({
-      data: toCreate.map((displayNumber, index) => ({
+      data: toCreate.map((entry, index) => ({
         tenantId: context.tenantId!,
         branchId: context.branchId!,
         locationId: dto.locationId,
-        displayName: `Table ${displayNumber}`,
-        displayNumber,
+        displayName: entry.displayName,
+        displayNumber: entry.displayNumber,
         status: 'AVAILABLE' as const,
         sortOrder: baseSort + index,
         isVip,
@@ -399,13 +433,17 @@ export class FloorLayoutTablesService {
       });
       if (!waiterMembershipId) return;
       await tx.diningTableShiftCoverage.createMany({
-        data: shifts.map((shift) => ({
-          tenantId: context.tenantId!,
-          branchId: context.branchId!,
-          diningTableId,
-          shiftDefinitionId: shift.id,
-          waiterMembershipId,
-        })),
+        data: shifts.flatMap((shift) =>
+          WEEKDAY_ORDER.map((dayCode) => ({
+            tenantId: context.tenantId!,
+            branchId: context.branchId!,
+            diningTableId,
+            shiftDefinitionId: shift.id,
+            dayCode,
+            waiterMembershipId,
+          })),
+        ),
+        skipDuplicates: true,
       });
     });
   }
