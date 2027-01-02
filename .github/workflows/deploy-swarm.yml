@@ -1,0 +1,115 @@
+name: Deploy Restaurant Backend to Docker Swarm (Staging)
+
+on:
+  workflow_dispatch:
+    inputs:
+      git_ref:
+        description: 'Commit Hash, Branch, or Tag to deploy'
+        required: true
+        default: 'feat/replica-ready'
+
+jobs:
+  build-and-push:
+    name: Build & Push Backend Image (Cloud Runner)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+
+    outputs:
+      image_name: ${{ steps.meta.outputs.image_name }}
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.git_ref }}
+
+      - name: Resolve Docker Image Name
+        id: meta
+        run: |
+          COMMIT_SHA=$(git rev-parse --short HEAD)
+          IMAGE_BASE="ghcr.io/${{ github.repository }}"
+          IMAGE_BASE_LOWER=$(echo "$IMAGE_BASE" | tr '[:upper:]' '[:lower:]')
+          IMAGE_NAME="${IMAGE_BASE_LOWER}:staging-${COMMIT_SHA}"
+          TAGS="${IMAGE_NAME},${IMAGE_BASE_LOWER}:staging"
+
+          echo "image_name=$IMAGE_NAME" >> $GITHUB_OUTPUT
+          echo "tags=$TAGS" >> $GITHUB_OUTPUT
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and Push Docker Image
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: Dockerfile.prod
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  deploy-swarm:
+    name: Deploy Backend Stack on Docker Swarm
+    needs: build-and-push
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.git_ref }}
+
+      - name: Copy docker-stack.stage.yml to Swarm Manager
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.STAGE_SSH_HOST || secrets.SSH_HOST }}
+          username: ${{ secrets.STAGE_SSH_USER || secrets.SSH_USER }}
+          key: ${{ secrets.STAGE_SSH_PRIVATE_KEY || secrets.SSH_PRIVATE_KEY }}
+          port: ${{ secrets.STAGE_SSH_PORT || secrets.SSH_PORT || 22 }}
+          source: docker-stack.stage.yml
+          target: /var/www/restaurant-stage/backend
+
+      - name: Deploy Stack via SSH
+        uses: appleboy/ssh-action@v1.0.3
+        env:
+          STAGE_ENV: ${{ secrets.STAGE_ENV_FILE }}
+          IMAGE_NAME: ${{ needs.build-and-push.outputs.image_name }}
+          GHCR_USER: ${{ github.actor }}
+          GHCR_PAT: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          host: ${{ secrets.STAGE_SSH_HOST || secrets.SSH_HOST }}
+          username: ${{ secrets.STAGE_SSH_USER || secrets.SSH_USER }}
+          key: ${{ secrets.STAGE_SSH_PRIVATE_KEY || secrets.SSH_PRIVATE_KEY }}
+          port: ${{ secrets.STAGE_SSH_PORT || secrets.SSH_PORT || 22 }}
+          envs: STAGE_ENV,IMAGE_NAME,GHCR_USER,GHCR_PAT
+          command_timeout: 10m
+          script: |
+            set -e
+            SERVICE_DIR="/var/www/restaurant-stage/backend"
+            mkdir -p "$SERVICE_DIR"
+            cd "$SERVICE_DIR"
+
+            if [ -n "$STAGE_ENV" ]; then
+              printf '%s\n' "$STAGE_ENV" > .env
+              chmod 600 .env
+            fi
+            touch .env
+
+            sed -i '/^DOCKER_IMAGE=/d' .env 2>/dev/null || true
+            echo "DOCKER_IMAGE=$IMAGE_NAME" >> .env
+
+            echo "$GHCR_PAT" | docker login ghcr.io -u "$GHCR_USER" --password-stdin 2>/dev/null || true
+
+            set -a && source .env && set +a
+            DOCKER_IMAGE="$IMAGE_NAME" docker stack deploy --with-registry-auth -c docker-stack.stage.yml restaurant-stage-backend
+            docker service ls | grep restaurant-stage-backend
+
