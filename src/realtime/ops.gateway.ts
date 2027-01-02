@@ -14,6 +14,7 @@ import { Server, Socket } from 'socket.io';
 import { AllConfigType } from '../config/config.type';
 import { IdentityContextService } from '../identity/identity-context.service';
 import { PLATFORM_ROLE_CODE } from '../identity/identity.constants';
+import { createCorsOriginCallback } from '../config/cors';
 import { JwtPayloadType } from '../auth/strategies/types/jwt-payload.type';
 import { OpsNotifyPayload } from './ops-events';
 import {
@@ -43,7 +44,7 @@ type OpsSocketData = {
   namespace: '/ops',
   transports: ['websocket'],
   cors: {
-    origin: true,
+    origin: createCorsOriginCallback(),
     credentials: true,
   },
 })

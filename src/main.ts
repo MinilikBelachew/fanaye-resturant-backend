@@ -15,6 +15,7 @@ import validationOptions from './utils/validation-options';
 import { AllConfigType } from './config/config.type';
 import { ResolvePromisesInterceptor } from './utils/serializer.interceptor';
 import { RedisIoAdapter } from './realtime/redis-io.adapter';
+import { createCorsOriginCallback } from './config/cors';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
@@ -55,10 +56,6 @@ async function bootstrap() {
   const frontendDomain =
     configService.get('app.frontendDomain', { infer: true }) ||
     'http://localhost:3000';
-  const origins = frontendDomain
-    .split(',')
-    .map((origin) => origin.trim())
-    .filter((origin) => origin && origin !== '*');
   const siteRootDomain = (
     configService.get('app.siteRootDomain', { infer: true }) || ''
   )
@@ -72,52 +69,12 @@ async function bootstrap() {
     );
   }
 
-  const isPrivateLanOrigin = (requestOrigin: string): boolean => {
-    try {
-      const { protocol, hostname } = new URL(requestOrigin);
-      if (protocol !== 'http:' && protocol !== 'https:') return false;
-      if (
-        hostname === 'localhost' ||
-        hostname === '127.0.0.1' ||
-        hostname.endsWith('.local')
-      ) {
-        return true;
-      }
-      if (/^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(hostname)) return true;
-      if (/^192\.168\.\d{1,3}\.\d{1,3}$/.test(hostname)) return true;
-      if (/^172\.(1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3}$/.test(hostname)) {
-        return true;
-      }
-      return false;
-    } catch {
-      return false;
-    }
-  };
-
-  const isTenantSiteOrigin = (requestOrigin: string): boolean => {
-    if (!siteRootDomain) return false;
-    try {
-      const { hostname } = new URL(requestOrigin);
-      const host = hostname.toLowerCase();
-      return host === siteRootDomain || host.endsWith(`.${siteRootDomain}`);
-    } catch {
-      return false;
-    }
-  };
-
   app.enableCors({
-    origin: (requestOrigin, callback) => {
-      if (
-        !requestOrigin ||
-        origins.includes(requestOrigin) ||
-        isPrivateLanOrigin(requestOrigin) ||
-        isTenantSiteOrigin(requestOrigin)
-      ) {
-        callback(null, true);
-      } else {
-        callback(new Error(`Origin ${requestOrigin} not allowed by CORS`), false);
-      }
-    },
+    origin: createCorsOriginCallback({
+      frontendDomain,
+      siteRootDomain,
+      isProd,
+    }),
     credentials: true,
     methods: ['GET', 'HEAD', 'PUT', 'PATCH', 'POST', 'DELETE', 'OPTIONS'],
   });

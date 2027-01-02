@@ -6,13 +6,14 @@ import {
   WebSocketServer,
 } from '@nestjs/websockets';
 import { Server, Socket } from 'socket.io';
+import { createCorsOriginCallback } from '../config/cors';
 
 @Injectable()
 @WebSocketGateway({
   namespace: '/public',
   transports: ['websocket'],
   cors: {
-    origin: true,
+    origin: createCorsOriginCallback(),
     credentials: true,
   },
 })
