@@ -32,6 +32,18 @@ services:
     image: redis:7-alpine
     container_name: ${CONTAINER_PREFIX:-restaurant}-redis
     restart: always
+    command:
+      [
+        'redis-server',
+        '--appendonly',
+        'yes',
+        '--appendfsync',
+        'everysec',
+        '--maxmemory',
+        '256mb',
+        '--maxmemory-policy',
+        'noeviction',
+      ]
     ports:
       - "127.0.0.1:${REDIS_PORT:-6382}:6379"
     volumes:
@@ -59,11 +71,39 @@ services:
       - .env
     environment:
       NODE_ENV: production
+      APP_ROLE: api
       TZ: Africa/Addis_Ababa
       API_PREFIX: backend
       DATABASE_HOST: postgres
       DATABASE_PORT: 5432
-      DATABASE_URL: postgresql://${DATABASE_USERNAME:-root}:${DATABASE_PASSWORD:-secret}@postgres:5432/${DATABASE_NAME:-api}?schema=public
+      DATABASE_URL: postgresql://${DATABASE_USERNAME:-root}:${DATABASE_PASSWORD:-secret}@postgres:5432/${DATABASE_NAME:-api}?schema=public&connection_limit=8&pool_timeout=15
+      WORKER_HOST: redis://redis:6379/1
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - restaurant-backend-network
+    labels:
+      - io.portainer.accesscontrol.teams=restaurant
+
+  worker:
+    image: restaurant-backend:${IMAGE_TAG:-latest}
+    container_name: ${CONTAINER_PREFIX:-restaurant}-worker
+    restart: always
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      APP_ROLE: worker
+      TZ: Africa/Addis_Ababa
+      API_PREFIX: backend
+      DATABASE_HOST: postgres
+      DATABASE_PORT: 5432
+      DATABASE_URL: postgresql://${DATABASE_USERNAME:-root}:${DATABASE_PASSWORD:-secret}@postgres:5432/${DATABASE_NAME:-api}?schema=public&connection_limit=5&pool_timeout=15
       WORKER_HOST: redis://redis:6379/1
       REDIS_HOST: redis
       REDIS_PORT: 6379
