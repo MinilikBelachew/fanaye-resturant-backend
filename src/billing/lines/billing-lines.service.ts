@@ -4,6 +4,8 @@ import { PrismaService } from '../../database/prisma.service';
 import { AuthContextDto } from '../../identity/dto/auth-context.dto';
 import { lineTotal, localYmd } from '../shared/billing-format';
 
+type BillNumberDb = Prisma.TransactionClient | PrismaService;
+
 @Injectable()
 export class BillingLinesService {
   constructor(private readonly prisma: PrismaService) {}
@@ -66,22 +68,67 @@ export class BillingLinesService {
     });
   }
 
-  async nextBillNumber(branchId: string, businessDate: Date) {
-    const branch = await this.prisma.branch.findUnique({
-      where: { id: branchId },
-    });
-    const prefix = (branch?.displayCode || branch?.name || 'BILL')
+  formatBranchPrefix(
+    branch?: { displayCode?: string | null; name?: string | null } | null,
+  ): string {
+    return (branch?.displayCode || branch?.name || 'BILL')
       .replace(/[^A-Za-z0-9]/g, '')
       .slice(0, 8)
       .toUpperCase();
+  }
+
+  async nextBillNumber(
+    branchId: string,
+    businessDate: Date,
+    db: BillNumberDb = this.prisma,
+    branchHint?: { displayCode?: string | null; name?: string | null } | null,
+  ) {
     const day = localYmd(businessDate);
-    const sequence = await this.prisma.bill.count({
-      where: {
-        branchId,
-        businessDate,
-      },
-    });
-    return `${prefix}-${day}-${String(sequence + 1).padStart(4, '0')}`;
+    if (typeof (db as { $executeRaw?: unknown }).$executeRaw === 'function') {
+      const lockKey = `${branchId}:${day}`;
+      await (db as Prisma.TransactionClient).$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 4))`;
+    }
+
+    const branch =
+      branchHint ??
+      (await db.branch.findUnique({
+        where: { id: branchId },
+        select: { displayCode: true, name: true },
+      }));
+    const prefix = this.formatBranchPrefix(branch);
+    const numberPrefix = `${prefix}-${day}-`;
+
+    let maxSeq = 0;
+    if (typeof db.bill?.findMany === 'function') {
+      const existing = await db.bill.findMany({
+        where: {
+          branchId,
+          billNumber: { startsWith: numberPrefix },
+        },
+        select: { billNumber: true },
+      });
+      for (const row of existing) {
+        if (!row.billNumber?.startsWith(numberPrefix)) continue;
+        const parsed = Number.parseInt(
+          row.billNumber.slice(numberPrefix.length),
+          10,
+        );
+        if (Number.isFinite(parsed) && parsed > maxSeq) {
+          maxSeq = parsed;
+        }
+      }
+    }
+
+    if (maxSeq === 0 && typeof db.bill?.count === 'function') {
+      maxSeq = await db.bill.count({
+        where: {
+          branchId,
+          businessDate,
+        },
+      });
+    }
+
+    return `${numberPrefix}${String(maxSeq + 1).padStart(4, '0')}`;
   }
 
   buildBillLineData(

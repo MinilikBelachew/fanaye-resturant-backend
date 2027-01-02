@@ -84,16 +84,19 @@ export async function ensureRosterShiftSession(
   );
   const todayKey = businessDateKey(todayBusinessDate);
 
-  const existing = await prisma.shiftSession.findFirst({
-    where: {
-      staffMembershipId: context.staffMembershipId,
-      branchId: context.branchId,
-      state: 'OPEN',
-      clockOutAt: null,
-    },
-    orderBy: { clockInAt: 'desc' },
-    select: { id: true, businessDate: true },
-  });
+  const findOpenSession = () =>
+    prisma.shiftSession.findFirst({
+      where: {
+        staffMembershipId: context.staffMembershipId!,
+        branchId: context.branchId!,
+        state: 'OPEN',
+        clockOutAt: null,
+      },
+      orderBy: { clockInAt: 'desc' },
+      select: { id: true, businessDate: true },
+    });
+
+  const existing = await findOpenSession();
 
   if (existing) {
     if (businessDateKey(existing.businessDate) === todayKey) {
@@ -101,30 +104,61 @@ export async function ensureRosterShiftSession(
     }
 
     // Business day rolled (e.g. past cutoff 06:00 / 07:00 / 08:00) → close old.
-    await prisma.shiftSession.update({
-      where: { id: existing.id },
-      data: {
-        state: 'CLOSED',
-        clockOutAt: now,
-      },
-    });
+    try {
+      await prisma.shiftSession.update({
+        where: { id: existing.id },
+        data: {
+          state: 'CLOSED',
+          clockOutAt: now,
+        },
+      });
+    } catch (err) {
+      if ((err as { code?: string })?.code !== 'P2025') {
+        throw err;
+      }
+    }
   }
 
-  const created = await prisma.shiftSession.create({
-    data: {
-      tenantId: context.tenantId,
-      branchId: context.branchId,
-      staffMembershipId: context.staffMembershipId,
-      shiftAssignmentId: null,
-      clockInAt: now,
-      state: 'OPEN',
-      businessDate: todayBusinessDate,
-      lateByMinutes: 0,
-      graceMinutesSnapshot: 0,
-    },
-    select: { id: true },
-  });
-  return created.id;
+  const createOpenSession = async (): Promise<string> => {
+    const created = await prisma.shiftSession.create({
+      data: {
+        tenantId: context.tenantId!,
+        branchId: context.branchId!,
+        staffMembershipId: context.staffMembershipId!,
+        shiftAssignmentId: null,
+        clockInAt: now,
+        state: 'OPEN',
+        businessDate: todayBusinessDate,
+        lateByMinutes: 0,
+        graceMinutesSnapshot: 0,
+      },
+      select: { id: true },
+    });
+    return created.id;
+  };
+
+  try {
+    return await createOpenSession();
+  } catch (err) {
+    // Concurrent Waiter UI requests can race on uq_shift_sessions__one_open_per_staff_branch.
+    if ((err as { code?: string })?.code !== 'P2002') {
+      throw err;
+    }
+    const raced = await findOpenSession();
+    if (!raced) throw err;
+    if (businessDateKey(raced.businessDate) === todayKey) {
+      return raced.id;
+    }
+    try {
+      await prisma.shiftSession.update({
+        where: { id: raced.id },
+        data: { state: 'CLOSED', clockOutAt: now },
+      });
+    } catch (closeErr) {
+      if ((closeErr as { code?: string })?.code !== 'P2025') throw closeErr;
+    }
+    return createOpenSession();
+  }
 }
 
 export async function resolveWaiterFloorAccess(

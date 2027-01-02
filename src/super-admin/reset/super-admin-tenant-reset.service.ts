@@ -81,8 +81,24 @@ export class SuperAdminTenantResetService {
         await tx.inventoryProductionInput.deleteMany({
           where: { batch: byTenant },
         });
-        await tx.inventoryStockBalance.deleteMany({ where: byTenant });
-        await tx.inventoryMaterialBalance.deleteMany({ where: byTenant });
+        await tx.inventoryStockBalance.deleteMany({
+          where: {
+            OR: [
+              byTenant,
+              { branch: byTenant },
+              { location: byTenant },
+            ],
+          },
+        });
+        await tx.inventoryMaterialBalance.deleteMany({
+          where: {
+            OR: [
+              byTenant,
+              { branch: byTenant },
+              { location: byTenant },
+            ],
+          },
+        });
         await tx.inventoryYieldTest.deleteMany({ where: byTenant });
         await tx.menuItemRecipeLine.deleteMany({ where: byTenant });
         await tx.itemAvailabilityOverride.deleteMany({ where: byTenant });

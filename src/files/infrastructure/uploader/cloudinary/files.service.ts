@@ -1,4 +1,5 @@
 import {
+  BadGatewayException,
   HttpStatus,
   Injectable,
   UnprocessableEntityException,
@@ -40,21 +41,49 @@ export class FilesCloudinaryService {
 
     const uploadResult = await new Promise<UploadApiResponse>(
       (resolve, reject) => {
+        const toUploadException = (error: unknown) => {
+          if (error instanceof Error) return error;
+          const record =
+            typeof error === 'object' && error !== null
+              ? (error as { message?: unknown; http_code?: unknown })
+              : null;
+          const msg =
+            typeof record?.message === 'string' && record.message.trim()
+              ? record.message.trim()
+              : 'Cloud upload provider rejected the file.';
+          const code = Number(record?.http_code);
+          if (Number.isFinite(code) && code >= 400 && code < 500) {
+            return new UnprocessableEntityException({
+              status: HttpStatus.UNPROCESSABLE_ENTITY,
+              message: msg,
+              errors: { file: msg },
+            });
+          }
+          return new BadGatewayException(
+            `Cloudinary upload failed: ${msg}`,
+          );
+        };
+
         const uploadStream = cloudinary.uploader.upload_stream(
           {
             folder: 'restaurant',
             resource_type: 'auto',
           },
           (error, result) => {
-            if (error) return reject(error);
+            if (error) return reject(toUploadException(error));
             if (!result) {
               return reject(
-                new Error('Cloudinary upload returned empty response'),
+                new BadGatewayException(
+                  'Cloudinary upload returned empty response',
+                ),
               );
             }
             resolve(result);
           },
         );
+        uploadStream.on('error', (streamErr) => {
+          reject(toUploadException(streamErr));
+        });
         uploadStream.end(file.buffer);
       },
     );

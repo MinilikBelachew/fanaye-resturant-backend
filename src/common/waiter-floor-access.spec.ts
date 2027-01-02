@@ -119,4 +119,42 @@ describe('waiter floor access', () => {
     expect(result.shiftSessionId).toBe('sess-quiet');
     expect(prisma.shiftSession.create).toHaveBeenCalled();
   });
+
+  it('should recover from P2002 race on concurrent ensureRosterShiftSession calls', async () => {
+    const today = new Date('2026-12-12T00:00:00.000Z');
+    const findFirst = jest
+      .fn()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ id: 'sess-winner', businessDate: today });
+    const create = jest
+      .fn()
+      .mockRejectedValueOnce(Object.assign(new Error('P2002'), { code: 'P2002' }));
+    const prisma = {
+      shiftSession: {
+        findFirst,
+        update: jest.fn(),
+        create,
+      },
+    };
+
+    const id = await ensureRosterShiftSession(
+      prisma as any,
+      {
+        tenantId: 't1',
+        branchId: 'b1',
+        staffMembershipId: 'm1',
+        shiftSessionId: null,
+      },
+      {
+        waiterFloorMode: 'ROSTER',
+        businessDayCutoffHour: 6,
+        timezone: 'Africa/Addis_Ababa',
+      },
+      new Date('2026-12-12T07:00:00.000Z'),
+    );
+
+    expect(id).toBe('sess-winner');
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(findFirst).toHaveBeenCalledTimes(2);
+  });
 });

@@ -39,7 +39,6 @@ import {
 } from '../../menu/shared/menu-item-prep';
 import {
   lineTotal,
-  localYmd,
   toBillDto,
 } from '../shared/billing-format';
 
@@ -210,15 +209,12 @@ export class BillingGenerateService {
         );
       }
 
-      const prefix = (branch.displayCode || branch.name || 'BILL')
-        .replace(/[^A-Za-z0-9]/g, '')
-        .slice(0, 8)
-        .toUpperCase();
-      const day = localYmd(businessDate);
-      const sequence = await tx.bill.count({
-        where: { branchId: context.branchId!, businessDate },
-      });
-      const billNumber = `${prefix}-${day}-${String(sequence + 1).padStart(4, '0')}`;
+      const billNumber = await this.lines.nextBillNumber(
+        context.branchId!,
+        businessDate,
+        tx,
+        branch,
+      );
 
       let subtotal = new Prisma.Decimal(0);
       const lineData = order.items.map((item, sortOrder) => {
@@ -434,14 +430,14 @@ export class BillingGenerateService {
       });
     }
 
-    const billNumber = await this.lines.nextBillNumber(
-      context.branchId!,
-      businessDate,
-    );
-
     const now = new Date();
     const result = await this.prisma.$transaction(async (tx) => {
       await checkGeneration(tx, items);
+      const billNumber = await this.lines.nextBillNumber(
+        context.branchId!,
+        businessDate,
+        tx,
+      );
       const { subtotal, lineData } = this.lines.buildBillLineData(
         context.tenantId!,
         items,
@@ -617,10 +613,6 @@ export class BillingGenerateService {
       });
     }
 
-    const billNumber = await this.lines.nextBillNumber(
-      context.branchId!,
-      session.businessDate,
-    );
     const now = new Date();
 
     return this.prisma.$transaction(async (tx) => {
@@ -641,6 +633,11 @@ export class BillingGenerateService {
       }
 
       await checkGeneration(tx, items);
+      const billNumber = await this.lines.nextBillNumber(
+        context.branchId!,
+        session.businessDate,
+        tx,
+      );
       const { subtotal, lineData } = this.lines.buildBillLineData(
         context.tenantId!,
         items,
@@ -801,10 +798,6 @@ export class BillingGenerateService {
       });
     }
 
-    const billNumber = await this.lines.nextBillNumber(
-      context.branchId!,
-      order.businessDate,
-    );
     const now = new Date();
 
     return this.prisma.$transaction(async (tx) => {
@@ -825,6 +818,11 @@ export class BillingGenerateService {
       }
 
       await checkGeneration(tx, items);
+      const billNumber = await this.lines.nextBillNumber(
+        context.branchId!,
+        order.businessDate,
+        tx,
+      );
       const { subtotal, lineData } = this.lines.buildBillLineData(
         context.tenantId!,
         items,
@@ -992,23 +990,18 @@ export class BillingGenerateService {
 
     const branch = await this.prisma.branch.findUnique({
       where: { id: context.branchId! },
+      select: { displayCode: true, name: true },
     });
-    const prefix = (branch?.displayCode || branch?.name || 'BILL')
-      .replace(/[^A-Za-z0-9]/g, '')
-      .slice(0, 8)
-      .toUpperCase();
-    const day = localYmd(order.businessDate);
-    const sequence = await this.prisma.bill.count({
-      where: {
-        branchId: context.branchId!,
-        businessDate: order.businessDate,
-      },
-    });
-    const billNumber = `${prefix}-${day}-${String(sequence + 1).padStart(4, '0')}`;
     const now = new Date();
 
     return this.prisma.$transaction(async (tx) => {
       await checkGeneration(tx, items);
+      const billNumber = await this.lines.nextBillNumber(
+        context.branchId!,
+        order.businessDate,
+        tx,
+        branch,
+      );
       const { subtotal, lineData } = this.lines.buildBillLineData(
         context.tenantId!,
         items,

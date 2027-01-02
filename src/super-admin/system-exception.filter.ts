@@ -44,14 +44,7 @@ export class SystemExceptionFilter implements ExceptionFilter {
 
     // Capture all 5xx / unhandled errors into SystemErrorEvent
     if (statusCode >= 500 || !isHttp) {
-      const errObj =
-        exception instanceof Error
-          ? exception
-          : new Error(
-              typeof exception === 'string'
-                ? exception
-                : 'Unknown unhandled exception',
-            );
+      const errObj = this.normalizeExceptionError(exception);
 
       const extractedCode =
         typeof responseBody === 'object' &&
@@ -91,5 +84,38 @@ export class SystemExceptionFilter implements ExceptionFilter {
     }
 
     httpAdapter.reply(response, responseBody, statusCode);
+  }
+
+  private normalizeExceptionError(exception: unknown): Error {
+    if (exception instanceof Error) return exception;
+    if (typeof exception === 'string' && exception.trim()) {
+      return new Error(exception);
+    }
+    if (typeof exception === 'object' && exception !== null) {
+      const record = exception as {
+        message?: unknown;
+        stack?: unknown;
+        name?: unknown;
+      };
+      let message = '';
+      if (typeof record.message === 'string' && record.message.trim()) {
+        message = record.message.trim();
+      } else {
+        try {
+          message = JSON.stringify(exception);
+        } catch {
+          message = 'Non-serializable unhandled exception object';
+        }
+      }
+      const err = new Error(message || 'Unknown unhandled exception');
+      if (typeof record.name === 'string' && record.name.trim()) {
+        err.name = record.name.trim();
+      }
+      if (typeof record.stack === 'string' && record.stack.trim()) {
+        err.stack = record.stack;
+      }
+      return err;
+    }
+    return new Error(`Unhandled exception (${typeof exception})`);
   }
 }

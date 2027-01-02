@@ -16,7 +16,6 @@ import {
   CHARGEABLE_ITEM,
 } from '../shared/billing-constants';
 import {
-  localYmd,
   money,
 } from '../shared/billing-format';
 
@@ -354,12 +353,8 @@ export class BillingRoomsService {
 
     const branch = await this.prisma.branch.findUnique({
       where: { id: context.branchId! },
+      select: { displayCode: true, name: true },
     });
-    const prefix = (branch?.displayCode || branch?.name || 'BILL')
-      .replace(/[^A-Za-z0-9]/g, '')
-      .slice(0, 8)
-      .toUpperCase();
-    const day = localYmd(session.businessDate);
     const now = new Date();
     const autoServeStates = [
       'CONFIRMED',
@@ -371,14 +366,13 @@ export class BillingRoomsService {
     ];
 
     const created = await this.prisma.$transaction(async (tx) => {
-      const sequence = await tx.bill.count({
-        where: {
-          branchId: context.branchId!,
-          businessDate: session.businessDate,
-        },
-      });
-      const billNumber = `${prefix}-${day}-${String(sequence + 1).padStart(4, '0')}`;
       await checkGeneration(tx, chargeable);
+      const billNumber = await this.lines.nextBillNumber(
+        context.branchId!,
+        session.businessDate,
+        tx,
+        branch,
+      );
       const { subtotal, lineData } = this.lines.buildBillLineData(
         context.tenantId!,
         chargeable,

@@ -5,6 +5,7 @@ import {
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { createBillingServiceForTests } from './billing-test.helpers';
+import { BillingLinesService } from './lines/billing-lines.service';
 import { checkPayment, lockSeat } from './financial-guard';
 
 jest.mock('../realtime/ops-notify.service', () => ({
@@ -241,5 +242,33 @@ describe('billing financial guard', () => {
     ).rejects.toMatchObject({
       response: expect.objectContaining({ code: 'DAILY_CLOSE_LOCKED' }),
     });
+  });
+
+  it('should allocate billNumber past gapped sequences inside a transaction lock', async () => {
+    const tx = {
+      $executeRaw: jest.fn().mockResolvedValue(1),
+      branch: {
+        findUnique: jest.fn().mockResolvedValue({
+          displayCode: 'BOLE',
+          name: 'Bole Branch',
+        }),
+      },
+      bill: {
+        findMany: jest.fn().mockResolvedValue([
+          { billNumber: 'BOLE-20261219-0001' },
+          { billNumber: 'BOLE-20261219-0003' },
+        ]),
+        count: jest.fn().mockResolvedValue(2),
+      },
+    };
+    const lines = new BillingLinesService({} as never);
+    const next = await lines.nextBillNumber(
+      'branch-1',
+      new Date(2026, 11, 19),
+      tx as never,
+    );
+
+    expect(tx.$executeRaw).toHaveBeenCalledTimes(1);
+    expect(next).toBe('BOLE-20261219-0004');
   });
 });

@@ -525,7 +525,11 @@ export class InventoryIngredientsService {
         });
         return { ingredients, stats };
       },
-      { isolationLevel: 'RepeatableRead' },
+      {
+        isolationLevel: 'RepeatableRead',
+        maxWait: 15_000,
+        timeout: 25_000,
+      },
     );
 
     const data = ingredients.map((ing) => {

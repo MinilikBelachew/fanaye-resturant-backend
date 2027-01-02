@@ -509,49 +509,52 @@ export class StaffCoverageStaffService {
       credentialPinLookup = pinLookupHash(dto.pin.trim());
     }
 
+    const memberPatch: Prisma.TenantStaffMembershipUpdateInput = {
+      ...buildHrPatch(dto),
+      ...(dto.name?.trim() ? { employeeDisplayName: dto.name.trim() } : {}),
+      ...(dto.active !== undefined
+        ? {
+            status: dto.active ? 'ACTIVE' : 'INACTIVE',
+            deactivatedAt: dto.active ? null : new Date(),
+          }
+        : {}),
+    };
+    const userPatch: Prisma.AppUserUpdateInput = {
+      ...(dto.name?.trim() ? { displayName: dto.name.trim() } : {}),
+      ...(dto.active !== undefined
+        ? { accountStatus: dto.active ? 'ACTIVE' : 'DISABLED' }
+        : {}),
+      ...(dto.email !== undefined
+        ? { email: dto.email.trim().toLowerCase() || null }
+        : {}),
+      ...(dto.phone !== undefined ? { phone: dto.phone.trim() || null } : {}),
+      ...(dto.photoId !== undefined ? { photoId: dto.photoId || null } : {}),
+    };
+
     await this.prisma.$transaction(async (tx) => {
-      if (dto.name?.trim()) {
-        await tx.tenantStaffMembership.update({
-          where: { id: membershipId },
-          data: { employeeDisplayName: dto.name.trim() },
-        });
+      if (Object.keys(userPatch).length > 0) {
         await tx.appUser.update({
           where: { id: existing.userId },
-          data: { displayName: dto.name.trim() },
+          data: userPatch,
         });
       }
 
-      if (dto.active !== undefined) {
-        await tx.tenantStaffMembership.update({
-          where: { id: membershipId },
-          data: {
-            status: dto.active ? 'ACTIVE' : 'INACTIVE',
-            deactivatedAt: dto.active ? null : new Date(),
-          },
+      if (dto.active === false) {
+        await tx.diningTableShiftCoverage.deleteMany({
+          where: { waiterMembershipId: membershipId },
         });
-        await tx.appUser.update({
-          where: { id: existing.userId },
-          data: {
-            accountStatus: dto.active ? 'ACTIVE' : 'DISABLED',
-          },
+        await tx.diningTable.updateMany({
+          where: { assignedWaiterMembershipId: membershipId },
+          data: { assignedWaiterMembershipId: null },
         });
-        if (!dto.active) {
-          await tx.diningTableShiftCoverage.deleteMany({
-            where: { waiterMembershipId: membershipId },
-          });
-          await tx.diningTable.updateMany({
-            where: { assignedWaiterMembershipId: membershipId },
-            data: { assignedWaiterMembershipId: null },
-          });
-          await tx.stationStaffAssignment.updateMany({
-            where: { staffMembershipId: membershipId, status: 'ACTIVE' },
-            data: { status: 'INACTIVE', releasedAt: new Date() },
-          });
-          await tx.branchStaffAssignment.updateMany({
-            where: { staffMembershipId: membershipId, status: 'ACTIVE' },
-            data: { status: 'INACTIVE', releasedAt: new Date() },
-          });
-        }
+        await tx.stationStaffAssignment.updateMany({
+          where: { staffMembershipId: membershipId, status: 'ACTIVE' },
+          data: { status: 'INACTIVE', releasedAt: new Date() },
+        });
+        await tx.branchStaffAssignment.updateMany({
+          where: { staffMembershipId: membershipId, status: 'ACTIVE' },
+          data: { status: 'INACTIVE', releasedAt: new Date() },
+        });
       }
 
       if (dto.role) {
@@ -640,39 +643,14 @@ export class StaffCoverageStaffService {
             activeRole?.id ?? null,
           );
         } else {
-          await tx.tenantStaffMembership.update({
-            where: { id: membershipId },
-            data: { workingDays: nextDays },
-          });
+          memberPatch.workingDays = nextDays;
         }
       }
 
-      const hrPatch = buildHrPatch(dto);
-      if (Object.keys(hrPatch).length > 0) {
+      if (Object.keys(memberPatch).length > 0) {
         await tx.tenantStaffMembership.update({
           where: { id: membershipId },
-          data: hrPatch,
-        });
-      }
-
-      if (
-        dto.email !== undefined ||
-        dto.phone !== undefined ||
-        dto.photoId !== undefined
-      ) {
-        await tx.appUser.update({
-          where: { id: existing.userId },
-          data: {
-            ...(dto.email !== undefined
-              ? { email: dto.email.trim().toLowerCase() || null }
-              : {}),
-            ...(dto.phone !== undefined
-              ? { phone: dto.phone.trim() || null }
-              : {}),
-            ...(dto.photoId !== undefined
-              ? { photoId: dto.photoId || null }
-              : {}),
-          },
+          data: memberPatch,
         });
       }
 
@@ -1150,15 +1128,27 @@ export class StaffCoverageStaffService {
     const uniqueShiftIds = [
       ...new Set(planned.map((row) => row.shiftDefinitionId)),
     ];
+    let shiftDefs: Array<{
+      id: string;
+      startLocalTime: Date;
+      endLocalTime: Date;
+      graceMinutes: number;
+    }> = [];
     if (uniqueShiftIds.length > 0) {
-      const shifts = await tx.shiftDefinition.findMany({
+      shiftDefs = await tx.shiftDefinition.findMany({
         where: {
           id: { in: uniqueShiftIds },
           branchId,
           status: 'ACTIVE',
         },
+        select: {
+          id: true,
+          startLocalTime: true,
+          endLocalTime: true,
+          graceMinutes: true,
+        },
       });
-      if (shifts.length !== uniqueShiftIds.length) {
+      if (shiftDefs.length !== uniqueShiftIds.length) {
         throw new UnprocessableEntityException({
           status: 422,
           errors: { dayShifts: 'invalid_shift' },
@@ -1219,21 +1209,17 @@ export class StaffCoverageStaffService {
       });
     }
 
-    if (uniqueShiftIds.length === 0) {
+    if (shiftDefs.length === 0) {
       return;
     }
 
-    const shiftDefs = await tx.shiftDefinition.findMany({
-      where: { id: { in: uniqueShiftIds } },
-    });
-
-    for (const shiftDef of shiftDefs) {
-      const { startAt, endAt } = computeShiftWindowDates(
-        shiftDef.startLocalTime,
-        shiftDef.endLocalTime,
-      );
-      await tx.shiftAssignment.create({
-        data: {
+    await tx.shiftAssignment.createMany({
+      data: shiftDefs.map((shiftDef) => {
+        const { startAt, endAt } = computeShiftWindowDates(
+          shiftDef.startLocalTime,
+          shiftDef.endLocalTime,
+        );
+        return {
           tenantId,
           branchId,
           staffMembershipId: membershipId,
@@ -1243,9 +1229,9 @@ export class StaffCoverageStaffService {
           scheduledEndAt: endAt,
           graceMinutes: shiftDef.graceMinutes,
           status: 'SCHEDULED',
-        },
-      });
-    }
+        };
+      }),
+    });
   }
 
   private async ensureFnbManagerRole(db: Prisma.TransactionClient | PrismaService) {
