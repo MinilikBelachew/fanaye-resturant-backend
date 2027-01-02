@@ -257,6 +257,8 @@ export class IdentityContextService {
 
     let roomsEnabled = false;
     let waiterCanGenerateBill = false;
+    let waiterDetailHistoryEnabled = true;
+    let customerCreditEnabled = false;
     let dispatcherCanGenerateBill = false;
     let waiterFloorMode: 'SHIFT' | 'ROSTER' = 'SHIFT';
     let businessDayCutoffHour = 0;
@@ -274,6 +276,7 @@ export class IdentityContextService {
           select: {
             waiterCanGenerateBill: true,
             dispatcherCanGenerateBill: true,
+            customerCreditEnabled: true,
             waiterFloorMode: true,
             businessDayCutoffHour: true,
             stationInventoryEnabled: true,
@@ -293,9 +296,24 @@ export class IdentityContextService {
       ]);
       roomsEnabled = roomCount > 0;
       waiterCanGenerateBill = Boolean(branchSettings?.waiterCanGenerateBill);
+      customerCreditEnabled = Boolean(branchSettings?.customerCreditEnabled);
       dispatcherCanGenerateBill = Boolean(
         branchSettings?.dispatcherCanGenerateBill,
       );
+      if (membership?.tenantId) {
+        const historyEnt = await this.prisma.tenantEntitlement.findFirst({
+          where: {
+            tenantId: membership.tenantId,
+            entitlementKey: 'WAITER_DETAIL_HISTORY_BY_BRANCH',
+          },
+          orderBy: { createdAt: 'desc' },
+        });
+        const historyMap =
+          (historyEnt?.valueJson as Record<string, boolean> | null) ?? {};
+        if (branchId in historyMap) {
+          waiterDetailHistoryEnabled = Boolean(historyMap[branchId]);
+        }
+      }
       waiterFloorMode =
         branchSettings?.waiterFloorMode === 'ROSTER' ? 'ROSTER' : 'SHIFT';
       businessDayCutoffHour = Math.max(
@@ -329,6 +347,8 @@ export class IdentityContextService {
       serviceMode,
       roomsEnabled,
       waiterCanGenerateBill,
+      waiterDetailHistoryEnabled,
+      customerCreditEnabled,
       dispatcherCanGenerateBill,
       hasMainWarehouse,
       featureInventory,

@@ -71,6 +71,7 @@ describe('IdentityContextService nav hydration', () => {
         findUnique: jest.fn().mockResolvedValue({
           waiterCanGenerateBill: false,
           dispatcherCanGenerateBill: false,
+          customerCreditEnabled: false,
           waiterFloorMode: 'SHIFT',
           businessDayCutoffHour: 0,
           stationInventoryEnabled: true,
@@ -82,6 +83,7 @@ describe('IdentityContextService nav hydration', () => {
     expect(ctx.featureInventory).toBe(true);
     expect(ctx.featureCentralWarehouse).toBe(false);
     expect(ctx.stationInventoryEnabled).toBe(true);
+    expect(ctx.waiterDetailHistoryEnabled).toBe(true);
     expect(ctx.abilityRules).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ action: 'read', subject: 'Inventory' }),

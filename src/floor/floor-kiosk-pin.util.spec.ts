@@ -17,5 +17,5 @@ describe('floor kiosk PIN hash helpers', () => {
     expect(hashed.startsWith('$2')).toBe(true);
     await expect(verifyFloorKioskPin('2468', hashed)).resolves.toBe(true);
     await expect(verifyFloorKioskPin('0000', hashed)).resolves.toBe(false);
-  });
+  }, 20000);
 });

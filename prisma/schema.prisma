@@ -221,6 +221,8 @@ model Tenant {
   bills                      Bill[]
   billLines                  BillLine[]
   billReopenRequests         BillReopenRequest[]
+  creditCustomers            CreditCustomer[]
+  creditApprovalRequests     CreditApprovalRequest[]
   payments                   Payment[]
   transferReceipts           TransferReceipt[]
   cashierSessions            CashierFinancialSession[]
@@ -430,6 +432,8 @@ model Branch {
   billRequests              BillRequest[]
   bills                     Bill[]
   billReopenRequests        BillReopenRequest[]
+  creditCustomers           CreditCustomer[]
+  creditApprovalRequests    CreditApprovalRequest[]
   payments                  Payment[]
   cashierSessions           CashierFinancialSession[]
   cashDrops                 CashDrop[]
@@ -499,6 +503,8 @@ model BranchSettings {
   readyOverdueMinutes                      Int      @default(3) @map("ready_overdue_minutes")
   waiterCanGenerateBill                    Boolean  @default(false) @map("waiter_can_generate_bill")
   dispatcherCanGenerateBill                Boolean  @default(false) @map("dispatcher_can_generate_bill")
+  /// When true, waiters/cashiers can put generated bills on customer credit.
+  customerCreditEnabled                    Boolean  @default(false) @map("customer_credit_enabled")
   billUnresolvedProductionPolicyOverride   String?  @map("bill_unresolved_production_policy_override") @db.VarChar(40)
   /// When set (JSON string array), overrides tenant enabledPaymentBankKeys. Null = inherit tenant.
   enabledPaymentBankKeysJson               Json?    @map("enabled_payment_bank_keys_json")
@@ -633,6 +639,10 @@ model TenantStaffMembership {
   closedBills                Bill[]                         @relation("BillClosedBy")
   billReopenRequests         BillReopenRequest[]            @relation("BillReopenRequestedBy")
   decidedBillReopens         BillReopenRequest[]            @relation("BillReopenDecidedBy")
+  createdCreditCustomers     CreditCustomer[]               @relation("CreditCustomerCreatedBy")
+  approvedCreditBills        Bill[]                         @relation("BillCreditApprovedBy")
+  requestedCreditApprovals   CreditApprovalRequest[]        @relation("CreditApprovalRequestedBy")
+  decidedCreditApprovals     CreditApprovalRequest[]        @relation("CreditApprovalDecidedBy")
   collectedPayments          Payment[]
   capturedTransferReceipts   TransferReceipt[]
   cashierSessions            CashierFinancialSession[]
@@ -2026,6 +2036,11 @@ model Bill {
   cancelledAmount         Decimal   @default(0) @map("cancelled_amount") @db.Decimal(19, 2)
   totalAmount             Decimal   @map("total_amount") @db.Decimal(19, 2)
   amountPaid              Decimal   @default(0) @map("amount_paid") @db.Decimal(19, 2)
+  /// NONE | UNASSIGNED | PENDING_APPROVAL | ON_CREDIT | SETTLED
+  creditStatus            String    @default("NONE") @map("credit_status") @db.VarChar(24)
+  creditCustomerId        String?   @map("credit_customer_id") @db.Uuid
+  creditOpenedAt          DateTime? @map("credit_opened_at") @db.Timestamptz(6)
+  creditApprovedByMembershipId String? @map("credit_approved_by_membership_id") @db.Uuid
   generatedByMembershipId String    @map("generated_by_membership_id") @db.Uuid
   generatedAt             DateTime  @default(now()) @map("generated_at") @db.Timestamptz(6)
   paidAt                  DateTime? @map("paid_at") @db.Timestamptz(6)
@@ -2043,10 +2058,16 @@ model Bill {
   outsideOrder   OutsideOrder?          @relation(fields: [outsideOrderId], references: [id], onDelete: Restrict)
   generatedBy    TenantStaffMembership  @relation("BillGeneratedBy", fields: [generatedByMembershipId], references: [id], onDelete: Restrict)
   closedBy       TenantStaffMembership? @relation("BillClosedBy", fields: [closedByMembershipId], references: [id], onDelete: SetNull)
+  creditCustomer CreditCustomer?        @relation(fields: [creditCustomerId], references: [id], onDelete: Restrict)
+  creditApprovedBy TenantStaffMembership? @relation("BillCreditApprovedBy", fields: [creditApprovedByMembershipId], references: [id], onDelete: SetNull)
   lines           BillLine[]
   reopenRequests  BillReopenRequest[]
+  creditApprovalRequests CreditApprovalRequest[]
   payments        Payment[]
   roomFolioCharge RoomFolioCharge?
+
+  @@index([branchId, creditStatus], map: "ix_bills__branch_credit_status")
+  @@index([creditCustomerId, creditStatus], map: "ix_bills__credit_customer_status")
 
   @@index([tenantId, branchId, businessDate], map: "ix_bills__branch_date")
   @@unique([branchId, billNumber], map: "uq_bills__branch_number")
@@ -2163,6 +2184,61 @@ model BillReopenRequest {
   decidedBy   TenantStaffMembership? @relation("BillReopenDecidedBy", fields: [decidedByMembershipId], references: [id], onDelete: SetNull)
 
   @@map("bill_reopen_requests")
+}
+
+/// Registered guest or company that can eat now and pay later.
+model CreditCustomer {
+  id                     String   @id @default(uuid()) @db.Uuid
+  tenantId               String   @map("tenant_id") @db.Uuid
+  branchId               String   @map("branch_id") @db.Uuid
+  /// PERSON | COMPANY
+  customerType           String   @default("PERSON") @map("customer_type") @db.VarChar(16)
+  name                   String   @db.VarChar(160)
+  phone                  String   @db.VarChar(40)
+  tinNumber              String?  @map("tin_number") @db.VarChar(40)
+  creditLimit            Decimal? @map("credit_limit") @db.Decimal(19, 2)
+  /// ACTIVE | BLOCKED
+  status                 String   @default("ACTIVE") @db.VarChar(16)
+  createdByMembershipId  String   @map("created_by_membership_id") @db.Uuid
+  createdAt              DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt              DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant     Tenant                 @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  branch     Branch                 @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  createdBy  TenantStaffMembership  @relation("CreditCustomerCreatedBy", fields: [createdByMembershipId], references: [id], onDelete: Restrict)
+  bills      Bill[]
+  approvals  CreditApprovalRequest[]
+
+  @@unique([branchId, phone], map: "uq_credit_customers__branch_phone")
+  @@index([branchId, status, name], map: "ix_credit_customers__branch_status_name")
+  @@map("credit_customers")
+}
+
+/// Waiter-picked credit customer waiting for cashier or manager approval.
+model CreditApprovalRequest {
+  id                       String    @id @default(uuid()) @db.Uuid
+  tenantId                 String    @map("tenant_id") @db.Uuid
+  branchId                 String    @map("branch_id") @db.Uuid
+  billId                   String    @map("bill_id") @db.Uuid
+  creditCustomerId         String    @map("credit_customer_id") @db.Uuid
+  requestedByMembershipId  String    @map("requested_by_membership_id") @db.Uuid
+  /// PENDING | APPROVED | REJECTED | CANCELLED
+  status                   String    @default("PENDING") @db.VarChar(24)
+  requestedAt              DateTime  @default(now()) @map("requested_at") @db.Timestamptz(6)
+  decidedByMembershipId    String?   @map("decided_by_membership_id") @db.Uuid
+  decidedAt                DateTime? @map("decided_at") @db.Timestamptz(6)
+  decisionReason           String?   @map("decision_reason") @db.VarChar(300)
+
+  tenant        Tenant                 @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  branch        Branch                 @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  bill          Bill                   @relation(fields: [billId], references: [id], onDelete: Restrict)
+  creditCustomer CreditCustomer        @relation(fields: [creditCustomerId], references: [id], onDelete: Restrict)
+  requestedBy   TenantStaffMembership  @relation("CreditApprovalRequestedBy", fields: [requestedByMembershipId], references: [id], onDelete: Restrict)
+  decidedBy     TenantStaffMembership? @relation("CreditApprovalDecidedBy", fields: [decidedByMembershipId], references: [id], onDelete: SetNull)
+
+  @@index([branchId, status, requestedAt], map: "ix_credit_approval_requests__branch_status")
+  @@index([billId, status], map: "ix_credit_approval_requests__bill_status")
+  @@map("credit_approval_requests")
 }
 
 /// Platform catalog of transfer banks / wallets. Superadmin CRUD; tenants enable a subset.

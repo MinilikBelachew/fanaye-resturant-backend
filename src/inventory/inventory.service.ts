@@ -30,6 +30,7 @@ import {
   PostYieldTestDto,
   ReceiveStockBatchDto,
   ReceiveStockDto,
+  ResetStockDto,
   RejectPurchaseHandoverDto,
   RejectStationTransferDto,
   RejectTransferDto,
@@ -267,6 +268,10 @@ export class InventoryService {
 
   async upsertMaterialBalance(userId: string, dto: UpsertMaterialBalanceDto) {
     return this.materials.upsertMaterialBalance(userId, dto);
+  }
+
+  async resetStock(userId: string, dto: ResetStockDto) {
+    return this.stock.resetTenantStock(userId, dto);
   }
 
   async receive(userId: string, dto: ReceiveStockDto) {

@@ -41,6 +41,14 @@ export function toBillDto(
     generatedAt: Date;
     paidAt: Date | null;
     version: number;
+    creditStatus?: string;
+    creditCustomerId?: string | null;
+    creditCustomer?: {
+      id: string;
+      name: string;
+      phone: string;
+      tinNumber: string | null;
+    } | null;
     tenant?: {
       displayName: string;
       entitlements?: Array<{ entitlementKey: string; valueJson: unknown }>;
@@ -85,6 +93,11 @@ export function toBillDto(
     subtotal: money(bill.subtotalAmount),
     total: money(bill.totalAmount),
     amountPaid: money(bill.amountPaid),
+    creditStatus: bill.creditStatus ?? 'NONE',
+    creditCustomerId: bill.creditCustomerId ?? bill.creditCustomer?.id ?? null,
+    creditCustomerName: bill.creditCustomer?.name ?? null,
+    creditCustomerPhone: bill.creditCustomer?.phone ?? null,
+    creditCustomerTin: bill.creditCustomer?.tinNumber ?? null,
     generatedAt: bill.generatedAt,
     paidAt: bill.paidAt,
     version: bill.version,

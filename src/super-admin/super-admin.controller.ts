@@ -243,6 +243,25 @@ export class SuperAdminController {
     );
   }
 
+  @Post('tenants/:id/reset-inventory')
+  resetBranchInventory(
+    @Request() request,
+    @Param('id') id: string,
+    @Body()
+    body: {
+      branchId: string;
+      confirmTenantName: string;
+      resetStock?: boolean;
+      resetHistory?: boolean;
+    },
+  ) {
+    return this.superAdminService.resetBranchInventory(
+      this.requireUserId(request),
+      id,
+      body,
+    );
+  }
+
   @Get('audit/export')
   @Header('Content-Type', 'text/csv; charset=utf-8')
   @Header('Content-Disposition', 'attachment; filename="platform-audit.csv"')

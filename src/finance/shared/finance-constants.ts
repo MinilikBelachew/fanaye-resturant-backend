@@ -16,7 +16,11 @@ export const REVERSAL_ENTRY_TYPES = [
 export const PURCHASE_ENTRY_TYPES = ['RECEIVE'];
 export const TRANSFER_IN_TYPES = ['TRANSFER_IN', 'TRANSFER_RETURN'];
 export const TRANSFER_OUT_TYPES = ['TRANSFER_OUT'];
-export const ADJUSTMENT_ENTRY_TYPES = ['COUNT_ADJUST', 'TRANSFER_SHORTAGE'];
+export const ADJUSTMENT_ENTRY_TYPES = [
+  'COUNT_ADJUST',
+  'TRANSFER_SHORTAGE',
+  'STOCK_RESET',
+];
 
 /** Every ledger entry type the finance module needs to read. */
 export const INVENTORY_ENTRY_TYPES = [

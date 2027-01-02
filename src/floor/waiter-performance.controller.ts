@@ -74,6 +74,19 @@ export class WaiterPerformanceController {
     );
   }
 
+  @Get(':membershipId/orders/:rowId')
+  seatingDetail(
+    @Request() request,
+    @Param('membershipId', ParseUUIDPipe) membershipId: string,
+    @Param('rowId', ParseUUIDPipe) rowId: string,
+  ) {
+    return this.performance.getSeatingDetail(
+      String(request.user.id),
+      membershipId,
+      rowId,
+    );
+  }
+
   @Get(':membershipId/orders')
   @ApiQuery({
     name: 'period',

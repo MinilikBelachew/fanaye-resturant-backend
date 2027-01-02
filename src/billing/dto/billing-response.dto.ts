@@ -102,6 +102,26 @@ export class BillDto {
   @Expose()
   amountPaid: string;
 
+  @ApiPropertyOptional()
+  @Expose()
+  creditStatus?: string;
+
+  @ApiPropertyOptional()
+  @Expose()
+  creditCustomerId?: string | null;
+
+  @ApiPropertyOptional()
+  @Expose()
+  creditCustomerName?: string | null;
+
+  @ApiPropertyOptional()
+  @Expose()
+  creditCustomerPhone?: string | null;
+
+  @ApiPropertyOptional()
+  @Expose()
+  creditCustomerTin?: string | null;
+
   @ApiProperty()
   @Expose()
   generatedAt: Date;

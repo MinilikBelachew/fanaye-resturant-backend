@@ -516,6 +516,13 @@ export class WaiterPerformanceService {
         itemCount: row.itemCount,
         netSales: money(row.netSales),
         currencyCode: 'ETB',
+        billId: row.billId,
+        billNumber: row.billNumber,
+        seatingKind: row.seatingKind as 'table' | 'room' | 'outside',
+        tableSessionId: row.tableSessionId,
+        roomSessionId: row.roomSessionId,
+        outsideOrderId: row.outsideOrderId,
+        orderSales: money(row.orderSales),
       })),
       pagination: {
         page,
@@ -524,6 +531,119 @@ export class WaiterPerformanceService {
         totalPages: Math.max(1, Math.ceil(total / limit)),
       },
     };
+  }
+
+  async listOwnHistory(
+    userId: string,
+    opts?: { from?: string; to?: string; page?: number; limit?: number },
+  ): Promise<WaiterOrderHistoryResponseDto> {
+    const context = await this.requireOwnWaiterHistory(userId);
+
+    const today = ymd(new Date());
+    const fromRaw = opts?.from?.trim() || today;
+    const toRaw = opts?.to?.trim() || fromRaw;
+    const fromDate = this.parseDateString(fromRaw);
+    const toDate = this.parseDateString(toRaw);
+    const [from, to] =
+      fromDate.getTime() <= toDate.getTime()
+        ? [fromDate, toDate]
+        : [toDate, fromDate];
+
+    const sessions = await this.prisma.shiftSession.findMany({
+      where: {
+        branchId: context.branchId,
+        businessDate: { gte: from, lte: to },
+        staffMembershipId: context.staffMembershipId,
+      },
+      select: { id: true },
+    });
+    const sessionIds = sessions.map((session) => session.id);
+    const page = Math.max(1, Number(opts?.page) || 1);
+    const limit = Math.min(100, Math.max(1, Number(opts?.limit) || 20));
+    const skip = (page - 1) * limit;
+    const rows = await this.loadWaiterBillRows(context.branchId, sessionIds);
+    const total = rows.length;
+    const pageRows = rows.slice(skip, skip + limit);
+
+    return {
+      waiterMembershipId: context.staffMembershipId,
+      period: 'custom',
+      from: ymd(from),
+      to: ymd(to),
+      data: pageRows.map((row) => ({
+        orderId: row.id,
+        status: row.status,
+        confirmedAt: row.when.toISOString(),
+        businessDate: ymd(row.businessDate),
+        tableDisplayName: row.tableDisplayName,
+        tableDisplayNumber: row.tableDisplayNumber,
+        tableId: row.tableId,
+        itemCount: row.itemCount,
+        netSales: money(row.netSales),
+        currencyCode: 'ETB',
+        billId: row.billId,
+        billNumber: row.billNumber,
+        seatingKind: row.seatingKind as 'table' | 'room' | 'outside',
+        tableSessionId: row.tableSessionId,
+        roomSessionId: row.roomSessionId,
+        outsideOrderId: row.outsideOrderId,
+        orderSales: money(row.orderSales),
+      })),
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: Math.max(1, Math.ceil(total / limit)),
+      },
+    };
+  }
+
+  async getOwnSeatingDetail(userId: string, rowId: string) {
+    const context = await this.requireOwnWaiterHistory(userId);
+    return this.loadSeatingDetailForWaiter(
+      context.branchId,
+      context.staffMembershipId,
+      rowId,
+    );
+  }
+
+  private async requireOwnWaiterHistory(userId: string) {
+    const context = await this.identity.getByUserId(userId);
+    if (
+      !context.tenantId ||
+      !context.branchId ||
+      !context.staffMembershipId
+    ) {
+      throw new ForbiddenException('No restaurant branch on this account.');
+    }
+    if (context.roleCode !== 'WAITER') {
+      throw new ForbiddenException('Waiter history is for waiters.');
+    }
+    const enabled = await this.waiterHistoryEnabled(
+      context.tenantId,
+      context.branchId,
+    );
+    if (!enabled) {
+      throw new ForbiddenException('Waiter history is turned off.');
+    }
+    return {
+      tenantId: context.tenantId,
+      branchId: context.branchId,
+      staffMembershipId: context.staffMembershipId,
+    };
+  }
+
+  private async waiterHistoryEnabled(tenantId: string, branchId: string) {
+    const row = await this.prisma.tenantEntitlement.findFirst({
+      where: {
+        tenantId,
+        entitlementKey: 'WAITER_DETAIL_HISTORY_BY_BRANCH',
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+    const map = (row?.valueJson as Record<string, boolean> | null) ?? {};
+    if (!(branchId in map)) return true;
+    return Boolean(map[branchId]);
   }
 
   private async loadBillSalesByWaiter(
@@ -601,11 +721,21 @@ export class WaiterPerformanceService {
                   displayNumber: true,
                 },
               },
+              orders: {
+                include: {
+                  items: { include: { modifiers: true } },
+                },
+              },
             },
           },
           roomSession: {
             include: {
               hotelRoom: { select: { id: true, roomNumber: true } },
+              orders: {
+                include: {
+                  items: { include: { modifiers: true } },
+                },
+              },
             },
           },
           outsideOrder: {
@@ -613,6 +743,11 @@ export class WaiterPerformanceService {
               id: true,
               destinationName: true,
               waiterShiftSessionId: true,
+              orders: {
+                include: {
+                  items: { include: { modifiers: true } },
+                },
+              },
             },
           },
         },
@@ -672,8 +807,15 @@ export class WaiterPerformanceService {
       const table = bill.tableSession?.table;
       const room = bill.roomSession?.hotelRoom;
       const outside = bill.outsideOrder;
+      const orderTotals = seatingTotals(
+        bill.tableSession?.orders ??
+          bill.roomSession?.orders ??
+          outside?.orders ??
+          [],
+      );
       return {
         id: bill.id,
+        billId: bill.id,
         billNumber: bill.billNumber,
         status: bill.status,
         when: bill.generatedAt,
@@ -686,8 +828,13 @@ export class WaiterPerformanceService {
         tableDisplayNumber:
           table?.displayNumber ?? room?.roomNumber ?? null,
         tableId: table?.id ?? room?.id ?? outside?.id ?? '',
+        seatingKind: table ? 'table' : room ? 'room' : 'outside',
+        tableSessionId: bill.tableSessionId,
+        roomSessionId: bill.roomSessionId,
+        outsideOrderId: bill.outsideOrderId,
         itemCount: bill.lines.reduce((sum, line) => sum + line.quantity, 0),
         netSales: new Prisma.Decimal(bill.totalAmount),
+        orderSales: orderTotals.sales,
         shiftSessionId:
           bill.tableSession?.primaryWaiterShiftSessionId ??
           bill.roomSession?.primaryWaiterShiftSessionId ??
@@ -700,6 +847,7 @@ export class WaiterPerformanceService {
       const totals = seatingTotals(session.orders);
       return {
         id: session.id,
+        billId: null as string | null,
         billNumber: null as string | null,
         status: session.status,
         when: session.openedAt,
@@ -707,8 +855,13 @@ export class WaiterPerformanceService {
         tableDisplayName: session.table.displayName,
         tableDisplayNumber: session.table.displayNumber,
         tableId: session.table.id,
+        seatingKind: 'table' as const,
+        tableSessionId: session.id,
+        roomSessionId: null as string | null,
+        outsideOrderId: null as string | null,
         itemCount: totals.itemCount,
         netSales: totals.sales,
+        orderSales: totals.sales,
         shiftSessionId: session.primaryWaiterShiftSessionId,
       };
     });
@@ -717,6 +870,7 @@ export class WaiterPerformanceService {
       const totals = seatingTotals(session.orders);
       return {
         id: session.id,
+        billId: null as string | null,
         billNumber: null as string | null,
         status: session.status,
         when: session.openedAt,
@@ -724,8 +878,13 @@ export class WaiterPerformanceService {
         tableDisplayName: `Room ${session.hotelRoom.roomNumber}`,
         tableDisplayNumber: session.hotelRoom.roomNumber,
         tableId: session.hotelRoom.id,
+        seatingKind: 'room' as const,
+        tableSessionId: null as string | null,
+        roomSessionId: session.id,
+        outsideOrderId: null as string | null,
         itemCount: totals.itemCount,
         netSales: totals.sales,
+        orderSales: totals.sales,
         shiftSessionId: session.primaryWaiterShiftSessionId,
       };
     });
@@ -734,6 +893,7 @@ export class WaiterPerformanceService {
       const totals = seatingTotals(order.orders);
       return {
         id: order.id,
+        billId: null as string | null,
         billNumber: null as string | null,
         status: order.status,
         when: order.openedAt,
@@ -741,8 +901,13 @@ export class WaiterPerformanceService {
         tableDisplayName: order.destinationName,
         tableDisplayNumber: null as string | null,
         tableId: order.id,
+        seatingKind: 'outside' as const,
+        tableSessionId: null as string | null,
+        roomSessionId: null as string | null,
+        outsideOrderId: order.id,
         itemCount: totals.itemCount,
         netSales: totals.sales,
+        orderSales: totals.sales,
         shiftSessionId: order.waiterShiftSessionId,
       };
     });
@@ -753,6 +918,376 @@ export class WaiterPerformanceService {
       ...openRoomRows,
       ...openOutsideRows,
     ];
+  }
+
+  async getSeatingDetail(
+    userId: string,
+    membershipId: string,
+    rowId: string,
+  ) {
+    const context = await this.requireAdmin(userId);
+    const waiter = await this.prisma.tenantStaffMembership.findFirst({
+      where: {
+        id: membershipId,
+        tenantId: context.tenantId!,
+        branchAssignments: {
+          some: { branchId: context.branchId!, status: 'ACTIVE' },
+        },
+        roleAssignments: {
+          some: { status: 'ACTIVE', role: { code: 'WAITER' } },
+        },
+      },
+      select: { id: true },
+    });
+    if (!waiter) {
+      throw new NotFoundException('Waiter not found.');
+    }
+
+    return this.loadSeatingDetailForWaiter(
+      context.branchId!,
+      waiter.id,
+      rowId,
+    );
+  }
+
+  private async loadSeatingDetailForWaiter(
+    branchId: string,
+    waiterId: string,
+    rowId: string,
+  ) {
+    const sessions = await this.prisma.shiftSession.findMany({
+      where: {
+        branchId,
+        staffMembershipId: waiterId,
+      },
+      select: { id: true },
+    });
+    const sessionIds = sessions.map((session) => session.id);
+    if (sessionIds.length === 0) {
+      throw new NotFoundException('Seating not found.');
+    }
+
+    const bill = await this.prisma.bill.findFirst({
+      where: {
+        id: rowId,
+        branchId,
+        OR: [
+          {
+            tableSession: {
+              primaryWaiterShiftSessionId: { in: sessionIds },
+            },
+          },
+          {
+            roomSession: {
+              primaryWaiterShiftSessionId: { in: sessionIds },
+            },
+          },
+          { outsideOrder: { waiterShiftSessionId: { in: sessionIds } } },
+        ],
+      },
+      include: {
+        lines: { orderBy: { sortOrder: 'asc' } },
+        payments: {
+          orderBy: { initiatedAt: 'asc' },
+          include: { receipt: { include: { file: { select: { path: true } } } } },
+        },
+        tableSession: {
+          include: {
+            table: { select: { displayName: true, displayNumber: true } },
+            orders: {
+              include: { items: { include: { modifiers: true } } },
+              orderBy: { confirmedAt: 'asc' },
+            },
+          },
+        },
+        roomSession: {
+          include: {
+            hotelRoom: { select: { roomNumber: true } },
+            orders: {
+              include: { items: { include: { modifiers: true } } },
+              orderBy: { confirmedAt: 'asc' },
+            },
+          },
+        },
+        outsideOrder: {
+          include: {
+            orders: {
+              include: { items: { include: { modifiers: true } } },
+              orderBy: { confirmedAt: 'asc' },
+            },
+          },
+        },
+      },
+    });
+
+    if (bill) {
+      return this.toSeatingDetail({
+        rowId: bill.id,
+        bill,
+        tableSession: bill.tableSession,
+        roomSession: bill.roomSession,
+        outsideOrder: bill.outsideOrder,
+      });
+    }
+
+    const tableSession = await this.prisma.tableSession.findFirst({
+      where: {
+        id: rowId,
+        branchId,
+        primaryWaiterShiftSessionId: { in: sessionIds },
+      },
+      include: {
+        table: { select: { displayName: true, displayNumber: true } },
+        orders: {
+          include: { items: { include: { modifiers: true } } },
+          orderBy: { confirmedAt: 'asc' },
+        },
+        bill: {
+          include: {
+            lines: { orderBy: { sortOrder: 'asc' } },
+            payments: {
+              orderBy: { initiatedAt: 'asc' },
+              include: {
+                receipt: { include: { file: { select: { path: true } } } },
+              },
+            },
+          },
+        },
+      },
+    });
+    if (tableSession) {
+      return this.toSeatingDetail({
+        rowId: tableSession.id,
+        bill: tableSession.bill,
+        tableSession,
+        roomSession: null,
+        outsideOrder: null,
+      });
+    }
+
+    const roomSession = await this.prisma.roomSession.findFirst({
+      where: {
+        id: rowId,
+        branchId,
+        primaryWaiterShiftSessionId: { in: sessionIds },
+      },
+      include: {
+        hotelRoom: { select: { roomNumber: true } },
+        orders: {
+          include: { items: { include: { modifiers: true } } },
+          orderBy: { confirmedAt: 'asc' },
+        },
+        bill: {
+          include: {
+            lines: { orderBy: { sortOrder: 'asc' } },
+            payments: {
+              orderBy: { initiatedAt: 'asc' },
+              include: {
+                receipt: { include: { file: { select: { path: true } } } },
+              },
+            },
+          },
+        },
+      },
+    });
+    if (roomSession) {
+      return this.toSeatingDetail({
+        rowId: roomSession.id,
+        bill: roomSession.bill,
+        tableSession: null,
+        roomSession,
+        outsideOrder: null,
+      });
+    }
+
+    const outsideOrder = await this.prisma.outsideOrder.findFirst({
+      where: {
+        id: rowId,
+        branchId,
+        waiterShiftSessionId: { in: sessionIds },
+      },
+      include: {
+        orders: {
+          include: { items: { include: { modifiers: true } } },
+          orderBy: { confirmedAt: 'asc' },
+        },
+        bills: {
+          take: 1,
+          include: {
+            lines: { orderBy: { sortOrder: 'asc' } },
+            payments: {
+              orderBy: { initiatedAt: 'asc' },
+              include: {
+                receipt: { include: { file: { select: { path: true } } } },
+              },
+            },
+          },
+        },
+      },
+    });
+    if (!outsideOrder) {
+      throw new NotFoundException('Seating not found.');
+    }
+    return this.toSeatingDetail({
+      rowId: outsideOrder.id,
+      bill: outsideOrder.bills[0] ?? null,
+      tableSession: null,
+      roomSession: null,
+      outsideOrder,
+    });
+  }
+
+  private toSeatingDetail(input: {
+    rowId: string;
+    bill: {
+      id: string;
+      billNumber: string;
+      status: string;
+      totalAmount: Prisma.Decimal;
+      amountPaid: Prisma.Decimal;
+      generatedAt: Date;
+      lines: Array<{
+        id: string;
+        itemNameSnapshot: string;
+        quantity: number;
+        lineTotal: Prisma.Decimal;
+        chargeStatus: string;
+      }>;
+      payments: Array<{
+        id: string;
+        method: string;
+        status: string;
+        amount: Prisma.Decimal;
+        transferChannel: string | null;
+        receipt: { file: { path: string } } | null;
+      }>;
+    } | null;
+    tableSession: {
+      id: string;
+      status: string;
+      table: { displayName: string; displayNumber: string | null };
+      orders: Array<{
+        id: string;
+        confirmedAt: Date;
+        items: Array<{
+          id: string;
+          itemNameSnapshot: string;
+          quantity: number;
+          state: string;
+          cancelledAt: Date | null;
+          unitPriceSnapshot: Prisma.Decimal;
+          modifiers: Array<{ priceDeltaSnapshot: Prisma.Decimal }>;
+        }>;
+      }>;
+    } | null;
+    roomSession: {
+      id: string;
+      status: string;
+      hotelRoom: { roomNumber: string };
+      orders: Array<{
+        id: string;
+        confirmedAt: Date;
+        items: Array<{
+          id: string;
+          itemNameSnapshot: string;
+          quantity: number;
+          state: string;
+          cancelledAt: Date | null;
+          unitPriceSnapshot: Prisma.Decimal;
+          modifiers: Array<{ priceDeltaSnapshot: Prisma.Decimal }>;
+        }>;
+      }>;
+    } | null;
+    outsideOrder: {
+      id: string;
+      status: string;
+      destinationName: string;
+      orders: Array<{
+        id: string;
+        confirmedAt: Date;
+        items: Array<{
+          id: string;
+          itemNameSnapshot: string;
+          quantity: number;
+          state: string;
+          cancelledAt: Date | null;
+          unitPriceSnapshot: Prisma.Decimal;
+          modifiers: Array<{ priceDeltaSnapshot: Prisma.Decimal }>;
+        }>;
+      }>;
+    } | null;
+  }) {
+    const orders =
+      input.tableSession?.orders ??
+      input.roomSession?.orders ??
+      input.outsideOrder?.orders ??
+      [];
+    const orderTotals = seatingTotals(orders);
+    const label = input.tableSession
+      ? input.tableSession.table.displayNumber
+        ? `#${input.tableSession.table.displayNumber}`
+        : input.tableSession.table.displayName
+      : input.roomSession
+        ? `Room ${input.roomSession.hotelRoom.roomNumber}`
+        : (input.outsideOrder?.destinationName ?? 'Seating');
+
+    return {
+      rowId: input.rowId,
+      label,
+      seatingKind: input.tableSession
+        ? 'table'
+        : input.roomSession
+          ? 'room'
+          : 'outside',
+      status:
+        input.bill?.status ??
+        input.tableSession?.status ??
+        input.roomSession?.status ??
+        input.outsideOrder?.status ??
+        'OPEN',
+      orderSales: money(orderTotals.sales),
+      bill: input.bill
+        ? {
+            billId: input.bill.id,
+            billNumber: input.bill.billNumber,
+            status: input.bill.status,
+            total: money(input.bill.totalAmount),
+            amountPaid: money(input.bill.amountPaid),
+            generatedAt: input.bill.generatedAt.toISOString(),
+            lines: input.bill.lines.map((line) => ({
+              billLineId: line.id,
+              itemName: line.itemNameSnapshot,
+              quantity: line.quantity,
+              lineTotal: money(line.lineTotal),
+              chargeStatus: line.chargeStatus,
+            })),
+          }
+        : null,
+      orders: orders.map((order) => ({
+        orderId: order.id,
+        confirmedAt: order.confirmedAt.toISOString(),
+        items: order.items.map((item) => ({
+          orderItemId: item.id,
+          itemName: item.itemNameSnapshot,
+          quantity: item.quantity,
+          state: item.state,
+          lineTotal: money(
+            item.cancelledAt ||
+              ['CANCELLED', 'VOIDED', 'CANNOT_PREPARE'].includes(item.state)
+              ? 0
+              : seatingTotals([{ items: [item] }]).sales,
+          ),
+        })),
+      })),
+      payments: (input.bill?.payments ?? []).map((payment) => ({
+        paymentId: payment.id,
+        method: payment.method,
+        status: payment.status,
+        amount: money(payment.amount),
+        transferChannel: payment.transferChannel,
+        receiptImagePath: payment.receipt?.file.path ?? null,
+      })),
+    };
   }
 
   private parsePeriod(raw?: string): Period {

@@ -33,6 +33,8 @@ import {
   OPEN_SESSION,
   START_COMMAND,
 } from '../shared/floor-constants';
+import { CHARGEABLE_ITEM } from '../../billing/shared/billing-constants';
+import { lineTotal } from '../../billing/shared/billing-format';
 
 @Injectable()
 export class FloorSessionsService {
@@ -274,6 +276,7 @@ export class FloorSessionsService {
     const unpaidBusy =
       hasChargeableItems &&
       session.status !== 'PAID' &&
+      session.status !== 'CREDIT' &&
       session.status !== 'OPEN';
     const unpaidOpenWithOrders =
       hasChargeableItems && session.status === 'OPEN';
@@ -428,7 +431,11 @@ export class FloorSessionsService {
         'SERVED',
       ].includes(item.state),
     );
-    if (liveItems.length > 0 && session.status !== 'PAID') {
+    if (
+      liveItems.length > 0 &&
+      session.status !== 'PAID' &&
+      session.status !== 'CREDIT'
+    ) {
       throw new ConflictException({
         status: 409,
         code: 'TABLE_FORCE_CLOSE_BLOCKED',
@@ -820,9 +827,15 @@ export class FloorSessionsService {
   ): Promise<TableSessionResponseDto> {
     const sourceBill = await this.prisma.bill.findFirst({
       where: { tableSessionId: source.id },
-      select: { id: true, status: true },
+      select: { id: true, status: true, amountPaid: true },
     });
-    if (sourceBill && target.bill) {
+    const targetBill = target.bill
+      ? await this.prisma.bill.findFirst({
+          where: { id: target.bill.id },
+          select: { id: true, status: true, amountPaid: true },
+        })
+      : null;
+    if (sourceBill && targetBill) {
       throw new ConflictException({
         status: 409,
         code: 'TABLE_MERGE_BOTH_HAVE_BILLS',
@@ -834,12 +847,25 @@ export class FloorSessionsService {
     }
     if (
       (sourceBill && ['PAID', 'CLOSED'].includes(sourceBill.status)) ||
-      (target.bill && ['PAID', 'CLOSED'].includes(target.bill.status))
+      (targetBill && ['PAID', 'CLOSED'].includes(targetBill.status))
     ) {
       throw new ConflictException({
         status: 409,
         code: 'TABLE_MERGE_PAID_BILL',
         errors: { session: 'Cannot merge a paid or closed bill.' },
+      });
+    }
+    if (
+      (sourceBill && new Prisma.Decimal(sourceBill.amountPaid).gt(0)) ||
+      (targetBill && new Prisma.Decimal(targetBill.amountPaid).gt(0))
+    ) {
+      throw new ConflictException({
+        status: 409,
+        code: 'TABLE_MERGE_PARTIAL_PAYMENT',
+        errors: {
+          session:
+            'Cannot merge a table that already has a payment on the bill.',
+        },
       });
     }
 
@@ -860,15 +886,18 @@ export class FloorSessionsService {
         where: { tableSessionId: source.id },
         data: { tableSessionId: target.id },
       });
-      if (sourceBill && !target.bill) {
+      if (sourceBill && !targetBill) {
         await tx.bill.update({
           where: { id: sourceBill.id },
           data: { tableSessionId: target.id, version: { increment: 1 } },
         });
       }
 
-      const nextStatus =
-        source.status === 'ACTIVE_ORDER' || target.status === 'ACTIVE_ORDER'
+      const mergedBill = await this.rebuildMergedTableBill(tx, target.id);
+
+      const nextStatus = mergedBill
+        ? 'BILL_READY'
+        : source.status === 'ACTIVE_ORDER' || target.status === 'ACTIVE_ORDER'
           ? 'ACTIVE_ORDER'
           : source.status === 'ATTENTION_REQUIRED' ||
               target.status === 'ATTENTION_REQUIRED'
@@ -966,6 +995,95 @@ export class FloorSessionsService {
         version: { increment: 1 },
       },
     });
+  }
+
+  /**
+   * After a merge, unpaid bills must include every chargeable item now on the
+   * surviving table. Otherwise the order can be 1600 while the bill stays 1550.
+   */
+  private async rebuildMergedTableBill(
+    tx: Prisma.TransactionClient,
+    tableSessionId: string,
+  ) {
+    const bill = await tx.bill.findFirst({
+      where: { tableSessionId },
+      include: { lines: true },
+    });
+    if (!bill) return null;
+    if (['PAID', 'CLOSED'].includes(bill.status)) {
+      throw new ConflictException({
+        status: 409,
+        code: 'TABLE_MERGE_PAID_BILL',
+        errors: { session: 'Cannot merge a paid or closed bill.' },
+      });
+    }
+    if (new Prisma.Decimal(bill.amountPaid).gt(0)) {
+      throw new ConflictException({
+        status: 409,
+        code: 'TABLE_MERGE_PARTIAL_PAYMENT',
+        errors: {
+          session:
+            'Cannot merge a table that already has a payment on the bill.',
+        },
+      });
+    }
+
+    const items = await tx.orderItem.findMany({
+      where: { tableSessionId },
+      include: { modifiers: true },
+      orderBy: { confirmedAt: 'asc' },
+    });
+    const chargeable = items.filter((item) =>
+      CHARGEABLE_ITEM(item.state, item.cancelledAt),
+    );
+    const chargedTotal = chargeable.reduce(
+      (sum, item) => sum.plus(lineTotal(item)),
+      new Prisma.Decimal(0),
+    );
+    const cancelledAmount = bill.lines
+      .filter((line) => line.chargeStatus !== 'CHARGED')
+      .reduce(
+        (sum, line) => sum.plus(line.lineTotal),
+        new Prisma.Decimal(0),
+      );
+
+    await tx.billLine.deleteMany({
+      where: { billId: bill.id, chargeStatus: 'CHARGED' },
+    });
+    if (chargeable.length > 0) {
+      await tx.billLine.createMany({
+        data: chargeable.map((item, sortOrder) => {
+          const modifierTotal = item.modifiers.reduce(
+            (sum, entry) => sum.plus(entry.priceDeltaSnapshot),
+            new Prisma.Decimal(0),
+          );
+          return {
+            tenantId: bill.tenantId,
+            billId: bill.id,
+            orderItemId: item.id,
+            itemNameSnapshot: item.itemNameSnapshot,
+            quantity: item.quantity,
+            unitPriceSnapshot: item.unitPriceSnapshot,
+            modifierTotalSnapshot: modifierTotal,
+            lineTotal: lineTotal(item),
+            currencyCode: item.currencyCode,
+            chargeStatus: 'CHARGED',
+            sortOrder,
+          };
+        }),
+      });
+    }
+
+    await tx.bill.update({
+      where: { id: bill.id },
+      data: {
+        subtotalAmount: chargedTotal.plus(cancelledAmount),
+        cancelledAmount,
+        totalAmount: chargedTotal,
+        version: { increment: 1 },
+      },
+    });
+    return bill;
   }
 
   async loadOpenTransferSession(branchId: string, tableSessionId: string) {

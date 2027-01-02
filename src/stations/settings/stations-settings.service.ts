@@ -66,6 +66,19 @@ export class StationsSettingsService {
     return Boolean(map[branchId]);
   }
 
+  async getWaiterDetailHistoryEnabled(
+    tenantId: string,
+    branchId: string,
+  ): Promise<boolean> {
+    const row = await this.prisma.tenantEntitlement.findFirst({
+      where: { tenantId, entitlementKey: 'WAITER_DETAIL_HISTORY_BY_BRANCH' },
+      orderBy: { createdAt: 'desc' },
+    });
+    const map = (row?.valueJson as Record<string, boolean> | null) ?? {};
+    if (!(branchId in map)) return true;
+    return Boolean(map[branchId]);
+  }
+
   async getChefSettings(userId: string, branchId?: string) {
     const context = await this.access.requireBranch(userId);
     const targetBranchId = branchId || context.branchId!;
@@ -74,6 +87,7 @@ export class StationsSettingsService {
       kitchenOrderSoundEnabled,
       kitchenOrderSoundPreset,
       kitchenOrderVoiceAnnounceEnabled,
+      waiterDetailHistoryEnabled,
       roleAccess,
     ] = await Promise.all([
       this.prisma.branchSettings.findUnique({
@@ -85,6 +99,7 @@ export class StationsSettingsService {
           allowMultipleSessionsPerTable: true,
           waiterCanGenerateBill: true,
           dispatcherCanGenerateBill: true,
+          customerCreditEnabled: true,
           waiterFloorMode: true,
           businessDayCutoffHour: true,
         },
@@ -92,6 +107,7 @@ export class StationsSettingsService {
       this.getKitchenSoundEnabled(context.tenantId!, targetBranchId),
       this.getKitchenSoundPreset(context.tenantId!, targetBranchId),
       this.getKitchenVoiceAnnounceEnabled(context.tenantId!, targetBranchId),
+      this.getWaiterDetailHistoryEnabled(context.tenantId!, targetBranchId),
       loadRoleAccessGrants(this.prisma, context.tenantId!, targetBranchId),
     ]);
     return {
@@ -103,6 +119,7 @@ export class StationsSettingsService {
         settings?.allowMultipleSessionsPerTable ?? false,
       waiterCanGenerateBill: settings?.waiterCanGenerateBill ?? false,
       dispatcherCanGenerateBill: settings?.dispatcherCanGenerateBill ?? false,
+      customerCreditEnabled: settings?.customerCreditEnabled ?? false,
       waiterFloorMode:
         settings?.waiterFloorMode === 'ROSTER' ? 'ROSTER' : 'SHIFT',
       businessDayCutoffHour: Math.max(
@@ -112,6 +129,7 @@ export class StationsSettingsService {
       kitchenOrderSoundEnabled,
       kitchenOrderSoundPreset,
       kitchenOrderVoiceAnnounceEnabled,
+      waiterDetailHistoryEnabled,
       ...roleAccess,
     };
   }
@@ -127,8 +145,10 @@ export class StationsSettingsService {
       kitchenOrderSoundEnabled?: boolean;
       kitchenOrderSoundPreset?: string;
       kitchenOrderVoiceAnnounceEnabled?: boolean;
+      waiterDetailHistoryEnabled?: boolean;
       waiterCanGenerateBill?: boolean;
       dispatcherCanGenerateBill?: boolean;
+      customerCreditEnabled?: boolean;
       waiterFloorMode?: 'SHIFT' | 'ROSTER';
       businessDayCutoffHour?: number;
     } & Partial<RoleAccessGrants>,
@@ -157,6 +177,7 @@ export class StationsSettingsService {
         allowMultipleSessionsPerTable: true,
         waiterCanGenerateBill: true,
         dispatcherCanGenerateBill: true,
+        customerCreditEnabled: true,
         waiterFloorMode: true,
         businessDayCutoffHour: true,
       },
@@ -173,6 +194,8 @@ export class StationsSettingsService {
       existingSettings?.waiterCanGenerateBill ?? false;
     let dispatcherCanGenerateBill =
       existingSettings?.dispatcherCanGenerateBill ?? false;
+    let customerCreditEnabled =
+      existingSettings?.customerCreditEnabled ?? false;
     let waiterFloorMode: 'SHIFT' | 'ROSTER' =
       existingSettings?.waiterFloorMode === 'ROSTER' ? 'ROSTER' : 'SHIFT';
     let businessDayCutoffHour = Math.max(
@@ -196,6 +219,7 @@ export class StationsSettingsService {
       dto.allowMultipleSessionsPerTable !== undefined ||
       dto.waiterCanGenerateBill !== undefined ||
       dto.dispatcherCanGenerateBill !== undefined ||
+      dto.customerCreditEnabled !== undefined ||
       nextFloorMode !== undefined ||
       nextCutoffHour !== undefined
     ) {
@@ -228,6 +252,10 @@ export class StationsSettingsService {
             dto.dispatcherCanGenerateBill !== undefined
               ? Boolean(dto.dispatcherCanGenerateBill)
               : dispatcherCanGenerateBill,
+          customerCreditEnabled:
+            dto.customerCreditEnabled !== undefined
+              ? Boolean(dto.customerCreditEnabled)
+              : customerCreditEnabled,
           waiterFloorMode: nextFloorMode ?? waiterFloorMode,
           businessDayCutoffHour: nextCutoffHour ?? businessDayCutoffHour,
         },
@@ -264,6 +292,11 @@ export class StationsSettingsService {
                 ),
               }
             : {}),
+          ...(dto.customerCreditEnabled !== undefined
+            ? {
+                customerCreditEnabled: Boolean(dto.customerCreditEnabled),
+              }
+            : {}),
           ...(nextFloorMode !== undefined
             ? { waiterFloorMode: nextFloorMode }
             : {}),
@@ -278,6 +311,7 @@ export class StationsSettingsService {
           allowMultipleSessionsPerTable: true,
           waiterCanGenerateBill: true,
           dispatcherCanGenerateBill: true,
+          customerCreditEnabled: true,
           waiterFloorMode: true,
           businessDayCutoffHour: true,
         },
@@ -288,6 +322,7 @@ export class StationsSettingsService {
       allowMultipleSessionsPerTable = updated.allowMultipleSessionsPerTable;
       waiterCanGenerateBill = updated.waiterCanGenerateBill;
       dispatcherCanGenerateBill = updated.dispatcherCanGenerateBill;
+      customerCreditEnabled = updated.customerCreditEnabled;
       waiterFloorMode =
         updated.waiterFloorMode === 'ROSTER' ? 'ROSTER' : 'SHIFT';
       businessDayCutoffHour = Math.max(
@@ -370,6 +405,38 @@ export class StationsSettingsService {
           data: {
             tenantId: context.tenantId!,
             entitlementKey: 'KITCHEN_SOUND_PRESET_BY_BRANCH',
+            valueJson: nextMap,
+            effectiveFrom: new Date(),
+            changedByUserId: userId,
+          },
+        });
+      }
+    }
+
+    if (dto.waiterDetailHistoryEnabled !== undefined) {
+      const existingRow = await this.prisma.tenantEntitlement.findFirst({
+        where: {
+          tenantId: context.tenantId!,
+          entitlementKey: 'WAITER_DETAIL_HISTORY_BY_BRANCH',
+        },
+        orderBy: { createdAt: 'desc' },
+      });
+      const prevMap =
+        (existingRow?.valueJson as Record<string, boolean> | null) ?? {};
+      const nextMap = {
+        ...prevMap,
+        [targetBranchId]: Boolean(dto.waiterDetailHistoryEnabled),
+      };
+      if (existingRow) {
+        await this.prisma.tenantEntitlement.update({
+          where: { id: existingRow.id },
+          data: { valueJson: nextMap, changedByUserId: userId },
+        });
+      } else {
+        await this.prisma.tenantEntitlement.create({
+          data: {
+            tenantId: context.tenantId!,
+            entitlementKey: 'WAITER_DETAIL_HISTORY_BY_BRANCH',
             valueJson: nextMap,
             effectiveFrom: new Date(),
             changedByUserId: userId,
@@ -461,11 +528,13 @@ export class StationsSettingsService {
       kitchenOrderSoundEnabled,
       kitchenOrderSoundPreset,
       kitchenOrderVoiceAnnounceEnabled,
+      waiterDetailHistoryEnabled,
       roleAccess,
     ] = await Promise.all([
       this.getKitchenSoundEnabled(context.tenantId!, targetBranchId),
       this.getKitchenSoundPreset(context.tenantId!, targetBranchId),
       this.getKitchenVoiceAnnounceEnabled(context.tenantId!, targetBranchId),
+      this.getWaiterDetailHistoryEnabled(context.tenantId!, targetBranchId),
       loadRoleAccessGrants(this.prisma, context.tenantId!, targetBranchId),
     ]);
 
@@ -477,11 +546,13 @@ export class StationsSettingsService {
       allowMultipleSessionsPerTable,
       waiterCanGenerateBill,
       dispatcherCanGenerateBill,
+      customerCreditEnabled,
       waiterFloorMode,
       businessDayCutoffHour,
       kitchenOrderSoundEnabled,
       kitchenOrderSoundPreset,
       kitchenOrderVoiceAnnounceEnabled,
+      waiterDetailHistoryEnabled,
       ...roleAccess,
     };
   }

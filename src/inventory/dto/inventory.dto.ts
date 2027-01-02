@@ -356,6 +356,16 @@ export class CreateFoodLogDto {
   note?: string;
 }
 
+export class ResetStockDto {
+  @ApiProperty({
+    example: true,
+    description:
+      'Must be true. Zeros on-hand ingredient quantities for the tenant.',
+  })
+  @IsBoolean()
+  confirm: boolean;
+}
+
 export class WasteStockDto {
   @ApiProperty()
   @IsUUID()

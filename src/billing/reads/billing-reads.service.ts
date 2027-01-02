@@ -538,6 +538,7 @@ export class BillingReadsService {
             },
             branch: true,
             generatedBy: { include: { user: true } },
+            creditCustomer: true,
           },
         },
         billRequests: {
@@ -684,6 +685,7 @@ export class BillingReadsService {
         },
         branch: true,
         generatedBy: { include: { user: true } },
+        creditCustomer: true,
         tableSession: {
           include: { table: { include: { location: true } } },
         },

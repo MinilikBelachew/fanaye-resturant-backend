@@ -41,7 +41,16 @@ function billingService(prisma: Record<string, unknown>, dailyClose?: unknown) {
 describe('billing payment rules', () => {
   it('should stop cashiers from collecting cash on a bill', async () => {
     const billing = createBillingServiceForTests(
-      {},
+      {
+        idempotencyCommand: { findUnique: jest.fn().mockResolvedValue(null) },
+        bill: {
+          findFirst: jest.fn().mockResolvedValue({
+            id: 'bill-1',
+            status: 'GENERATED',
+            creditCustomerId: null,
+          }),
+        },
+      },
       {
         getByUserId: jest.fn().mockResolvedValue({
           ...manager,

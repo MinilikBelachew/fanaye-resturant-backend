@@ -50,6 +50,7 @@ import {
   StoreSheetPdfQueryDto,
   StoreSheetQueryDto,
   UpdateCategoryDto,
+  ResetStockDto,
   UpdateCountLinesDto,
   UpdateCustomUnitDto,
   UpdateDriverDto,
@@ -357,6 +358,11 @@ export class InventoryController {
   @Get('balances')
   listBalances(@Request() req, @Query() query: InventoryListQueryDto) {
     return this.inventory.listBalances(String(req.user.id), query);
+  }
+
+  @Post('stock/reset')
+  resetStock(@Request() req, @Body() dto: ResetStockDto) {
+    return this.inventory.resetStock(String(req.user.id), dto);
   }
 
   @Post('receive')

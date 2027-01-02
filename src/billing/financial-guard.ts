@@ -108,7 +108,7 @@ export async function checkPayment(tx: Tx, id: string, version: number) {
   });
   if (
     bill.version !== version ||
-    !['GENERATED', 'PAYMENT_PENDING'].includes(bill.status)
+    !['GENERATED', 'PAYMENT_PENDING', 'ON_CREDIT'].includes(bill.status)
   )
     financialConflict('BILL_CHANGED_RELOAD');
   let total = new Prisma.Decimal(0);

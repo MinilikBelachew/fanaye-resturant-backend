@@ -135,8 +135,10 @@ export class StationsService {
       kitchenOrderSoundEnabled?: boolean;
       kitchenOrderSoundPreset?: string;
       kitchenOrderVoiceAnnounceEnabled?: boolean;
+      waiterDetailHistoryEnabled?: boolean;
       waiterCanGenerateBill?: boolean;
       dispatcherCanGenerateBill?: boolean;
+      customerCreditEnabled?: boolean;
       waiterFloorMode?: 'SHIFT' | 'ROSTER';
       businessDayCutoffHour?: number;
     } & Partial<RoleAccessGrants>,

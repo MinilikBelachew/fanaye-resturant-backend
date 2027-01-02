@@ -40,7 +40,11 @@ export function createInventoryServiceForTests(
     casl as never,
     locations,
   );
-  const stock = new InventoryStockService(prisma as never, locations);
+  const stock = new InventoryStockService(
+    prisma as never,
+    locations,
+    access,
+  );
   const transfers = new InventoryTransfersService(
     prisma as never,
     identity as never,

@@ -3,6 +3,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
 import { SuperAdminAccessService } from '../access/super-admin-access.service';
 import {
@@ -458,4 +459,173 @@ export class SuperAdminTenantResetService {
       counts,
     };
   }
+
+  async resetBranchInventory(
+    userId: string,
+    tenantId: string,
+    dto: {
+      branchId: string;
+      confirmTenantName: string;
+      resetStock?: boolean;
+      resetHistory?: boolean;
+    },
+  ) {
+    await this.access.verifySuperAdminAccess(userId);
+
+    const resetStock = Boolean(dto.resetStock);
+    const resetHistory = Boolean(dto.resetHistory);
+    if (!resetStock && !resetHistory) {
+      throw new BadRequestException(
+        'Select stock reset, history reset, or both.',
+      );
+    }
+
+    const branchId = dto.branchId?.trim();
+    if (!branchId) {
+      throw new BadRequestException('Select one branch to reset.');
+    }
+
+    const tenant = await this.prisma.tenant.findUnique({
+      where: { id: tenantId },
+      select: { id: true, displayName: true },
+    });
+    if (!tenant) {
+      throw new NotFoundException(`Tenant ${tenantId} not found`);
+    }
+
+    const expectedName = tenant.displayName.trim().toLowerCase();
+    const providedName = (dto.confirmTenantName || '').trim().toLowerCase();
+    if (!providedName || providedName !== expectedName) {
+      throw new BadRequestException(
+        `Confirmation name does not match "${tenant.displayName}".`,
+      );
+    }
+
+    const branch = await this.prisma.branch.findFirst({
+      where: { id: branchId, tenantId },
+      select: { id: true, name: true },
+    });
+    if (!branch) {
+      throw new NotFoundException(
+        `Branch ${branchId} does not belong to tenant ${tenant.displayName}.`,
+      );
+    }
+
+    const branchScope = {
+      tenantId,
+      OR: [{ branchId }, { location: { branchId } }],
+    };
+
+    let deletedLedger = 0;
+    let deletedCounts = 0;
+    let resetBalanceCount = 0;
+    let previousStockValue = new Prisma.Decimal(0);
+
+    await this.prisma.$transaction(
+      async (tx) => {
+        if (resetHistory) {
+          deletedLedger = (
+            await tx.inventoryLedgerEntry.deleteMany({
+              where: {
+                ...branchScope,
+                entryType: { in: [...BRANCH_INVENTORY_HISTORY_TYPES] },
+              },
+            })
+          ).count;
+          deletedCounts = (
+            await tx.inventoryCountSession.deleteMany({
+              where: { tenantId, branchId },
+            })
+          ).count;
+        }
+
+        if (resetStock) {
+          const balances = await tx.inventoryStockBalance.findMany({
+            where: {
+              ...branchScope,
+              onHandQty: { not: 0 },
+            },
+            include: { ingredient: { select: { unitCost: true } } },
+          });
+
+          for (const row of balances) {
+            const onHand = new Prisma.Decimal(row.onHandQty);
+            if (onHand.isZero()) continue;
+            const unitCost = Number(row.ingredient.unitCost ?? 0);
+            previousStockValue = previousStockValue.plus(onHand.mul(unitCost));
+            await tx.inventoryStockBalance.update({
+              where: { id: row.id },
+              data: { onHandQty: 0 },
+            });
+            await tx.inventoryLedgerEntry.create({
+              data: {
+                tenantId,
+                branchId: row.branchId ?? branchId,
+                locationId: row.locationId,
+                ingredientId: row.ingredientId,
+                entryType: 'STOCK_RESET',
+                quantityDelta: onHand.negated(),
+                unitCostSnapshot: unitCost,
+                note: 'Branch stock reset',
+              },
+            });
+            resetBalanceCount += 1;
+          }
+        }
+
+        await tx.auditEvent.create({
+          data: {
+            tenantId,
+            branchId,
+            actorUserId: userId,
+            action: 'BRANCH_INVENTORY_RESET',
+            entityType: 'BRANCH',
+            entityId: branchId,
+            metadataJson: {
+              tenantName: tenant.displayName,
+              branchName: branch.name,
+              resetStock,
+              resetHistory,
+              deletedLedger,
+              deletedCounts,
+              resetBalanceCount,
+              previousStockValueEtb: previousStockValue
+                .toDecimalPlaces(2)
+                .toFixed(2),
+            },
+          },
+        });
+      },
+      { timeout: 120_000, maxWait: 15_000 },
+    );
+
+    return {
+      reset: true,
+      tenantId,
+      tenantName: tenant.displayName,
+      branchId,
+      branchName: branch.name,
+      resetStock,
+      resetHistory,
+      deletedLedger,
+      deletedCounts,
+      resetBalanceCount,
+      previousStockValueEtb: previousStockValue.toDecimalPlaces(2).toFixed(2),
+      stockValueEtb: resetStock ? '0.00' : null,
+    };
+  }
 }
+
+const BRANCH_INVENTORY_HISTORY_TYPES = [
+  'RECEIVE',
+  'OPENING',
+  'SALE_DEPLETE',
+  'REVERSAL',
+  'SALE_DEPLETE_REVERSAL',
+  'WASTE',
+  'WASTE_REVERSAL',
+  'YIELD_TRIM',
+  'COUNT_ADJUST',
+  'FOOD_LOG',
+  'STOCK_RESET',
+] as const;

@@ -46,6 +46,7 @@ import {
   toBillDto,
   toPaymentDto,
 } from '../shared/billing-format';
+import { businessDateUtc } from '../../common/business-date';
 import {
   loadReceiptImage,
   resolveVerifyBank,
@@ -72,16 +73,6 @@ export class BillingPaymentsService {
     idempotencyKey?: string,
   ): Promise<CashPaymentResponseDto> {
     const context = await this.access.requireCollectorOnShift(userId);
-    // Cashiers receive waiter cash drops; they do not Collect Cash on bills.
-    if (context.roleCode === 'CASHIER') {
-      throw new ForbiddenException({
-        status: 403,
-        code: 'CASHIER_CASH_COLLECT_DISABLED',
-        message:
-          'Cashiers cannot collect cash on bills. Waiters collect cash and drop it to the cashier.',
-        errors: { role: 'CASHIER_CASH_COLLECT_DISABLED' },
-      });
-    }
     const key = this.idempotency.requireIdempotencyKey(idempotencyKey);
     const existing = await this.idempotency.findIdempotent(context, CASH_COMMAND, key, {
       billId,
@@ -90,10 +81,21 @@ export class BillingPaymentsService {
     if (existing) return existing as unknown as CashPaymentResponseDto;
 
     const bill = await this.loadPayableBill(context, billId);
+    // Cashiers receive waiter cash drops; they collect cash only on later credit bills.
+    if (context.roleCode === 'CASHIER' && bill.status !== 'ON_CREDIT') {
+      throw new ForbiddenException({
+        status: 403,
+        code: 'CASHIER_CASH_COLLECT_DISABLED',
+        message:
+          'Cashiers cannot collect cash on bills. Waiters collect cash and drop it to the cashier.',
+        errors: { role: 'CASHIER_CASH_COLLECT_DISABLED' },
+      });
+    }
     this.access.assertCollectorForBill(context, bill);
+    const collectionDate = await this.collectionBusinessDate(context, bill);
     await this.dailyClose.assertBusinessDayNotLocked(
       context.branchId!,
-      bill.businessDate,
+      collectionDate,
     );
     const due = new Prisma.Decimal(bill.totalAmount).minus(bill.amountPaid);
     const amount = new Prisma.Decimal(dto.amount).toDecimalPlaces(2);
@@ -128,7 +130,7 @@ export class BillingPaymentsService {
         data: {
           tenantId: context.tenantId!,
           branchId: context.branchId!,
-          businessDate: bill.businessDate,
+          businessDate: collectionDate,
           billId: bill.id,
           method: 'CASH',
           status: 'SETTLED',
@@ -221,9 +223,10 @@ export class BillingPaymentsService {
 
     const bill = await this.loadPayableBill(context, billId);
     this.access.assertCollectorForBill(context, bill);
+    const collectionDate = await this.collectionBusinessDate(context, bill);
     await this.dailyClose.assertBusinessDayNotLocked(
       context.branchId!,
-      bill.businessDate,
+      collectionDate,
     );
     const file = await this.prisma.file.findUnique({
       where: { id: dto.fileId },
@@ -350,7 +353,7 @@ export class BillingPaymentsService {
               });
             }
 
-            if (ageMs > MAX_AGE_MS) {
+            if (ageMs > MAX_AGE_MS && bill.status !== 'ON_CREDIT') {
               const minutesAgo = Math.floor(ageMs / 60000);
               const hoursAgo = (ageMs / 3600000).toFixed(1);
               throw new UnprocessableEntityException({
@@ -482,7 +485,7 @@ export class BillingPaymentsService {
         data: {
           tenantId: context.tenantId!,
           branchId: context.branchId!,
-          businessDate: bill.businessDate,
+          businessDate: collectionDate,
           billId: bill.id,
           method: 'TRANSFER',
           transferChannel: dto.transferChannel,
@@ -1137,20 +1140,50 @@ export class BillingPaymentsService {
       },
     });
     if (!bill) throw new NotFoundException('Bill not found.');
-    if (!['GENERATED', 'PAYMENT_PENDING'].includes(bill.status)) {
+    if (!['GENERATED', 'PAYMENT_PENDING', 'ON_CREDIT'].includes(bill.status)) {
       throw new UnprocessableEntityException({
         status: 422,
         code: 'BILL_NOT_PAYABLE',
         errors: { status: bill.status },
       });
     }
+    if (bill.status === 'ON_CREDIT' && !bill.creditCustomerId) {
+      throw new UnprocessableEntityException({
+        status: 422,
+        code: 'CREDIT_CUSTOMER_REQUIRED',
+        message: 'Connect a registered customer before collecting this credit bill.',
+      });
+    }
     return bill;
+  }
+
+  private async collectionBusinessDate(
+    context: AuthContextDto,
+    bill: { status: string; businessDate: Date },
+  ) {
+    if (bill.status !== 'ON_CREDIT') return bill.businessDate;
+    const [branch, settings] = await Promise.all([
+      this.prisma.branch.findUnique({
+        where: { id: context.branchId! },
+        select: { timezone: true },
+      }),
+      this.prisma.branchSettings.findUnique({
+        where: { branchId: context.branchId! },
+        select: { businessDayCutoffHour: true },
+      }),
+    ]);
+    return businessDateUtc(
+      new Date(),
+      branch?.timezone,
+      settings?.businessDayCutoffHour ?? 0,
+    );
   }
 
   private async applyPartialBillPayment(
     tx: Prisma.TransactionClient,
     bill: {
       id: string;
+      status?: string;
       totalAmount: Prisma.Decimal;
       amountPaid: Prisma.Decimal;
       version: number;
@@ -1187,17 +1220,24 @@ export class BillingPaymentsService {
       where: {
         id: bill.id,
         version: expectedVersion,
-        status: { in: ['GENERATED', 'PAYMENT_PENDING'] },
+        status: { in: ['GENERATED', 'PAYMENT_PENDING', 'ON_CREDIT'] },
       },
       data: fullyPaid
         ? {
             status: 'PAID',
             amountPaid: bill.totalAmount,
             paidAt: now,
+            creditStatus:
+              bill.status === 'ON_CREDIT' || fresh.status === 'ON_CREDIT'
+                ? 'SETTLED'
+                : undefined,
             version: { increment: 1 },
           }
         : {
-            status: 'PAYMENT_PENDING',
+            status:
+              bill.status === 'ON_CREDIT' || fresh.status === 'ON_CREDIT'
+                ? 'ON_CREDIT'
+                : 'PAYMENT_PENDING',
             amountPaid: nextPaid,
             version: { increment: 1 },
           },
@@ -1256,6 +1296,7 @@ export class BillingPaymentsService {
   private async markSeatingPaid(
     tx: Prisma.TransactionClient,
     bill: {
+      id: string;
       tableSessionId: string | null;
       roomSessionId: string | null;
       outsideOrderId?: string | null;
@@ -1274,6 +1315,21 @@ export class BillingPaymentsService {
       'DELAYED',
     ];
     if (bill.tableSessionId) {
+      const session = await tx.tableSession.findUnique({
+        where: { id: bill.tableSessionId },
+      });
+      if (session?.closedAt || session?.status === 'CLOSED') {
+        await tx.bill.updateMany({
+          where: { id: bill.id, status: 'PAID' },
+          data: {
+            status: 'CLOSED',
+            closedAt: now,
+            closedByMembershipId: context.staffMembershipId,
+            version: { increment: 1 },
+          },
+        });
+        return session;
+      }
       await tx.orderItem.updateMany({
         where: {
           tableSessionId: bill.tableSessionId,
@@ -1302,6 +1358,21 @@ export class BillingPaymentsService {
       });
     }
     if (bill.roomSessionId) {
+      const room = await tx.roomSession.findUnique({
+        where: { id: bill.roomSessionId },
+      });
+      if (room?.closedAt || room?.status === 'CLOSED') {
+        await tx.bill.updateMany({
+          where: { id: bill.id, status: 'PAID' },
+          data: {
+            status: 'CLOSED',
+            closedAt: now,
+            closedByMembershipId: context.staffMembershipId,
+            version: { increment: 1 },
+          },
+        });
+        return room;
+      }
       await tx.orderItem.updateMany({
         where: {
           roomSessionId: bill.roomSessionId,

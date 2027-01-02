@@ -96,6 +96,16 @@ export class AuthContextDto {
   @Expose()
   waiterCanGenerateBill?: boolean;
 
+  /** When false, hide waiter History in the waiter side nav. Default on. */
+  @ApiPropertyOptional()
+  @Expose()
+  waiterDetailHistoryEnabled?: boolean;
+
+  /** Branch allows eat-now-pay-later credit bills. */
+  @ApiPropertyOptional()
+  @Expose()
+  customerCreditEnabled?: boolean;
+
   /** Branch allows dispatchers to generate call-pickup bills directly (no cashier queue). */
   @ApiPropertyOptional()
   @Expose()

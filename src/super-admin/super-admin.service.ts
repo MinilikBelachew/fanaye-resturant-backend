@@ -218,6 +218,19 @@ export class SuperAdminService {
     return this.tenantReset.resetTenantTransactions(userId, tenantId, dto);
   }
 
+  async resetBranchInventory(
+    userId: string,
+    tenantId: string,
+    dto: {
+      branchId: string;
+      confirmTenantName: string;
+      resetStock?: boolean;
+      resetHistory?: boolean;
+    },
+  ) {
+    return this.tenantReset.resetBranchInventory(userId, tenantId, dto);
+  }
+
   async listAuditEvents(
     userId: string,
     query: ListPlatformAuditQueryDto = {},

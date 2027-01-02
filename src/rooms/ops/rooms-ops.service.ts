@@ -225,7 +225,11 @@ export class RoomsOpsService {
         'SERVED',
       ].includes(item.state),
     );
-    if (liveItems.length > 0 && session.status !== 'PAID') {
+    if (
+      liveItems.length > 0 &&
+      session.status !== 'PAID' &&
+      session.status !== 'CREDIT'
+    ) {
       throw new ConflictException({
         status: 409,
         code: 'ROOM_FORCE_CLOSE_BLOCKED',

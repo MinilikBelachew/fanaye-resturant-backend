@@ -129,6 +129,27 @@ export class WaiterOrderHistoryItemDto {
 
   @ApiProperty()
   currencyCode: string;
+
+  @ApiPropertyOptional()
+  billId?: string | null;
+
+  @ApiPropertyOptional()
+  billNumber?: string | null;
+
+  @ApiPropertyOptional()
+  seatingKind?: 'table' | 'room' | 'outside';
+
+  @ApiPropertyOptional()
+  tableSessionId?: string | null;
+
+  @ApiPropertyOptional()
+  roomSessionId?: string | null;
+
+  @ApiPropertyOptional()
+  outsideOrderId?: string | null;
+
+  @ApiPropertyOptional()
+  orderSales?: string | null;
 }
 
 export class WaiterOrderHistoryResponseDto {
